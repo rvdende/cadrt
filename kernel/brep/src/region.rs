@@ -108,8 +108,8 @@ impl Region {
                 let curve = &out.loops[i][j].curve;
                 let mut at: Vec<V2> = Vec::with_capacity(p.len());
                 let mut guess = None;
-                for &(_, x) in p {
-                    let q = out.chart.surface.invert(x, guess);
+                for &(t, x) in p {
+                    let q = out.limit(&out.loops[i][j], t, x, guess);
                     guess = Some(q);
                     at.push(out.chart.of(q));
                 }
@@ -123,15 +123,47 @@ impl Region {
                 let next = if k + 1 == n { first } else { k + 1 };
                 let (a, b): (Step, Step) = (lines[k], lines[next]);
                 if a.b != b.a {
-                    lines.push(Step { path: None, t: [0.0; 2], a: a.b, b: b.a, stray: 0.0 });
+                    out.jump(a.b, b.a, &mut lines);
                 }
             }
         }
         out.lines = lines;
-        if chart_closed(&out) {
+        if out.chart.closed() {
             out.base = out.settle();
         }
         out
+    }
+
+    /// The parameters of a path's point. At a pole those are the limit along the path. A step of √ε toward the path's
+    /// middle is as near as that can be had: nearer the pole, rounding turns the point by more than the path does.
+    fn limit(&self, p: &Path, t: f64, x: V3, guess: Option<V2>) -> V2 {
+        let Surface::Spline(s) = &self.chart.surface else { return self.chart.surface.invert(x, guess) };
+        if s.pole(x).is_none() {
+            return s.invert(x, guess);
+        }
+        let mid = 0.5 * (p.range[0] + p.range[1]);
+        let beside = s.invert(p.curve.point(t + (mid - t) * f64::EPSILON.sqrt()), guess);
+        s.invert(x, Some(beside))
+    }
+
+    /// The way along a pole's image from one point of it to another. A pole on the chart's rim is an arc. Either way
+    /// round will do, as they differ by a whole turn about every point, which `settle` makes up for.
+    fn jump(&self, a: V2, b: V2, out: &mut Vec<Step>) {
+        let straight = |a: V2, b: V2| Step { path: None, t: [0.0; 2], a, b, stray: 0.0 };
+        if !self.chart.closed() {
+            out.push(straight(a, b));
+            return;
+        }
+        // Chords of an arc that keep within the drawing's closeness to it: 1 - cos(h / 2) ≤ DRAWN.
+        let turn = a.cross(b).atan2(a.dot(b));
+        let n = (turn.abs() / (2.0 * (1.0 - DRAWN).acos())).ceil().max(1.0) as usize;
+        let mut last = a;
+        for i in 1..n + 1 {
+            let (s, c) = (turn * i as f64 / n as f64).sin_cos();
+            let next = if i == n { b } else { v2(a.x * c - a.y * s, a.x * s + a.y * c) };
+            out.push(straight(last, next));
+            last = next;
+        }
     }
 
     /// Cuts a stretch until its chords are near it in the chart too.
@@ -197,7 +229,7 @@ impl Region {
     /// On a closed surface the loops alone do not say whether the point at infinity is in. The winding number is one
     /// more inside the region than outside it, so it is 1 just left of an edge exactly where infinity is out.
     fn settle(&self) -> f64 {
-        let Some(longest) = self.lines.iter().max_by(|p, q| p.a.dist(p.b).total_cmp(&q.a.dist(q.b))) else {
+        let Some(longest) = self.lines.iter().filter(|s| s.path.is_some()).max_by(|p, q| p.a.dist(p.b).total_cmp(&q.a.dist(q.b))) else {
             return 1.0;
         };
         let mid = longest.a.lerp(longest.b, 0.5);
@@ -208,7 +240,7 @@ impl Region {
             let (l, r) = (self.wind(mid + side * step), self.wind(mid - side * step));
             if let (Some(l), Some(r)) = (l, r) {
                 let clear = side.norm() * step > longest.stray;
-                if l == r + 1.0 && (l == 0.0 || l == 1.0) && clear {
+                if l == r + 1.0 && clear {
                     return 1.0 - l;
                 }
             }
@@ -229,6 +261,17 @@ impl Region {
     /// Whether the region holds a point of its surface.
     pub fn has(&self, p: V3) -> Side {
         self.side(self.place(p))
+    }
+
+    /// How often the whole surface has to be added to what the loops enclose by their winding.
+    pub fn base(&self) -> f64 {
+        self.base
+    }
+
+    /// The straight lines in the parameters along which loops pass a pole of a spline, whose image is a point.
+    pub fn jumps(&self) -> Vec<[V2; 2]> {
+        let at = |x: V2| self.chart.back(x);
+        self.lines.iter().filter(|s| s.path.is_none()).map(|s| [at(s.a), at(s.b)]).collect()
     }
 
     /// The edges' points nearest to `p`: the distance, with the loop, the path in it and the parameter.
@@ -281,7 +324,7 @@ impl Region {
                     }
                 }
                 cuts.sort_by(|a, b| a.total_cmp(b));
-                if self.base > 0.5 && !cuts.is_empty() {
+                if self.chart.closed() && !cuts.is_empty() {
                     // The region may run on past the last edge, to the ring's rim.
                     cuts.insert(0, -1.0);
                     cuts.push(1.0);
@@ -414,10 +457,6 @@ impl Region {
             }
         }
     }
-}
-
-fn chart_closed(r: &Region) -> bool {
-    r.chart.closed()
 }
 
 /// The distance from `x` to the segment from `a` to `b`.

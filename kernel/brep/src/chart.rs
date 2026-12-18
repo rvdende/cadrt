@@ -8,6 +8,8 @@ pub struct Chart {
     /// The face's surface, a ball's turned so that no edge passes its upper pole.
     pub surface: Surface,
     kind: Kind,
+    /// Whether the plane's infinity stands for a point of the surface: its far pole.
+    closed: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -28,39 +30,41 @@ impl Chart {
     /// A chart for a region of `s` with these points on its edges, in loops run with the region to the left.
     pub fn new(s: &Surface, loops: &[Vec<V3>]) -> Chart {
         let periods = s.periods();
-        let flat = Chart { surface: s.clone(), kind: Kind::Flat };
-        match s {
-            Surface::Plane(_) => return flat,
-            Surface::Sphere { f, r } => {
-                let axis = clear(f, loops);
-                let surface = Surface::Sphere { f: axis, r: *r };
-                return Chart { surface, kind: ring([-1.0, 0.0], [0.0, 1.0], -0.25 * TURN, 0.25 * TURN, 0.0, false) };
-            }
-            _ => {}
-        }
+        let flat = Chart { surface: s.clone(), kind: Kind::Flat, closed: false };
+        // Only a ball can be turned so that its edges keep clear of a pole.
+        let turned = match s {
+            Surface::Sphere { f, r } => Surface::Sphere { f: clear(f, loops), r: *r },
+            _ => s.clone(),
+        };
+        let s = &turned;
         let unit = units(s);
-        let tracks: Vec<Vec<V2>> = loops.iter().map(|l| track(s, l, unit)).collect();
         match (periods[0].is_some(), periods[1].is_some()) {
             (false, false) => flat,
             (true, false) | (false, true) => {
                 let way = if periods[0].is_some() { 0 } else { 1 };
+                let poles = s.poles().map(|p| p.map(|x| x / unit[1 - way]));
                 let mut lo = f64::INFINITY;
                 let mut hi = -f64::INFINITY;
-                for q in tracks.iter().flatten() {
-                    let w = if way == 0 { q.y } else { q.x };
+                for &p in loops.iter().flatten() {
+                    let q = s.invert(p, None);
+                    let w = if way == 0 { q.y / unit[1] } else { q.x / unit[0] };
                     lo = lo.min(w);
                     hi = hi.max(w);
                 }
-                let cone = matches!(s, Surface::Cone { .. });
-                let lo = if cone { 0.0 } else { lo };
+                // The ring's middle is a pole where there is one. The way out runs from the first, or back from a last.
+                let back = poles[0].is_none() && poles[1].is_some();
+                let core = if poles == [None, None] { 1.0 } else { 0.0 };
+                let (lo, hi) = (poles[0].unwrap_or(lo), poles[1].unwrap_or(hi));
+                let (lo, hi, sign) = if back { (-hi, -lo, -1.0) } else { (lo, hi, 1.0) };
                 // With u the angle and v outward the ring is run left-handed, as (u, v) → (v cos u, v sin u) is. The
                 // angle is run backward to keep the orientation.
-                let (turn, out) = if way == 0 { ([-1.0, 0.0], [0.0, 1.0]) } else { ([0.0, 1.0], [1.0, 0.0]) };
-                Chart { surface: s.clone(), kind: ring(turn, out, lo, hi, if cone { 0.0 } else { 1.0 }, false) }
+                let (turn, out) = if way == 0 { ([-sign, 0.0], [0.0, sign]) } else { ([0.0, sign], [sign, 0.0]) };
+                let closed = poles[0].is_some() && poles[1].is_some();
+                Chart { surface: turned.clone(), kind: ring(turn, out, lo, hi, core, false), closed }
             }
             (true, true) => {
-                let kind = torus(&tracks);
-                Chart { surface: s.clone(), kind }
+                let tracks: Vec<Vec<V2>> = loops.iter().map(|l| track(s, l, unit)).collect();
+                Chart { surface: turned.clone(), kind: torus(&tracks), closed: false }
             }
         }
     }
@@ -99,6 +103,15 @@ impl Chart {
         }
     }
 
+    /// For a ring, the rows that take the parameters, in units of their periods, to the turn and to the way out, and
+    /// between what values the way out runs. Where it closes too, those are its cut.
+    pub fn ring(&self) -> Option<([f64; 2], [f64; 2], [f64; 2])> {
+        match self.kind {
+            Kind::Ring { turn, out, lo, hi, .. } => Some((turn, out, [lo, hi])),
+            Kind::Flat => None,
+        }
+    }
+
     /// Whether a point of the plane is the image of one of the surface.
     pub fn holds(&self, x: V2) -> bool {
         match (&self.kind, &self.surface) {
@@ -116,7 +129,7 @@ impl Chart {
 
     /// Whether the region has a way out to infinity in the plane that is a point of the surface: a ball's other pole.
     pub fn closed(&self) -> bool {
-        matches!(self.surface, Surface::Sphere { .. })
+        self.closed
     }
 }
 

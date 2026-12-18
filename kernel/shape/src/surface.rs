@@ -178,6 +178,21 @@ impl Surface {
         }
     }
 
+    /// For a surface that closes one way, where the other parameter ends in a pole, a point that all of the turn has in
+    /// common: the first and the last value.
+    pub fn poles(&self) -> [Option<f64>; 2] {
+        match self {
+            Surface::Sphere { .. } => [Some(-FRAC_PI_2), Some(FRAC_PI_2)],
+            Surface::Cone { .. } => [Some(0.0), None],
+            Surface::Spline(s) if s.wraps[0] != s.wraps[1] => {
+                let across = if s.wraps[0] { 1 } else { 0 };
+                let r = s.range(across);
+                [0, 1].map(|end| s.poles[across][end].map(|_| r[end]))
+            }
+            _ => [None, None],
+        }
+    }
+
     pub fn is_plane(&self) -> bool {
         matches!(self, Surface::Plane(_))
     }

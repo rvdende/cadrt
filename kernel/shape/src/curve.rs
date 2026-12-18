@@ -171,7 +171,9 @@ impl Curve {
                 }
                 breaks.push(b);
                 let rule = numeric::quad::gauss(8);
-                breaks.windows(2).map(|w| spline::integral(&rule, w[0], w[1], &|t| self.jet(t, 1)[1].norm())).sum()
+                // The derivative is made of differences of points, which are as rough as the points are far out.
+                let size = self.bounds(a, b).reach();
+                breaks.windows(2).map(|w| spline::integral(&rule, w[0], w[1], size, &|t| self.jet(t, 1)[1].norm())).sum()
             }
         }
     }

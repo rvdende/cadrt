@@ -8,7 +8,11 @@ pub struct Sheet {
     pub s: BSurface,
     /// Whether the surface closes on itself smoothly, each way.
     pub wraps: [bool; 2],
+    /// The points that whole edges of the parameters' rectangle shrink to: `poles[k]` at the first and the last value of
+    /// parameter `k`.
+    pub poles: [[Option<V3>; 2]; 2],
     pub bounds: Bounds,
+    close: f64,
     cells: Vec<Cell>,
 }
 
@@ -34,14 +38,15 @@ impl Sheet {
         let size = bounds.diagonal();
         let close = numeric::Tol::of(size, bounds.reach()).merge;
         let wraps = [s.wraps(0, close), s.wraps(1, close)];
+        let poles = [0, 1].map(|way| [0, 1].map(|end| pole(&s, way, end, close)));
         let mut cells = Vec::new();
         for u in s.breaks(0).windows(2) {
             for v in s.breaks(1).windows(2) {
                 let piece = s.between([u[0], u[1]], [v[0], v[1]]);
-                divide(&piece, size * SMALLEST, &mut cells);
+                divide(&piece, size * SMALLEST, close, &mut cells);
             }
         }
-        Sheet { s, wraps, bounds, cells }
+        Sheet { s, wraps, poles, bounds, close, cells }
     }
 
     pub fn cells(&self) -> &[Cell] {
@@ -143,11 +148,27 @@ impl Sheet {
         best
     }
 
-    /// The parameters of a point of the surface, tried first from a guess.
+    /// Which edge of the parameters' rectangle shrinks to this point: the parameter it is an edge of, and its value.
+    pub fn pole(&self, p: V3) -> Option<(usize, f64)> {
+        for way in 0..2 {
+            for end in 0..2 {
+                if self.poles[way][end].is_some_and(|x| x.dist(p) <= self.close) {
+                    return Some((way, self.s.range(way)[end]));
+                }
+            }
+        }
+        None
+    }
+
+    /// The parameters of a point of the surface, tried first from a guess. At a pole any value of the other parameter
+    /// gives the point, and the guess's is kept.
     pub fn invert(&self, p: V3, guess: Option<V2>) -> V2 {
         if let Some(g) = guess {
+            if let Some((way, x)) = self.pole(p) {
+                return if way == 0 { v2(x, g.y) } else { v2(g.x, x) };
+            }
             let (q, gap) = self.foot(p, g);
-            if gap <= numeric::Tol::of(self.bounds.diagonal(), self.bounds.reach()).merge {
+            if gap <= self.close {
                 return q;
             }
         }
@@ -155,28 +176,39 @@ impl Sheet {
     }
 }
 
-fn divide(s: &BSurface, smallest: f64, out: &mut Vec<Cell>) {
+/// The point that an edge of the rectangle shrinks to, if its control points are all within `close` of one.
+fn pole(s: &BSurface, way: usize, end: usize, close: f64) -> Option<V3> {
+    let [n, m] = s.size;
+    let i = if end == 0 { 0 } else { s.size[way] - 1 };
+    let at = |j: usize| nurbs::drop(if way == 0 { s.points[i * m + j] } else { s.points[j * m + i] });
+    let first = at(0);
+    let count = if way == 0 { m } else { n };
+    if (1..count).all(|j| at(j).dist(first) <= close) { Some(first) } else { None }
+}
+
+fn divide(s: &BSurface, smallest: f64, close: f64, out: &mut Vec<Cell>) {
     let (u, v) = (s.range(0), s.range(1));
     let bounds = s.bounds(u, v);
-    let turn = [0, 1].map(|way| turning(s, way));
+    let turn = [0, 1].map(|way| turning(s, way, close));
     if bounds.diagonal() > smallest && (turn[0] > TURNING || turn[1] > TURNING) {
         // Halved along the lines that turn the most.
         if turn[0] >= turn[1] {
             let mid = 0.5 * (u[0] + u[1]);
-            divide(&s.between([u[0], mid], v), smallest, out);
-            divide(&s.between([mid, u[1]], v), smallest, out);
+            divide(&s.between([u[0], mid], v), smallest, close, out);
+            divide(&s.between([mid, u[1]], v), smallest, close, out);
         } else {
             let mid = 0.5 * (v[0] + v[1]);
-            divide(&s.between(u, [v[0], mid]), smallest, out);
-            divide(&s.between(u, [mid, v[1]]), smallest, out);
+            divide(&s.between(u, [v[0], mid]), smallest, close, out);
+            divide(&s.between(u, [mid, v[1]]), smallest, close, out);
         }
         return;
     }
     out.push(Cell { u, v, bounds });
 }
 
-/// The widest angle between a leg of the control net along `way` and the chord of its line.
-fn turning(s: &BSurface, way: usize) -> f64 {
+/// The widest angle between a leg of the control net along `way` and the chord of its line. Legs no longer than `close`,
+/// as at a pole, are points and have no direction.
+fn turning(s: &BSurface, way: usize, close: f64) -> f64 {
     let [n, m] = s.size;
     let at = |i: usize, j: usize| nurbs::drop(if way == 0 { s.points[j * m + i] } else { s.points[i * m + j] });
     let (lines, count) = if way == 0 { (m, n) } else { (n, m) };
@@ -185,7 +217,7 @@ fn turning(s: &BSurface, way: usize) -> f64 {
         let chord = at(i, count - 1) - at(i, 0);
         for j in 1..count {
             let leg = at(i, j) - at(i, j - 1);
-            if leg.norm() > 0.0 {
+            if leg.norm() > close {
                 widest = widest.max(leg.angle(chord));
             }
         }

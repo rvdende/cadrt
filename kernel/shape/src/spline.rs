@@ -143,20 +143,22 @@ pub fn off(x: V3, p: V3, q: V3) -> f64 {
     x.dist(p + d * t)
 }
 
-/// `∫ f` over `[a, b]`, halved until the rule agrees with itself to its last digits.
-pub fn integral(rule: &[(f64, f64)], a: f64, b: f64, f: &dyn Fn(f64) -> f64) -> f64 {
+/// The integral of `f` from `a` to `b`, each stretch halved until the rule agrees with itself.
+///
+/// `size` is how large the terms that make up the integral are before any of them cancel. Rounding leaves half a unit of
+/// that for each point of the rule, and no halving mends it: the integral may be nought, so it is no measure itself.
+pub fn integral(rule: &[(f64, f64)], a: f64, b: f64, size: f64, f: &dyn Fn(f64) -> f64) -> f64 {
     let sum = |a: f64, b: f64| rule.iter().map(|&(x, w)| w * f(a + (b - a) * x)).sum::<f64>() * (b - a);
+    let fine = size * rule.len() as f64 * 0.5 * f64::EPSILON;
     let mut total = 0.0;
     let mut todo = vec![(a, b, sum(a, b))];
-    let mut size = todo[0].2.abs();
     while let Some((a, b, whole)) = todo.pop() {
         let mid = 0.5 * (a + b);
         let (x, y) = (sum(a, mid), sum(mid, b));
         // The halves' error is far below their difference from the whole, the rule's order being 2 n.
-        if (x + y - whole).abs() <= size * 1e3 * f64::EPSILON || mid <= a || mid >= b {
+        if (x + y - whole).abs() <= fine || mid <= a || mid >= b {
             total += x + y;
         } else {
-            size = size.max((x + y).abs());
             todo.push((a, mid, x));
             todo.push((mid, b, y));
         }
