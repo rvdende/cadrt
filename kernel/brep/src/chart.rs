@@ -161,6 +161,18 @@ fn clear(f: &Frame, loops: &[Vec<V3>]) -> Frame {
     best.1
 }
 
+/// How often a closed run of points goes round a surface in each of its parameters.
+pub fn winding(s: &Surface, points: &[V3]) -> [f64; 2] {
+    let t = track(s, points, units(s));
+    match (t.first(), t.last()) {
+        (Some(&a), Some(&b)) => {
+            let turns = |d: f64, way: usize| if s.periods()[way].is_some() { d.round() } else { 0.0 };
+            [turns(b.x - a.x, 0), turns(b.y - a.y, 1)]
+        }
+        _ => [0.0, 0.0],
+    }
+}
+
 /// The parameters along a loop, in units of their periods, running on past a whole turn.
 fn track(s: &Surface, points: &[V3], unit: [f64; 2]) -> Vec<V2> {
     let mut out: Vec<V2> = Vec::with_capacity(points.len());

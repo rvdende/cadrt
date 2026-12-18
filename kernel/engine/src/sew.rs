@@ -5,7 +5,7 @@ use crate::split::trace;
 use brep::{Body, Edge, Made, Parts, Refusal, Use};
 use geom::V3;
 use numeric::Tol;
-use shape::Curve;
+use shape::{Curve, Surface};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Joins the regions kept along the pieces they share.
@@ -112,10 +112,6 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
             continue;
         }
         let (c, d) = (find(&mut root, i), find(&mut root, j));
-        // A surface that closes both ways has to keep a cut: no two of its regions are joined in two places.
-        if c == d && s.periods().iter().all(|p| p.is_some()) {
-            continue;
-        }
         root[c.max(d)] = c.min(d);
         gone.insert(p);
     }
@@ -141,9 +137,28 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
         prune(&mut runs, &a.pieces);
         let surface = &a.faces[first.face].region.surface;
         let loops = trace(surface, first.flip, &runs, &a.pieces, &a.points)?;
+        // A face of a surface that closes both ways has to have a loop that goes round it, or no chart holds it.
+        if surface.periods().iter().all(|p| p.is_some()) && !loops.iter().any(|l| goes_round(surface, l, &a.pieces)) {
+            out.extend(members);
+            continue;
+        }
         out.push(Kept { face: first.face, flip: first.flip, loops });
     }
     Ok(out)
+}
+
+fn goes_round(s: &Surface, l: &[Run], pieces: &[Piece]) -> bool {
+    let mut points = Vec::new();
+    for r in l {
+        let p = &pieces[r.piece];
+        // Steps of less than half round, which is what can be followed.
+        let mut t = p.curve.sample(p.range[0], p.range[1], p.bounds().diagonal() / 16.0);
+        if !r.along {
+            t.reverse();
+        }
+        points.extend(t.into_iter().map(|t| p.curve.point(t)));
+    }
+    brep::winding(s, &points) != [0.0, 0.0]
 }
 
 /// Takes away pieces that stick out into a region and end there.

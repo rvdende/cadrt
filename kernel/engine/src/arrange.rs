@@ -52,6 +52,10 @@ impl Piece {
         self.curve.point(0.5 * (self.range[0] + self.range[1]))
     }
 
+    pub fn bounds(&self) -> Bounds {
+        self.curve.bounds(self.range[0], self.range[1])
+    }
+
     pub fn path(&self, along: bool) -> Path {
         Path { curve: self.curve.clone(), range: self.range, along }
     }
