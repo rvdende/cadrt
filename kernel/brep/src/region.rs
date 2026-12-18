@@ -389,10 +389,10 @@ impl Region {
 
     /// Ranges of the surface's parameters that hold the region: a whole turn where it goes round.
     pub fn window(&self) -> ([f64; 2], [f64; 2]) {
+        let ends = self.surface.poles();
         let whole = |s: &Surface| match s {
             Surface::Spline(s) => [s.range(0), s.range(1)],
-            Surface::Sphere { .. } => [[0.0, shape::TURN], [-0.25 * shape::TURN, 0.25 * shape::TURN]],
-            _ => [[0.0, shape::TURN], [0.0, shape::TURN]],
+            _ => [[0.0, shape::TURN], [ends[0].unwrap_or(0.0), ends[1].unwrap_or(shape::TURN)]],
         };
         let all = whole(&self.surface);
         if self.loops.is_empty() || matches!(self.surface, Surface::Spline(_)) {
@@ -433,26 +433,14 @@ impl Region {
                 out[k] = [from, from + p];
             }
         }
-        match self.surface {
-            Surface::Sphere { .. } => {
-                let [south, north] = self.poles();
-                let quarter = 0.25 * shape::TURN;
-                if south {
-                    out[1][0] = -quarter;
-                }
-                if north {
-                    out[1][1] = quarter;
-                }
+        let held = self.poles();
+        for k in 0..2 {
+            if let (Some(x), true) = (ends[k], held[k]) {
+                out[1][k] = x;
             }
-            Surface::Cone { .. } => {
-                if self.poles()[0] {
-                    out[1][0] = 0.0;
-                }
-            }
-            _ => {}
         }
         // A region that goes round both ends of a torus's cut is the larger part between its loops.
-        if let Surface::Torus { .. } = self.surface {
+        if matches!(self.surface, Surface::Torus { .. }) && ends == [None, None] {
             if !round[0] || !round[1] {
                 for k in 0..2 {
                     let x = [inner.x, inner.y][k];
@@ -465,14 +453,10 @@ impl Region {
         (out[0], out[1])
     }
 
-    /// Whether a ball's lower and upper pole, or a cone's apex, are in the region or on its edge.
+    /// Whether the poles of one of the round kinds are in the region or on its edge.
     fn poles(&self) -> [bool; 2] {
-        let holds = |p: V3| self.has(p) != Side::Out;
-        match &self.surface {
-            Surface::Sphere { f, r } => [holds(f.o - f.z * *r), holds(f.o + f.z * *r)],
-            Surface::Cone { f, .. } => [holds(f.o), false],
-            _ => [false, false],
-        }
+        let holds = |x: f64| self.has(self.surface.point(v2(0.0, x))) != Side::Out;
+        self.surface.poles().map(|p| p.is_some_and(holds))
     }
 
     fn size(&self) -> f64 {

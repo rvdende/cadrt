@@ -13,6 +13,21 @@ pub struct Frame {
 impl Frame {
     pub const WORLD: Frame = Frame { o: V3::ZERO, x: V3::X, y: V3::Y, z: V3::Z };
 
+    /// The level plane at a height, looking up.
+    pub fn xy(z: f64) -> Frame {
+        Frame { o: v3(0.0, 0.0, z), ..Frame::WORLD }
+    }
+
+    /// The upright plane at `y`, its axes the world's x and z. It looks along -y.
+    pub fn xz(y: f64) -> Frame {
+        Frame { o: v3(0.0, y, 0.0), x: V3::X, y: V3::Z, z: -V3::Y }
+    }
+
+    /// The upright plane at `x`, its axes the world's y and z. It looks along x.
+    pub fn yz(x: f64) -> Frame {
+        Frame { o: v3(x, 0.0, 0.0), x: V3::Y, y: V3::Z, z: V3::X }
+    }
+
     /// A frame with this z, its x wherever it falls.
     pub fn on(o: V3, z: V3) -> Frame {
         let z = z.unit();

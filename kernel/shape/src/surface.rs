@@ -20,6 +20,8 @@ pub enum Surface {
     Sphere { f: Frame, r: f64 },
     /// The angle u about z and v about the tube, whose middle is `major` from the axis. `major` may be below nought:
     /// the tube is then the part of it beyond the axis, a lemon's skin.
+    /// The turn's angle and the tube's. Where the tube reaches the axis, only what is on one side of it: for `major` above
+    /// nought the outside of an apple, and for `major` below it a lemon.
     Torus { f: Frame, major: f64, minor: f64 },
     Spline(Arc<Sheet>),
 }
@@ -150,14 +152,29 @@ impl Surface {
             Surface::Torus { f, major, .. } => {
                 let q = f.local(p);
                 let v = q.z.atan2(q.x.hypot(q.y) - major);
-                v2(angle(q.y.atan2(q.x), guess.map(|g| g.x)), angle(v, guess.map(|g| g.y)))
+                let v = self.tip().map_or_else(|| angle(v, guess.map(|g| g.y)), |a| v.max(-a).min(a));
+                v2(angle(q.y.atan2(q.x), guess.map(|g| g.x)), v)
             }
             Surface::Spline(s) => s.invert(p, guess),
         }
     }
 
+    /// The tube's angle at which a torus meets its axis, if it does: minus that is the other place.
+    fn tip(&self) -> Option<f64> {
+        match self {
+            Surface::Torus { major, minor, .. } if major <= minor => Some((-major / minor).acos()),
+            _ => None,
+        }
+    }
+
     /// The distance from a point to the whole surface.
     pub fn off(&self, p: V3, guess: Option<V2>) -> f64 {
+        if let Some(a) = self.tip() {
+            let v = self.invert(p, None).y;
+            if v.abs() >= a {
+                return p.dist(self.point(v2(0.0, a.copysign(v))));
+            }
+        }
         match (self.gap(p), self) {
             (Some(d), _) => d.abs(),
             (None, Surface::Spline(s)) => match guess {
@@ -172,7 +189,7 @@ impl Surface {
     pub fn periods(&self) -> [Option<f64>; 2] {
         match self {
             Surface::Plane(_) => [None, None],
-            Surface::Torus { .. } => [Some(TURN), Some(TURN)],
+            Surface::Torus { .. } if self.tip().is_none() => [Some(TURN), Some(TURN)],
             Surface::Spline(s) => [0, 1].map(|k| if s.wraps[k] { Some(s.range(k)[1] - s.range(k)[0]) } else { None }),
             _ => [Some(TURN), None],
         }
@@ -184,6 +201,7 @@ impl Surface {
         match self {
             Surface::Sphere { .. } => [Some(-FRAC_PI_2), Some(FRAC_PI_2)],
             Surface::Cone { .. } => [Some(0.0), None],
+            Surface::Torus { .. } => self.tip().map_or([None, None], |a| [Some(-a), Some(a)]),
             Surface::Spline(s) if s.wraps[0] != s.wraps[1] => {
                 let across = if s.wraps[0] { 1 } else { 0 };
                 let r = s.range(across);
@@ -200,6 +218,8 @@ impl Surface {
         let pole = match self {
             Surface::Sphere { f, r } if close(f.o + f.z * *r, *r) => Some((0, 1.0)),
             Surface::Sphere { f, r } if close(f.o - f.z * *r, *r) => Some((0, -1.0)),
+            Surface::Torus { minor, .. } if self.tip().is_some_and(|a| close(self.point(v2(0.0, a)), *minor)) => Some((0, 1.0)),
+            Surface::Torus { minor, .. } if self.tip().is_some_and(|a| close(self.point(v2(0.0, -a)), *minor)) => Some((0, -1.0)),
             Surface::Cone { f, .. } if at.dist(f.o) <= f64::EPSILON.sqrt() * beside.dist(f.o) => Some((0, -1.0)),
             Surface::Spline(s) => s.pole(at).map(|(way, x)| {
                 let last = x == s.range(way)[1];
@@ -331,7 +351,7 @@ impl Surface {
             Surface::Cylinder { f, r } if r + d > 0.0 => Surface::Cylinder { f: *f, r: r + d },
             Surface::Cone { f, sin, cos } => Surface::Cone { f: f.at(f.o - f.z * (d / sin)), sin: *sin, cos: *cos },
             Surface::Sphere { f, r } if r + d > 0.0 => Surface::Sphere { f: *f, r: r + d },
-            Surface::Torus { f, major, minor } if minor + d > 0.0 => {
+            Surface::Torus { f, major, minor } if minor + d > 0.0 && (*major > *minor) == (*major > minor + d) => {
                 Surface::Torus { f: *f, major: *major, minor: minor + d }
             }
             _ => return None,

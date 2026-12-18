@@ -17,13 +17,15 @@ pub struct Tube {
     pub sides: Vec<Vec<Option<Surface>>>,
     /// The surfaces of the two images.
     pub caps: [Surface; 2],
+    /// For each loop, the outer loop of the piece that it bounds.
+    pub outer: Vec<usize>,
 }
 
 impl Tube {
     pub fn body(self) -> Made<Body> {
         let mut b = Parts::new();
         let round = self.last.is_none();
-        let mut cap = [Vec::new(), Vec::new()];
+        let mut cap: [Vec<Vec<Vec<Use>>>; 2] = [vec![Vec::new(); self.first.len()], vec![Vec::new(); self.first.len()]];
         for (i, l) in self.first.iter().enumerate() {
             let n = l.len();
             let low: Vec<usize> = l.iter().map(|p| b.vertex(p.from())).collect();
@@ -87,16 +89,18 @@ impl Tube {
             }
             if !round {
                 let back: Vec<Use> = bottoms.iter().rev().map(|u| Use { edge: u.edge, along: !u.along }).collect();
-                cap[0].push(back);
-                cap[1].push(tops);
+                cap[0][self.outer[i]].push(back);
+                cap[1][self.outer[i]].push(tops);
             }
         }
         if !round {
             let [low, high] = self.caps;
             let [first, last] = cap;
             // The caps' surfaces both face where the region is going.
-            b.face(low, true, first);
-            b.face(high, false, last);
+            for (f, l) in first.into_iter().zip(last).filter(|x| !x.0.is_empty()) {
+                b.face(low.clone(), true, f);
+                b.face(high.clone(), false, l);
+            }
         }
         Ok(b.body()?)
     }

@@ -8,13 +8,14 @@ use shape::{revolved, Curve, Surface, TURN};
 /// A motion: where an affine map has got to at `t`, and its first two derivatives.
 pub type Motion<'a> = dyn Fn(f64) -> [Affine; 3] + 'a;
 
-/// The region moved `height` along its frame's z.
-pub fn extrude(w: &Wire, height: f64) -> Made<Body> {
-    if !(height > 0.0) {
-        return invalid("the height is not above nought");
+/// The region slid along a vector.
+pub fn extrude(w: &Wire, by: V3) -> Made<Body> {
+    let rise = by.dot(w.frame.z);
+    if rise.abs() <= w.tol().merge {
+        return invalid("the region does not leave its plane");
     }
-    let up = w.frame.z * height;
-    ruled(w, &w.moved(&Affine::shift(up)))
+    let w = if rise < 0.0 { w.turned() } else { w.clone() };
+    ruled(&w, &w.moved(&Affine::shift(by)))
 }
 
 /// The straight lines between a region and an image of it, path for path.
@@ -40,6 +41,7 @@ fn ruled(w: &Wire, top: &Wire) -> Made<Body> {
         rails,
         sides: each(&|p, q| Some(between(p, q, tol))),
         caps: [Surface::Plane(w.frame), Surface::Plane(top.frame)],
+        outer: w.outer.clone(),
     }
     .body()
 }
@@ -130,8 +132,8 @@ pub fn revolve(w: &Wire, axis: &Frame, angle: f64) -> Made<Body> {
     let end = w.moved(&turn);
     let cap = Surface::Plane(Frame::toward(w.frame.o, f.y, f.x));
     let capped = Surface::Plane(Frame::toward(end.frame.o, turn.vector(f.y), turn.vector(f.x)));
-    Tube { first: w.loops.clone(), last: if round { None } else { Some(end.loops) }, rails, sides, caps: [cap, capped] }
-        .body()
+    let last = if round { None } else { Some(end.loops) };
+    Tube { first: w.loops, last, rails, sides, caps: [cap, capped], outer: w.outer }.body()
 }
 
 /// What a curve in the frame's xz plane sweeps as it turns about z: one of the round kinds where it is one.
@@ -200,7 +202,7 @@ pub fn carried(w: &Wire, breaks: &[f64], motion: &Motion, tol: f64) -> Made<Body
         Surface::Plane(z)
     };
     let caps = [face(&low, &motion(start)), face(&high, &motion(end))];
-    Tube { first: low.loops, last: Some(high.loops), rails, sides, caps }.body()
+    Tube { first: low.loops, last: Some(high.loops), rails, sides, caps, outer: w.outer }.body()
 }
 
 /// A homogeneous point's path under a motion, with its first two derivatives.

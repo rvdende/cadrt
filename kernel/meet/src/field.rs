@@ -74,7 +74,7 @@ impl Field<'_> {
                 guess.set(Some(q));
                 d
             }
-            Field::Surface(s, _) => s.gap(p).map_or(0.0, f64::abs),
+            Field::Surface(s, _) => s.off(p, None),
             Field::Wall { curve, range, .. } => curve.point(curve.nearest(p, range[0], range[1])).dist(p),
         }
     }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use crate::{arc, circle, extrude, invalid, line, polygon, revolve, Made, Wire};
+use crate::{arc, circle, extrude, invalid, line, polygon, rectangle, revolve, Made, Wire};
 use brep::Body;
 use geom::{v2, Frame};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -10,16 +10,15 @@ pub fn block(f: &Frame, size: [f64; 3]) -> Made<Body> {
         return invalid("a side is not above nought");
     }
     let [a, b, c] = size;
-    let corners = [v2(0.0, 0.0), v2(a, 0.0), v2(a, b), v2(0.0, b)];
-    extrude(&Wire::new(f, vec![polygon(f, &corners)])?, c)
+    extrude(&Wire::on(f, vec![rectangle(v2(0.0, 0.0), v2(a, b))])?, f.z * c)
 }
 
 /// The cylinder that stands on the frame's xy plane about its z.
 pub fn cylinder(f: &Frame, radius: f64, height: f64) -> Made<Body> {
-    if !(radius > 0.0) {
-        return invalid("the radius is not above nought");
+    if !(radius > 0.0 && height > 0.0) {
+        return invalid("the cylinder has no inside");
     }
-    extrude(&Wire::new(f, vec![circle(f, v2(0.0, 0.0), radius)])?, height)
+    extrude(&Wire::on(f, vec![circle(v2(0.0, 0.0), radius)])?, f.z * height)
 }
 
 /// The plane through the frame's z and x, whose y is the frame's z.
@@ -40,7 +39,7 @@ pub fn cone(f: &Frame, bottom: f64, top: f64, height: f64) -> Made<Body> {
         }
     }
     corners.push(v2(0.0, height));
-    revolve(&Wire::new(&m, vec![polygon(&m, &corners)])?, f, 2.0 * PI)
+    revolve(&Wire::on(&m, vec![polygon(&corners)])?, f, 2.0 * PI)
 }
 
 pub fn ball(f: &Frame, radius: f64) -> Made<Body> {
@@ -49,19 +48,31 @@ pub fn ball(f: &Frame, radius: f64) -> Made<Body> {
     }
     let m = meridian(f);
     let half = vec![
-        arc(&m, v2(0.0, 0.0), radius, -FRAC_PI_2, PI),
-        line(&m, v2(0.0, radius), v2(0.0, -radius)),
+        arc(v2(0.0, 0.0), radius, -FRAC_PI_2, PI),
+        line(v2(0.0, radius), v2(0.0, -radius)),
     ];
-    revolve(&Wire::new(&m, vec![half])?, f, 2.0 * PI)
+    revolve(&Wire::on(&m, vec![half])?, f, 2.0 * PI)
 }
 
-/// The ring whose tube of radius `minor` runs round the frame's z at `major` from it.
+/// The ring whose tube of radius `minor` runs round the frame's z at `major` from it. A tube that reaches the axis or
+/// past it fills what it goes round.
 pub fn torus(f: &Frame, major: f64, minor: f64) -> Made<Body> {
-    if !(minor > 0.0 && major >= minor) {
-        return invalid("the tube is wider than its ring");
+    if !(minor > 0.0 && major > 0.0) {
+        return invalid("a radius of the torus is not above nought");
     }
     let m = meridian(f);
-    revolve(&Wire::new(&m, vec![circle(&m, v2(major, 0.0), minor)])?, f, 2.0 * PI)
+    let tube = v2(major, 0.0);
+    if major > minor {
+        return revolve(&Wire::on(&m, vec![circle(tube, minor)])?, f, 2.0 * PI);
+    }
+    // The part of the tube's circle on the near side of the axis, closed by the axis.
+    let up = ((minor - major) * (minor + major)).sqrt();
+    let turn = up.atan2(-major);
+    let mut half = vec![arc(tube, minor, -turn, 2.0 * turn)];
+    if up > 0.0 {
+        half.push(line(v2(0.0, up), v2(0.0, -up)));
+    }
+    revolve(&Wire::on(&m, vec![half])?, f, 2.0 * PI)
 }
 
 #[cfg(test)]
@@ -83,6 +94,7 @@ mod tests {
         assert_eq!(faces(cone(&f, 2.0, 0.0, 3.0)), (2, 1, 1));
         assert_eq!(faces(ball(&f, 2.0)), (1, 0, 0));
         assert_eq!(faces(torus(&f, 3.0, 1.0)), (2, 2, 2));
-        assert!(torus(&f, 1.0, 2.0).is_err());
+        assert_eq!(faces(torus(&f, 1.0, 2.0)), (1, 0, 0));
+        assert!(torus(&f, 1.0, -2.0).is_err());
     }
 }

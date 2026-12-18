@@ -280,7 +280,7 @@ fn path(f: &dyn Fn(f64) -> Sums, breaks: &[f64], fine: &Sums, rule: &[(f64, f64)
 mod tests {
     use super::*;
     use geom::Frame;
-    use make::*;
+    use make::{ball, block, cone, cylinder, extrude, line, loft, polygon, revolve, screw, spline, torus, Made, Wire};
     use std::f64::consts::PI;
 
     fn check(b: Made<Body>, volume: f64, area: f64, centre: V3) {
@@ -311,30 +311,28 @@ mod tests {
     fn sweeps() {
         let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
         let m = Frame { o: f.o, x: f.x, y: f.z, z: -f.y };
-        let w = Wire::new(&m, vec![polygon(&m, &[v2(5.0, 0.0), v2(6.0, 0.0), v2(6.0, 1.0), v2(5.0, 1.0)])]).unwrap();
-        assert!((w.area() - 1.0).abs() < 1e-14);
+        let w = Wire::on(&m, vec![polygon(&[v2(5.0, 0.0), v2(6.0, 0.0), v2(6.0, 1.0), v2(5.0, 1.0)])]).unwrap();
+        assert!((make::area(&w.loops, w.frame.z) - 1.0).abs() < 1e-14);
         // Pappus.
         let q = mass(&revolve(&w, &f, PI / 2.0).unwrap());
         assert!((q.volume - 5.5 * PI / 2.0).abs() < 1e-12);
         assert!((q.area - (2.0 + PI / 2.0 * 22.0)).abs() < 1e-12);
         let s = mass(&screw(&w, &f, 0.5, 4.0 * PI).unwrap());
         assert!((s.volume / (5.5 * 4.0 * PI) - 1.0).abs() < 1e-9, "{}", s.volume / (5.5 * 4.0 * PI));
-        // A spline's whole turn against the cone that it is, and a pole.
-        let c = nurbs::BCurve::bezier([v2(0.0, 0.0), v2(1.0, 1.0), v2(2.0, 0.0)].map(|p| nurbs::lift(m.point(p.x, p.y, 0.0), 1.0)).to_vec());
+        // A spline's whole turn and a quarter, with a pole: z = x - x²/2, ∫ 2π x z dx = 2π (8/3 - 2).
+        let c = nurbs::BCurve::bezier([v2(0.0, 0.0), v2(1.0, 1.0), v2(2.0, 0.0)].map(|p| nurbs::lift(p.flat(), 1.0)).to_vec());
         let mut l = spline(&c);
-        l.push(line(&m, v2(2.0, 0.0), v2(0.0, 0.0)));
-        // z = x - x²/2: ∫ 2π x z dx = 2π (8/3 - 2). The loop runs clockwise, and bounds what is outside it.
-        let cap = Wire::new(&m, vec![l]).unwrap();
-        for (w, sign) in [(cap.clone(), -1.0), (cap.reversed(), 1.0)] {
-            for part in [1.0, 0.25] {
-                let d = mass(&revolve(&w, &f, 2.0 * PI * part).unwrap());
-                let want = sign * 2.0 * PI * (8.0 / 3.0 - 2.0) * part;
-                assert!((d.volume / want - 1.0).abs() < 1e-12, "{part}: {} for {want}", d.volume);
-            }
+        l.push(line(v2(2.0, 0.0), v2(0.0, 0.0)));
+        let cap = Wire::on(&m, vec![l]).unwrap();
+        for part in [1.0, 0.25] {
+            let d = mass(&revolve(&cap, &f, 2.0 * PI * part).unwrap());
+            let want = 2.0 * PI * (8.0 / 3.0 - 2.0) * part;
+            assert!((d.volume / want - 1.0).abs() < 1e-12, "{part}: {} for {want}", d.volume);
         }
         // A ball as one spline, with a pole at each end and no edges.
-        let half = make::arc(&m, v2(0.0, 0.0), 2.0, -PI / 2.0, PI);
-        let skin = shape::revolved(&half.curve.to_spline(half.range[0], half.range[1]), &f, 0.0, TURN);
+        let half = make::arc(v2(0.0, 0.0), 2.0, -PI / 2.0, PI);
+        let (arc, _) = half.curve.moved(&Affine::onto(&m));
+        let skin = shape::revolved(&arc.to_spline(half.range[0], half.range[1]), &f, 0.0, TURN);
         let face = brep::Face { surface: Surface::spline(skin), flip: false, loops: vec![] };
         let b = mass(&Body::new(vec![], vec![], vec![face]).unwrap());
         assert!((b.volume / (32.0 / 3.0 * PI) - 1.0).abs() < 1e-12, "{}", b.volume);
@@ -342,9 +340,21 @@ mod tests {
         // Ruled: a square to a smaller one.
         let sq = |k: f64, z: f64| {
             let g = f.at(f.point(0.0, 0.0, z));
-            Wire::new(&g, vec![polygon(&g, &[v2(-k, -k), v2(k, -k), v2(k, k), v2(-k, k)])]).unwrap()
+            Wire::on(&g, vec![polygon(&[v2(-k, -k), v2(k, -k), v2(k, k), v2(-k, k)])]).unwrap()
         };
         let l = mass(&loft(&sq(1.0, 0.0), &sq(0.5, 3.0)).unwrap());
         assert!((l.volume - 4.0 * (1.0 + 0.5 + 0.25)).abs() < 1e-12);
+        // A lemon and an apple: the tube's circle past the axis.
+        let t = mass(&torus(&f, 1.0, 2.0).unwrap());
+        let (u, a) = (3.0f64.sqrt(), 2.0 * PI / 3.0);
+        let want = 2.0 * PI * (2.0 * u * u * u / 3.0 + a * 4.0 + u);
+        assert!((t.volume - want).abs() < 1e-12 * want, "{} for {want}", t.volume);
+        // A plate with a hole, an island in the hole, and another plate beside them, drawn either way round.
+        let disc = |x: f64, r: f64| make::circle(v2(x, 0.0), r);
+        let turned = vec![make::arc(v2(0.0, 0.0), 2.0, 1.0, -TURN)];
+        let w = Wire::on(&m, vec![disc(0.0, 1.0), turned, disc(0.0, 3.0), disc(7.0, 1.0)]).unwrap();
+        assert_eq!(w.outer, [0, 2, 2, 3]);
+        let e = mass(&extrude(&w, m.vector(1.0, 0.0, -2.0)).unwrap());
+        assert!((e.volume - 14.0 * PI).abs() < 1e-12 * e.volume, "{}", e.volume);
     }
 }

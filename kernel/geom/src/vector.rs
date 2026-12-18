@@ -101,6 +101,11 @@ impl V3 {
 }
 
 impl V2 {
+    /// The point of the plane z = 0 with these x and y.
+    pub fn flat(self) -> V3 {
+        v3(self.x, self.y, 0.0)
+    }
+
     pub fn dot(self, o: V2) -> f64 {
         self.x * o.x + self.y * o.y
     }

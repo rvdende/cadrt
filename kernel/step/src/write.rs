@@ -315,7 +315,8 @@ mod tests {
         let cone = make::cone(&f, 3.0, 0.0, 4.0).unwrap();
         let thin = make::cylinder(&f.at(f.point(0.0, 3.0, -2.0)), 0.5, 4.0).unwrap();
         let void = make::ball(&f.at(f.point(2.0, 2.0, 2.0)), 1.0).unwrap();
-        let wire = make::Wire::new(&Frame { o: f.o, x: f.x, y: f.z, z: -f.y }, vec![make::circle(&Frame { o: f.o, x: f.x, y: f.z, z: -f.y }, geom::v2(5.0, 0.0), 1.0)]).unwrap();
+        let side = Frame { o: f.o, x: f.x, y: f.z, z: -f.y };
+        let wire = make::Wire::on(&side, vec![make::circle(geom::v2(5.0, 0.0), 1.0)]).unwrap();
         let all = [
             ("block", a.clone()),
             ("ball", ball.clone()),

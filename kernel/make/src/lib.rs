@@ -7,7 +7,7 @@ mod sweep;
 mod tube;
 
 pub use primitive::{ball, block, cone, cylinder, torus};
-pub use profile::{arc, circle, line, polygon, spline, Wire};
+pub use profile::{arc, area, circle, elliptic, line, polygon, rectangle, spline, Wire};
 pub use sweep::{carried, extrude, loft, revolve, screw, spun, Motion};
 pub use tube::Tube;
 
