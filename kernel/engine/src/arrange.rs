@@ -7,7 +7,7 @@ use meet::{hits, sections, Field, Search};
 use shape::Curve;
 use std::collections::{BTreeSet, HashMap};
 
-/// Candidate faces, and which of them are known not to cross each other: those of one group meet only in edges they share.
+/// Candidate faces, edges of no face that the faces they lie in are to be cut along, and which of them are known not to cross each other: those of one group meet only in edges they share.
 pub struct Candidates<'a> {
     pub parts: &'a Parts,
     pub group: &'a [usize],
@@ -138,12 +138,12 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
             lines[e].inside.push(f);
         }
     }
-    // Edges that lie in a face, with its own edges.
+    // Edges that lie in a face, with its own edges and the others that lie in it.
     let drawn = lines.len();
     for e in 0..drawn {
         for f in lines[e].inside.clone() {
             for d in 0..drawn {
-                if !lines[d].edge_of.contains(&f) || !lines[d].bounds.meets(&lines[e].bounds) {
+                if d == e || !(lines[d].edge_of.contains(&f) || lines[d].inside.contains(&f)) || !lines[d].bounds.meets(&lines[e].bounds) {
                     continue;
                 }
                 let wall = Field::Wall { curve: &lines[d].curve, range: lines[d].range, on: &regions[f].surface };

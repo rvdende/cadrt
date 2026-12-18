@@ -228,8 +228,20 @@ impl File {
             let l = self.add(&format!("EDGE_LOOP('',{})", refs(&uses)));
             bounds.push(self.add(&format!("FACE_BOUND('',#{l},.T.)")));
         }
-        // A face bounded by nothing has to be told so by a point of it.
-        if loops.is_empty() {
+        if let (true, Surface::Torus { f, major, minor }, Some(tip)) = (loops.is_empty(), surface, surface.tip()) {
+            // A tube that crosses its axis is bounded by its two points on it: an arc between them, run there and back.
+            let c = Curve::Circle { f: Frame { o: f.o + f.x * *major, x: f.x, y: f.z, z: -f.y }, r: *minor };
+            let ends = [-tip, tip].map(|t| {
+                let p = self.point(c.point(t));
+                self.add(&format!("VERTEX_POINT('',#{p})"))
+            });
+            let arc = self.curve(&c, [-tip, tip]);
+            let e = self.add(&format!("EDGE_CURVE('',#{},#{},#{arc},.T.)", ends[0], ends[1]));
+            let uses = [".T.", ".F."].map(|way| self.add(&format!("ORIENTED_EDGE('',*,*,#{e},{way})")));
+            let l = self.add(&format!("EDGE_LOOP('',{})", refs(&uses)));
+            bounds.push(self.add(&format!("FACE_BOUND('',#{l},.T.)")));
+        } else if loops.is_empty() {
+            // A face bounded by nothing has to be told so by a point of it.
             let r = b.region(i);
             let p = match surface {
                 Surface::Sphere { f, r } => f.o + f.z * *r,
@@ -240,7 +252,9 @@ impl File {
             let l = self.add(&format!("VERTEX_LOOP('',#{v})"));
             bounds.push(self.add(&format!("FACE_BOUND('',#{l},.T.)")));
         }
-        self.add(&format!("ADVANCED_FACE('',{},#{s},{})", refs(&bounds), truth(!flip)))
+        // Past the axis a tube's circles run the other way round, and the format's normal there looks in.
+        let inward = matches!(surface, Surface::Torus { major, .. } if *major < 0.0);
+        self.add(&format!("ADVANCED_FACE('',{},#{s},{})", refs(&bounds), truth(*flip == inward)))
     }
 }
 

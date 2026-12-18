@@ -11,6 +11,6 @@ mod solid;
 mod split;
 mod sweep;
 
-pub use ask::{build, Oracle};
+pub use ask::{build, regions, Oracle};
 pub use combine::{combine, common, cut, join};
 pub use solid::{Place, Solid};

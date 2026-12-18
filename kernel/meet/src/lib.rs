@@ -11,6 +11,7 @@ pub use conic::{flat, levels, planes};
 pub use field::Field;
 pub use hits::{hits, Hits};
 pub use section::{sections, Arc, Sections};
+pub use trace::Pair;
 
 use geom::V3;
 use numeric::{cheb::Rule, Tol};

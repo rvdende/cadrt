@@ -179,7 +179,7 @@ impl Surface {
     }
 
     /// The tube's angle at which a torus meets its axis, if it does: minus that is the other place.
-    fn tip(&self) -> Option<f64> {
+    pub fn tip(&self) -> Option<f64> {
         match self {
             Surface::Torus { major, minor, .. } if major <= minor => Some((-major / minor).acos()),
             _ => None,
@@ -294,6 +294,7 @@ impl Surface {
 
     /// The principal curvatures at a point, from the fundamental forms.
     pub fn curvature(&self, q: V2) -> Curvature {
+        let q = self.off_pole(q);
         let j = self.patch(q.x, q.y, 2);
         let n = self.normal(q);
         // The shape operator in an orthonormal basis of the tangent plane.
@@ -309,6 +310,21 @@ impl Surface {
         let (mean, half) = (0.5 * (aa + bb), (0.5 * (aa - bb)).hypot(ab));
         let t = 0.5 * (2.0 * ab).atan2(aa - bb);
         Curvature { most: mean + half, least: mean - half, along: a * t.cos() + b * t.sin() }
+    }
+
+    /// The parameters, or if a spline's pole is there some just beside it. The curvature divides by the squares of the
+    /// tangents, which are nought there. At a fourth root of a rounding away, what rounding does to it is as little as
+    /// what the distance does.
+    fn off_pole(&self, q: V2) -> V2 {
+        let Surface::Spline(s) = self else { return q };
+        let step = f64::EPSILON.sqrt().sqrt();
+        let fix = |x: f64, way: usize| {
+            let [a, b] = s.range(way);
+            let lo = if s.poles[way][0].is_some() { a + (b - a) * step } else { x };
+            let hi = if s.poles[way][1].is_some() { b - (b - a) * step } else { x };
+            x.max(lo).min(hi)
+        };
+        v2(fix(q.x, 0), fix(q.y, 1))
     }
 
     /// The curvature of the surface along a unit tangent, positive where it bends away from the normal.

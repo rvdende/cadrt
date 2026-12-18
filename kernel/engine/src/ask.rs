@@ -48,13 +48,31 @@ fn fair(a: &Arrangement, face: usize, r: &Region, merge: f64) -> (V2, V3) {
     best.map_or((V2 { x: 0.0, y: 0.0 }, V3::ZERO), |b| (b.1, b.2))
 }
 
-/// The solid whose set of points the oracle tells, if the faces cover its boundary.
-pub fn build(parts: &Parts, group: &[usize], tol: Tol, oracle: &Oracle) -> Made<Body> {
-    let search = Search::new(tol);
-    let a = arrange(&Candidates { parts, group }, &search);
+/// A point in each of the regions that the faces cut each other into, with the region's face and its surface's normal.
+pub fn regions(parts: &Parts, group: &[usize], tol: Tol) -> Made<Vec<(usize, V3, V3)>> {
+    let a = arranged(parts, group, tol)?;
+    let mut out = Vec::new();
+    for (i, f) in a.faces.iter().enumerate() {
+        for loops in split(f, &a.pieces, &a.points)? {
+            let region = Region::new(&f.region.surface, f.region.flip, paths(&loops, &a.pieces));
+            let (q, p) = fair(&a, i, &region, tol.merge);
+            out.push((i, p, region.surface.normal(q)));
+        }
+    }
+    Ok(out)
+}
+
+fn arranged(parts: &Parts, group: &[usize], tol: Tol) -> Made<Arrangement> {
+    let a = arrange(&Candidates { parts, group }, &Search::new(tol));
     if a.lost > 0 {
         return Err(Refusal::Failed(format!("{} curves where faces meet could not be followed", a.lost)));
     }
+    Ok(a)
+}
+
+/// The solid whose set of points the oracle tells, if the faces cover its boundary.
+pub fn build(parts: &Parts, group: &[usize], tol: Tol, oracle: &Oracle) -> Made<Body> {
+    let a = arranged(parts, group, tol)?;
     let mut kept: Vec<Kept> = Vec::new();
     let mut seen: HashMap<Vec<usize>, Vec<Region>> = HashMap::new();
     for (i, f) in a.faces.iter().enumerate() {

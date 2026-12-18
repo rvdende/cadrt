@@ -20,14 +20,17 @@ impl Field<'_> {
     /// polynomials. `None` where that fails.
     pub fn foot(&self, p: V3) -> Option<(f64, V2, V3)> {
         match self {
-            Field::Surface(Surface::Spline(sheet), guess) => {
+            Field::Surface(s @ Surface::Spline(sheet), guess) => {
                 let height = |q: V2| {
-                    let j = sheet.s.patch(q.x, q.y, 1);
-                    let n = j.u.cross(j.v).unit();
-                    ((p - j.p).dot(n), q, n)
+                    let n = s.normal(q);
+                    ((p - s.point(q)).dot(n), q, n)
                 };
-                let from = guess.get().unwrap_or_else(|| sheet.nearest(p).0);
-                let q = sheet.beyond(p, from).or_else(|| sheet.beyond(p, sheet.nearest(p).0))?;
+                let again = || {
+                    let (q, gap) = sheet.nearest(p);
+                    // At a pole there is nothing for Newton's method to solve.
+                    sheet.beyond(p, q).or(if gap <= sheet.close() { Some(q) } else { None })
+                };
+                let q = guess.get().and_then(|q| sheet.beyond(p, q)).or_else(again)?;
                 let mut out = height(q);
                 // Newton's method keeps to one sheet of the surface. Where another comes nearer, that one counts.
                 let (other, d) = sheet.nearer(p, (q, out.0.abs()));

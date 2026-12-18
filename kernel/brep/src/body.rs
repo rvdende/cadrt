@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::region::{Path, Region, Side};
+use crate::Parts;
 use geom::{Affine, Bounds, V3};
 use numeric::Tol;
 use shape::{Curve, Surface};
@@ -178,6 +179,31 @@ impl Body {
     pub fn edge_at(&self, p: V3) -> Option<usize> {
         let off = |e: &Edge| e.at(e.curve.nearest(p, e.range[0], e.range[1])).dist(p);
         (0..self.edges.len()).min_by(|&i, &j| off(&self.edges[i]).total_cmp(&off(&self.edges[j])))
+    }
+
+    /// Some of the faces, with the edges and vertices that those use.
+    pub fn parts(&self, faces: &[usize]) -> Parts {
+        let mut out = Parts::new();
+        let mut vertex = vec![usize::MAX; self.vertices.len()];
+        let mut edge = vec![usize::MAX; self.edges.len()];
+        for &i in faces {
+            let f = &self.faces[i];
+            let loops = f.loops.iter().map(|l| l.iter().map(|u| {
+                if edge[u.edge] == usize::MAX {
+                    let e = &self.edges[u.edge];
+                    let ends = e.ends.map(|v| {
+                        if vertex[v] == usize::MAX {
+                            vertex[v] = out.vertex(self.vertices[v]);
+                        }
+                        vertex[v]
+                    });
+                    edge[u.edge] = out.edge(e.curve.clone(), e.range, ends);
+                }
+                Use { edge: edge[u.edge], along: u.along }
+            }).collect()).collect();
+            out.face(f.surface.clone(), f.flip, loops);
+        }
+        out
     }
 
     /// The face that holds a point, or on which the point's neighbour on the boundary lies: of those whose own inside

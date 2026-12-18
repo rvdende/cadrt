@@ -136,7 +136,7 @@ impl Sheet {
     }
 
     /// The foot of `p` on the surface run on past its edges by the same polynomials, by Newton's method from `guess`.
-    /// `None` where that leads away.
+    /// `None` where that leads away, or to a point that others near it are nearer than, as it can at a pole.
     pub fn beyond(&self, p: V3, guess: V2) -> Option<V2> {
         let size = [self.s.range(0), self.s.range(1)].map(|r| r[1] - r[0]);
         let mut q = guess;
@@ -159,7 +159,8 @@ impl Sheet {
             let moved = (x / size[0]).abs().max((y / size[1]).abs());
             // Near the foot each step squares the last. When steps stop falling, rounding is all that is left of them.
             if moved <= f64::EPSILON || moved >= last {
-                return if moved.min(last) <= f64::EPSILON.sqrt() { Some(q) } else { None };
+                let least = a > 0.0 && a * c - b * b > 0.0;
+                return if least && moved.min(last) <= f64::EPSILON.sqrt() { Some(q) } else { None };
             }
             last = moved;
         }
