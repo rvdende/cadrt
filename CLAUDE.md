@@ -1,0 +1,40 @@
+# cadrt — a formally verified B-rep CAD kernel in Rattle
+
+cadrt is a boundary-representation CAD kernel written in [Rattle](https://github.com/anthropics/rattle)
+(fork: rvdende/rattle, checked out at ~/work/rattle), with contracts and proofs in AnTT.
+Sibling kernels to learn from (read, don't copy blindly): ~/work/leancad (Lean 4), ~/work/cadrs (Rust).
+
+## Goals
+- Pass the brep-bench (~/work/brep-bench, add a `kernels/cadrt` adapter like `kernels/leancad`) and
+  brep-conformance (~/work/brep-conformance, adapter like ~/work/brep-conformance-leancad) suites.
+- Formal verification: every kernel operation carries `requires`/`ensures` contracts, proved, against a
+  mathematical spec over the reals (see rattle/examples/ray_tracer for real-number spec → float refinement).
+- Be the best CAD kernel implementation possible in Rattle. Keep going until an independent reviewer agent rates it 10/10.
+
+## Rules
+always make sure kernel features like fillets and chamfers etc.. are only implemented in a generic way that is never over fitted to specific geometry or cases, but should work in all cases.
+
+use AnTT/Rattle contracts to prove features and maximize the reliability and flexibility of features.
+
+always search for existing code we can copy or port (AnTT's translated Mathlib in ~/work/rattle/antt/mathlib, rattle's library and examples, leancad's proofs, other provers' libraries) rather than invent it ourselves. Only if none exists should we invent. Keep the licence and say where copied code came from.
+
+use the minimum amount of code needed to get the maximum flexibility, usefulness and performance.
+
+always use the smarter way that is better in the long run than the easier way that is quicker to do. even if it takes more work.
+
+if an exact mathematical answer exists, we should be able to match it exactly.
+
+never use magic numbers to get tests or cases to pass: no tolerance, step count, sample count or threshold picked or loosened until a result comes out right. every constant needs a reason that holds for any input: a tolerance scaled by the problem's size, a step or count derived from the geometry. if a case only passes with a tuned number, the method is wrong; fix the method.
+
+never special-case benchmark inputs (case names, specific dimensions, known answers).
+
+## Compute
+Heavy work (the rattle bootstrap: 4–6 h on 12 cores / 32 GiB; full bench runs; proof checking) can be offloaded to
+gray: `ssh rouan@gray.local` (32 threads, 61 GB, shared with GitHub runners — never touch `gh-runner@*` / `job-*`
+units, keep your work under ~/work/cadrt-* on gray, check free memory before starting big jobs).
+
+## Publishing
+Push directly to github.com/rvdende/cadrt (main) at significant milestones (compiler builds, first primitive,
+first boolean, first bench pass, each big jump in pass rate, proofs landing). Commit messages end with:
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Keep docs/PROGRESS.md up to date: bench/conformance pass counts, what is proved, what is trusted/axiomatized, next steps.
