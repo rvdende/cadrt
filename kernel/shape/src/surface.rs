@@ -159,6 +159,25 @@ impl Surface {
         }
     }
 
+    /// The points where one of the round kinds comes to a point, each as the cone that it is like there.
+    pub fn apexes(&self) -> Vec<Surface> {
+        match (self, self.tip()) {
+            (Surface::Cone { .. }, _) => vec![self.clone()],
+            (Surface::Torus { f, minor, .. }, Some(a)) => {
+                let (sin, cos) = a.sin_cos();
+                // From the upper tip an apple's side rises, and a lemon's falls.
+                let cone = |g: &Frame, h: f64| Surface::Cone {
+                    f: if cos < 0.0 { g.at(f.o + g.z * h) } else { g.flipped().at(f.o + g.z * h) },
+                    sin: sin.abs(),
+                    cos: cos.abs(),
+                };
+                let h = minor * sin;
+                if cos.abs() * minor <= f64::EPSILON * minor { Vec::new() } else { vec![cone(f, h), cone(&f.flipped(), h)] }
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The tube's angle at which a torus meets its axis, if it does: minus that is the other place.
     fn tip(&self) -> Option<f64> {
         match self {

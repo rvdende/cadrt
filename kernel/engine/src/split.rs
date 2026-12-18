@@ -116,7 +116,7 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Vec<Run>>
     }
     let loops = trace(&f.region.surface, f.region.flip, &runs, pieces, points)?;
     let all = f.region.with(paths(&loops, pieces));
-    let area: Vec<f64> = loops.iter().map(|l| area(&all, l, pieces)).collect();
+    let area: Vec<f64> = (0..loops.len()).map(|i| all.enclosed(i)).collect();
     // A loop with its region on the inner side starts one. The others are holes of the smallest of those round them, or
     // on a ball bound what holds the chart's infinity.
     let mut regions: Vec<(f64, Vec<usize>)> = Vec::new();
@@ -154,36 +154,6 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Vec<Run>>
 
 fn outer_of(loops: &[Vec<Run>], l: &[Run]) -> usize {
     loops.iter().position(|x| x == l).unwrap_or(0)
-}
-
-/// The signed area that a loop goes round in the region's chart, or one of the same sign: polygons with more and more
-/// corners, until the last doubling changed it by less than it is.
-fn area(r: &Region, l: &[Run], pieces: &[Piece]) -> f64 {
-    let polygon = |n: usize| {
-        let mut corners = Vec::with_capacity(l.len() * n);
-        for run in l {
-            let p = &pieces[run.piece];
-            for k in 0..n {
-                let s = k as f64 / n as f64;
-                let s = if run.along { s } else { 1.0 - s };
-                corners.push(r.place(p.curve.point(p.range[0] + (p.range[1] - p.range[0]) * s)));
-            }
-        }
-        let o = corners[0];
-        let sum: f64 = corners.windows(2).map(|w| (w[0] - o).cross(w[1] - o)).sum();
-        0.5 * sum
-    };
-    let mut n = 4;
-    let mut last = polygon(n);
-    loop {
-        n *= 2;
-        let next = polygon(n);
-        // A chord's miss falls by four with each doubling, so all that is to come is a third of the last change.
-        if next.abs() > (next - last).abs() || n >= 1 << 16 {
-            return if r.flip { -next } else { next };
-        }
-        last = next;
-    }
 }
 
 /// Whether two regions with the same edges are one.

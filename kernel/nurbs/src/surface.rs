@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use crate::basis::{basis, breaks, span, DEGREE};
+use crate::basis::{basis, breaks, span, ANY, COMMON, DEGREE};
 use crate::{drop, lift, BCurve, H};
 use geom::{Affine, Bounds, V3};
 
@@ -53,11 +53,16 @@ impl BSurface {
     }
 
     pub fn patch(&self, u: f64, v: f64, order: usize) -> Patch {
+        let common = self.degree[0].max(self.degree[1]) < COMMON;
+        if common { self.sums::<COMMON>(u, v, order) } else { self.sums::<ANY>(u, v, order) }
+    }
+
+    fn sums<const N: usize>(&self, u: f64, v: f64, order: usize) -> Patch {
         let [p, q] = self.degree;
         let su = span(&self.knots[0], p, u);
         let sv = span(&self.knots[1], q, v);
-        let nu = basis(&self.knots[0], p, su, u, order);
-        let nv = basis(&self.knots[1], q, sv, v, order);
+        let nu = basis::<N>(&self.knots[0], p, su, u, order);
+        let nv = basis::<N>(&self.knots[1], q, sv, v, order);
         // h[k][l]: k derivatives by u and l by v.
         let mut h = [[[0.0f64; 4]; 3]; 3];
         for i in 0..p + 1 {
@@ -173,7 +178,7 @@ impl BSurface {
     pub fn iso(&self, way: usize, x: f64) -> BCurve {
         let other = 1 - way;
         let s = span(&self.knots[other], self.degree[other], x);
-        let n = basis(&self.knots[other], self.degree[other], s, x, 0);
+        let n = basis::<ANY>(&self.knots[other], self.degree[other], s, x, 0);
         let mut points = Vec::with_capacity(self.size[way]);
         for i in 0..self.size[way] {
             let mut h = [0.0; 4];

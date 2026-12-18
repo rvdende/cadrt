@@ -212,7 +212,12 @@ impl File {
 
     fn face(&mut self, b: &Body, i: usize, edges: &[usize]) -> usize {
         let Face { surface, flip, loops } = &b.faces()[i];
-        // The far side of a lemon's axis has its own normal turned over: its parameters go on from the near side's.
+        // A ball is turned as its chart is, so that no edge passes a pole.
+        let turned = if loops.is_empty() { None } else { Some(b.region(i).chart.surface) };
+        let surface = match (surface, &turned) {
+            (Surface::Sphere { .. }, Some(s)) => s,
+            _ => surface,
+        };
         let s = self.surface(surface);
         let mut bounds = Vec::new();
         for l in loops {

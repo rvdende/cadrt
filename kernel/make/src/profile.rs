@@ -128,11 +128,7 @@ impl Wire {
     }
 
     pub fn moved(&self, m: &Affine) -> Wire {
-        let path = |p: &Path| {
-            let (curve, [k, s]) = p.curve.moved(m);
-            Path { curve, range: p.range.map(|t| t * k + s), along: p.along }
-        };
-        let loops = self.loops.iter().map(|l| l.iter().map(path).collect()).collect();
+        let loops = self.loops.iter().map(|l| l.iter().map(|p| p.moved(m)).collect()).collect();
         Wire { frame: m.frame(&self.frame), loops, outer: self.outer.clone() }
     }
 
@@ -154,7 +150,7 @@ impl Wire {
 
 /// The same loop run the other way.
 fn back(l: &[Path]) -> Vec<Path> {
-    l.iter().rev().map(|p| Path { along: !p.along, ..p.clone() }).collect()
+    l.iter().rev().map(|p| p.reversed()).collect()
 }
 
 /// The area that flat loops go round leftward, seen from where `n` points: Green's theorem.

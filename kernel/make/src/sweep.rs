@@ -8,6 +8,9 @@ use shape::{revolved, Curve, Surface, TURN};
 /// A motion: where an affine map has got to at `t`, and its first two derivatives.
 pub type Motion<'a> = dyn Fn(f64) -> [Affine; 3] + 'a;
 
+/// What a path sweeps, where that is known to be one of the round kinds.
+pub type Known<'a> = dyn Fn(&Path) -> Option<Surface> + 'a;
+
 /// The region slid along a vector.
 pub fn extrude(w: &Wire, by: V3) -> Made<Body> {
     let rise = by.dot(w.frame.z);
@@ -163,12 +166,11 @@ pub fn spun(p: &Path, f: &Frame, angle: f64, tol: f64) -> Option<Surface> {
 }
 
 /// The region carried by a motion over `breaks`, at which the motion may be less than smooth. The sides are fitted to
-/// within the model's tolerance.
-pub fn carried(w: &Wire, breaks: &[f64], motion: &Motion, tol: f64) -> Made<Body> {
+/// within the model's tolerance, but for those that `known` has.
+pub fn carried(w: &Wire, breaks: &[f64], motion: &Motion, known: &Known, tol: f64) -> Made<Body> {
     let (start, end) = (breaks[0], breaks[breaks.len() - 1]);
     let first = motion(start)[0];
-    let go = motion(start)[1].vector(w.frame.o) + motion(start)[1].t;
-    let w = if first.normal(w.frame.z).dot(go) < 0.0 { w.reversed() } else { w.clone() };
+    let w = if ahead(w, &motion(start)) < 0.0 { w.reversed() } else { w.clone() };
     let mut rails = Vec::new();
     let mut sides = Vec::new();
     for l in &w.loops {
@@ -178,6 +180,10 @@ pub fn carried(w: &Wire, breaks: &[f64], motion: &Motion, tol: f64) -> Made<Body
             let a = p.from();
             let at = |t: f64| carry(&motion(t), lift(a, 1.0));
             r.push(Some((Curve::spline(nurbs::fit(breaks, tol, &at)), [start, end])));
+            if let Some(x) = known(p) {
+                s.push(Some(x));
+                continue;
+            }
             let c = p.curve.to_spline(p.range[0], p.range[1]);
             let net = |t: f64| -> Section {
                 let m = motion(t);
@@ -197,12 +203,17 @@ pub fn carried(w: &Wire, breaks: &[f64], motion: &Motion, tol: f64) -> Made<Body
     }
     let (low, high) = (w.moved(&first), w.moved(&motion(end)[0]));
     let face = |x: &Wire, m: &[Affine; 3]| {
-        let on = m[1].vector(w.frame.o) + m[1].t;
-        let z = if x.frame.z.dot(on) < 0.0 { x.frame.flipped() } else { x.frame };
-        Surface::Plane(z)
+        Surface::Plane(if ahead(&w, m) < 0.0 { x.frame.flipped() } else { x.frame })
     };
     let caps = [face(&low, &motion(start)), face(&high, &motion(end))];
     Tube { first: low.loops, last: Some(high.loops), rails, sides, caps, outer: w.outer }.body()
+}
+
+/// How fast a region in motion goes the way its frame looks, at the corner where that is most.
+fn ahead(w: &Wire, m: &[Affine; 3]) -> f64 {
+    let z = m[0].normal(w.frame.z);
+    let speed = |p: V3| (m[1].vector(p) + m[1].t).dot(z);
+    w.loops.iter().flatten().map(|p| speed(p.from())).fold(0.0, |a, b| if b.abs() > a.abs() { b } else { a })
 }
 
 /// A homogeneous point's path under a motion, with its first two derivatives.
@@ -238,5 +249,11 @@ pub fn screw(w: &Wire, axis: &Frame, rise: f64, angle: f64) -> Made<Body> {
     let far = b.corners().iter().map(|&p| axis.local(p)).map(|q| q.x.hypot(q.y)).fold(0.0, f64::max);
     let size = (2.0 * far).hypot(rise.abs() * angle + b.diagonal());
     let tol = numeric::Tol::of(size, b.reach() + size).fit;
-    carried(w, &[0.0, angle], &motion, tol)
+    // A line along the axis stays on a cylinder.
+    let known = |p: &Path| {
+        let (a, b) = (axis.local(p.from()), axis.local(p.to()));
+        let along = p.curve.is_line() && (a.x - b.x).hypot(a.y - b.y) <= tol;
+        if along { Some(Surface::Cylinder { f: *axis, r: a.x.hypot(a.y) }) } else { None }
+    };
+    carried(w, &[0.0, angle], &motion, &known, tol)
 }

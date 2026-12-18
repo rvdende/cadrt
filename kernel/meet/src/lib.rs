@@ -7,7 +7,7 @@ mod hits;
 mod section;
 mod trace;
 
-pub use conic::flat;
+pub use conic::{flat, levels, planes};
 pub use field::Field;
 pub use hits::{hits, Hits};
 pub use section::{sections, Arc, Sections};

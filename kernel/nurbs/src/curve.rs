@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use crate::basis::{basis, breaks, clamped, multiplicity, span, DEGREE};
+use crate::basis::{basis, breaks, clamped, multiplicity, span, ANY, COMMON, DEGREE};
 use crate::{drop, lift, mix, H};
 use geom::{Affine, Bounds, V3};
 
@@ -48,8 +48,12 @@ impl BCurve {
 
     /// The homogeneous derivatives up to `order`, at most 3.
     pub fn homogeneous(&self, x: f64, order: usize) -> [H; 4] {
+        if self.degree < COMMON { self.sums::<COMMON>(x, order) } else { self.sums::<ANY>(x, order) }
+    }
+
+    fn sums<const N: usize>(&self, x: f64, order: usize) -> [H; 4] {
         let s = span(&self.knots, self.degree, x);
-        let n = basis(&self.knots, self.degree, s, x, order);
+        let n = basis::<N>(&self.knots, self.degree, s, x, order);
         let mut out = [[0.0; 4]; 4];
         for k in 0..order + 1 {
             for j in 0..self.degree + 1 {
@@ -112,13 +116,17 @@ impl BCurve {
     pub fn with_knot(&self, x: f64, copies: usize) -> BCurve {
         let p = self.degree;
         let mut c = self.clone();
-        while multiplicity(&c.knots, x) < copies {
+        loop {
+            let there = multiplicity(&c.knots, x);
+            if there >= copies {
+                break;
+            }
             let s = last_at_most(&c.knots, p, x);
             let mut points = Vec::with_capacity(c.points.len() + 1);
             for i in 0..c.points.len() + 1 {
                 points.push(if i + p <= s {
                     c.points[i]
-                } else if i > s {
+                } else if i + there > s {
                     c.points[i - 1]
                 } else {
                     let a = (x - c.knots[i]) / (c.knots[i + p] - c.knots[i]);

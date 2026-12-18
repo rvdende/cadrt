@@ -3,7 +3,10 @@
 
 /// The highest degree that can be evaluated, the highest that exchange files are known to hold (25) and some more.
 pub const DEGREE: usize = 31;
-pub type Row = [f64; DEGREE + 1];
+/// Room for the functions of the degrees in common use. What is tabled has to be cleared first, which for the highest
+/// degree takes longer than the sums do.
+pub const COMMON: usize = 8;
+pub const ANY: usize = DEGREE + 1;
 
 /// The last span that begins at or before `x`, among those of some length.
 pub fn span(knots: &[f64], degree: usize, x: f64) -> usize {
@@ -27,13 +30,16 @@ pub fn span(knots: &[f64], degree: usize, x: f64) -> usize {
 }
 
 /// The `degree + 1` basis functions that are not nought in the span, and their derivatives up to `order`.
-pub fn basis(knots: &[f64], degree: usize, span: usize, x: f64, order: usize) -> [Row; 4] {
-    let mut out = [[0.0; DEGREE + 1]; 4];
+///
+/// `N` is more than the degree.
+pub fn basis<const N: usize>(knots: &[f64], degree: usize, span: usize, x: f64, order: usize) -> [[f64; N]; 4] {
+    let mut out = [[0.0; N]; 4];
     let p = degree;
     // The functions of each degree up to p, the triangular table of The NURBS Book's A2.2.
-    let mut n = [0.0; DEGREE + 1];
-    let mut left = [0.0; DEGREE + 2];
-    let mut right = [0.0; DEGREE + 2];
+    let mut n = [0.0; N];
+    // Reaching back and on from x, by knots.
+    let mut left = [0.0; N];
+    let mut right = [0.0; N];
     n[0] = 1.0;
     let low = p.saturating_sub(order);
     if low == 0 {
@@ -74,7 +80,7 @@ pub fn basis(knots: &[f64], degree: usize, span: usize, x: f64, order: usize) ->
     }
     if order > p {
         for row in out.iter_mut().take(order + 1).skip(p + 1) {
-            *row = [0.0; DEGREE + 1];
+            *row = [0.0; N];
         }
     }
     out

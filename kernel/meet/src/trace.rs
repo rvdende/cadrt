@@ -144,9 +144,29 @@ impl<'a> Pair<'a> {
         if c.x.dist(p) <= reach + self.s.tol.merge { Some(c) } else { None }
     }
 
+    /// The ways the curve leaves from a point where one of the surfaces comes to a point: those of that cone's sides that
+    /// are in the other one's tangent plane.
+    fn pointed(&self, p: V3) -> Option<Vec<V3>> {
+        for (s, other) in [(self.a, &self.fb), (self.b, &self.fa)] {
+            for cone in s.apexes() {
+                let Surface::Cone { f, .. } = &cone else { continue };
+                if f.o.dist(p) > self.s.tol.merge {
+                    continue;
+                }
+                let plane = Frame::on(f.o, other.foot(p)?.2);
+                let sides = crate::flat(&plane, &cone, f.o, self.size, self.s.tol.merge, 0.0)?;
+                return Some(sides.iter().map(|c| c.tangent(0.0)).collect());
+            }
+        }
+        None
+    }
+
     /// The curve at a point of it, in each of the ways it leaves from there: two at most points, four where it crosses
     /// itself, and none where the surfaces only touch.
     pub fn leaving(&self, p: V3) -> Vec<Jet> {
+        if let Some(ways) = self.pointed(p) {
+            return ways.into_iter().filter_map(|d| self.limit(p, d)).collect();
+        }
         let Some(c) = self.touching(p) else {
             return [V3::X, V3::Y, V3::Z]
                 .iter()
@@ -280,12 +300,12 @@ impl<'a> Pair<'a> {
 
     /// The curve where it comes in to `p` the way of `way`.
     fn arriving(&self, p: V3, way: V3) -> Option<Jet> {
-        match self.touching(p) {
-            Some(_) => {
+        match self.pointed(p).is_some() || self.touching(p).is_some() {
+            true => {
                 let out = self.leaving(p).into_iter().max_by(|a, b| (-a.t.dot(way)).total_cmp(&-b.t.dot(way)))?;
                 Some(Jet { x: p, t: -out.t, k: out.k })
             }
-            None => self.jet(p, way),
+            false => self.jet(p, way),
         }
     }
 
@@ -306,7 +326,7 @@ impl<'a> Pair<'a> {
             let round = Curve::Circle { f: flat, r };
             let mut all = vec![round];
             for s in [self.a, self.b] {
-                for c in crate::flat(&flat.at(mid.x), s, mid.x, self.size, self.s.tol.merge).unwrap_or_default() {
+                for c in crate::flat(&flat.at(mid.x), s, mid.x, self.size, self.s.tol.merge, 0.0).unwrap_or_default() {
                     if !c.is_line() {
                         all.push(c);
                     }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::Chart;
-use geom::{v2, Bounds, V2, V3};
+use geom::{v2, Affine, Bounds, V2, V3};
 use shape::{Curve, Surface};
 
 /// A stretch of a curve, run one way.
@@ -82,6 +82,16 @@ impl Path {
     pub fn bounds(&self) -> Bounds {
         self.curve.bounds(self.range[0], self.range[1])
     }
+
+    pub fn moved(&self, m: &Affine) -> Path {
+        let (curve, [k, shift]) = self.curve.moved(m);
+        Path { curve, range: self.range.map(|t| t * k + shift), along: self.along }
+    }
+
+    /// The same stretch run the other way.
+    pub fn reversed(&self) -> Path {
+        Path { along: !self.along, ..self.clone() }
+    }
 }
 
 impl Region {
@@ -89,9 +99,10 @@ impl Region {
         Region::drawn(surface, flip, loops, None)
     }
 
-    /// Other loops on this region's surface, in this region's chart.
+    /// Other loops on this region's surface, in this region's chart, or on a ball in one whose pole is clear of them.
     pub fn with(&self, loops: Vec<Vec<Path>>) -> Region {
-        Region::drawn(&self.surface, self.flip, loops, Some(self.chart.clone()))
+        let chart = if matches!(self.surface, Surface::Sphere { .. }) { None } else { Some(self.chart.clone()) };
+        Region::drawn(&self.surface, self.flip, loops, chart)
     }
 
     fn drawn(surface: &Surface, flip: bool, loops: Vec<Vec<Path>>, chart: Option<Chart>) -> Region {
@@ -240,18 +251,39 @@ impl Region {
         if s.stray == 0.0 && off(x, s.a, s.b) > 0.0 || off(x, s.a, s.b) > s.stray {
             return Some(angle);
         }
+        let [first, last] = self.halves(s)?;
+        Some(self.swept(&first, x)? + self.swept(&last, x)?)
+    }
+
+    /// The two halves of a stretch, if it is a curve's and not too short to have any.
+    fn halves(&self, s: &Step) -> Option<[Step; 2]> {
         let mid = 0.5 * (s.t[0] + s.t[1]);
-        let Some(j) = s.path else { return None };
-        let i = s.ring;
-        if mid == s.t[0] || mid == s.t[1] {
+        let curve = &self.loops[s.ring][s.path?].curve;
+        if mid == s.t[0] || mid == s.t[1] || s.stray == 0.0 {
             return None;
         }
-        let m = self.place(self.loops[i][j].curve.point(mid));
+        let m = self.place(curve.point(mid));
         let half = |t: [f64; 2], a: V2, b: V2| {
-            let c = self.place(self.loops[i][j].curve.point(0.5 * (t[0] + t[1])));
+            let c = self.place(curve.point(0.5 * (t[0] + t[1])));
             Step { t, a, b, stray: 2.0 * off(c, a, b), ..*s }
         };
-        Some(self.swept(&half([s.t[0], mid], s.a, m), x)? + self.swept(&half([mid, s.t[1]], m, s.b), x)?)
+        Some([half([s.t[0], mid], s.a, m), half([mid, s.t[1]], m, s.b)])
+    }
+
+    /// The area that a loop goes round in the chart, above nought where it has its inside to the left as the face is seen:
+    /// near enough to have the right sign.
+    pub fn enclosed(&self, ring: usize) -> f64 {
+        let mut steps: Vec<Step> = self.lines.iter().filter(|s| s.ring == ring).copied().collect();
+        let Some(o) = steps.first().map(|s| s.a) else { return 0.0 };
+        loop {
+            let sum: f64 = steps.iter().map(|s| 0.5 * (s.a - o).cross(s.b - o)).sum();
+            let miss: f64 = steps.iter().map(|s| s.stray * s.a.dist(s.b)).sum();
+            let halves: Vec<Step> = steps.iter().flat_map(|s| self.halves(s).map_or(vec![*s], |h| h.to_vec())).collect();
+            if sum.abs() > miss || halves.len() == steps.len() {
+                return if self.flip { -sum } else { sum };
+            }
+            steps = halves;
+        }
     }
 
     /// On a closed surface the loops alone do not say whether the point at infinity is in. The winding number is one

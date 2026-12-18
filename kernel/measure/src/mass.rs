@@ -110,11 +110,15 @@ fn face(r: &Region, size: f64, rule: &[(f64, f64)]) -> Sums {
             Rows { a: turn.map(|x| x * det), b: out, low, cyclic: both, unit }
         }
         None => {
-            let low = match s {
-                Surface::Spline(s) => s.range(1)[0],
-                _ => 0.0,
-            };
-            Rows { a: [1.0, 0.0], b: [0.0, 1.0], low, cyclic: false, unit }
+            let upright = Rows { a: [1.0, 0.0], b: [0.0, 1.0], low: 0.0, cyclic: false, unit };
+            match s {
+                // The inner integral goes the way that has fewer spans to cross.
+                Surface::Spline(s) if s.s.breaks(0).len() < s.s.breaks(1).len() => {
+                    Rows { a: [0.0, 1.0], b: [-1.0, 0.0], low: -s.range(0)[1] / unit[0], ..upright }
+                }
+                Surface::Spline(s) => Rows { low: s.range(1)[0] / unit[1], ..upright },
+                _ => upright,
+            }
         }
     };
     // What rounding leaves of each sum, for a surface of the solid's size: half a unit for each point of the rule.

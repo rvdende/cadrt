@@ -109,6 +109,26 @@ impl Curve {
         }
     }
 
+    /// The parameter of the point nearest to `p` on all of the curve.
+    pub fn nearest_whole(&self, p: V3) -> f64 {
+        let all = if self.period().is_some() { [0.0, TURN] } else { [-f64::INFINITY, f64::INFINITY] };
+        let [a, b] = self.range().unwrap_or(all);
+        self.nearest(p, a, b)
+    }
+
+    /// The plane of one of the round kinds, or of a spline's ends and middle.
+    pub fn plane(&self) -> Option<Frame> {
+        match self {
+            Curve::Line { .. } => None,
+            Curve::Circle { f, .. } | Curve::Ellipse { f, .. } => Some(*f),
+            Curve::Spline(c) => {
+                let [a, b] = c.range();
+                let [p, q, r] = [a, 0.5 * (a + b), b].map(|t| self.point(t));
+                Some(Frame::on(p, (q - p).cross(r - p)))
+            }
+        }
+    }
+
     /// The parameter near `p` found from a guess, by Newton's method alone.
     pub fn refine(&self, p: V3, guess: f64) -> f64 {
         match self {

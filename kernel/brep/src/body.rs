@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use crate::region::{Path, Region};
+use crate::region::{Path, Region, Side};
 use geom::{Affine, Bounds, V3};
 use numeric::Tol;
 use shape::{Curve, Surface};
@@ -172,6 +172,31 @@ impl Body {
             }
         }
         out
+    }
+
+    /// The edge nearest to a point.
+    pub fn edge_at(&self, p: V3) -> Option<usize> {
+        let off = |e: &Edge| e.at(e.curve.nearest(p, e.range[0], e.range[1])).dist(p);
+        (0..self.edges.len()).min_by(|&i, &j| off(&self.edges[i]).total_cmp(&off(&self.edges[j])))
+    }
+
+    /// The face that holds a point, or on which the point's neighbour on the boundary lies: of those whose own inside
+    /// holds it one before one whose edge does.
+    pub fn face_at(&self, p: V3) -> Option<usize> {
+        let tol = self.tol().merge;
+        let rank = |i: usize| {
+            let r = self.region(i);
+            let q = r.surface.point(r.surface.invert(p, None));
+            let edge = r.nearest_edge(p).map_or(f64::INFINITY, |e| e.0);
+            let inside = r.has(q) == Side::In;
+            let d = if inside { r.surface.off(p, None) } else { edge };
+            (d, if edge > tol { 0 } else { 1 })
+        };
+        let ranks: Vec<(f64, i32)> = (0..self.faces.len()).map(rank).collect();
+        (0..ranks.len()).min_by(|&i, &j| {
+            let (a, b) = (ranks[i], ranks[j]);
+            if (a.0 - b.0).abs() <= tol { a.1.cmp(&b.1) } else { a.0.total_cmp(&b.0) }
+        })
     }
 
     /// The solid turned inside out: the same boundary of what is not in it.

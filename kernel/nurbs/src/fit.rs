@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Splines through given points and derivatives, and splines fitted to a function.
 
-use crate::basis::{basis, clamped, greville, span};
+use crate::basis::{basis, clamped, greville, span, ANY};
 use crate::{mix, BCurve, BSurface, H};
 
 /// A curve that moves: its control points and their first two derivatives by the parameter it moves with.
@@ -124,7 +124,7 @@ fn solve(degree: usize, knots: &[f64], at: &[f64], values: Vec<H>) -> Vec<H> {
         .enumerate()
         .map(|(i, &x)| {
             let s = span(knots, degree, x);
-            let n = basis(knots, degree, s, x, 0);
+            let n = basis::<ANY>(knots, degree, s, x, 0);
             let mut row = vec![0.0; 2 * degree + 1];
             for j in 0..degree + 1 {
                 // The function s - p + j, in the band about i.

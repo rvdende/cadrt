@@ -50,7 +50,8 @@ pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Body> {
 fn couples(a: &Arrangement, faces: &[Kept], p: &Piece, users: Vec<([usize; 3], bool)>) -> Made<Vec<[[usize; 3]; 2]>> {
     let ahead = users.iter().filter(|u| u.1).count();
     if 2 * ahead != users.len() {
-        return Err(Refusal::Failed("the faces kept do not close".to_string()));
+        let p = p.mid();
+        return Err(Refusal::Failed(format!("the faces kept do not close about ({}, {}, {})", p.x, p.y, p.z)));
     }
     if ahead == 1 {
         return Ok(vec![[users[0].0, users[1].0]]);

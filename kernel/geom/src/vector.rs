@@ -144,6 +144,18 @@ impl From<[f64; 3]> for V3 {
     }
 }
 
+impl From<[f64; 2]> for V2 {
+    fn from(a: [f64; 2]) -> V2 {
+        v2(a[0], a[1])
+    }
+}
+
+impl From<(f64, f64)> for V2 {
+    fn from(a: (f64, f64)) -> V2 {
+        v2(a.0, a.1)
+    }
+}
+
 impl Add for V3 {
     type Output = V3;
     fn add(self, o: V3) -> V3 {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::trace::{End, Pair};
-use crate::{flat, hits, Field, Search};
+use crate::{flat, hits, levels, planes, Field, Search};
 use brep::{Region, Side};
 use geom::{v2, Bounds, V2, V3};
 use numeric::cheb::{turns, Rect};
@@ -39,6 +39,11 @@ pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search) -> Sec
     }
     let known = flat_pair(a, b, &within, s);
     if let Some(curves) = known {
+        for (i, c) in curves.iter().enumerate() {
+            for d in &curves[..i] {
+                crossings(c, d, a, b, points, s);
+            }
+        }
         for c in curves {
             cut(&c, a, b, points, s, &mut out.arcs);
         }
@@ -60,6 +65,13 @@ pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search) -> Sec
                     seeds.push(x);
                 }
             }
+        }
+    }
+    for cone in a.surface.apexes().into_iter().chain(b.surface.apexes()) {
+        let x = cone.point(v2(0.0, 0.0));
+        let on = a.surface.off(x, None).max(b.surface.off(x, None)) <= s.tol.merge;
+        if on && near_in(a, x, s) && near_in(b, x, s) && !points.iter().any(|&p| s.same(p, x)) && !pair.leaving(x).is_empty() {
+            points.push(x);
         }
     }
     // The ways in which an arc already found leaves each point.
@@ -122,12 +134,76 @@ fn overlap(a: &Bounds, b: &Bounds) -> Bounds {
     }
 }
 
-/// The curves' closed forms, where one of the surfaces is a plane and they have one.
+/// The curves' closed forms, where they are in planes and have one.
 fn flat_pair(a: &Region, b: &Region, within: &Bounds, s: &Search) -> Option<Vec<Curve>> {
     let (at, size) = (within.middle(), within.diagonal());
-    match (&a.surface, &b.surface) {
-        (Surface::Plane(f), o) | (o, Surface::Plane(f)) => flat(f, o, at, size, s.tol.merge),
-        _ => None,
+    let (a, b) = match (&a.surface, &b.surface) {
+        (Surface::Plane(f), o) | (o, Surface::Plane(f)) => return flat(f, o, at, size, s.tol.merge, s.tol.merge),
+        (a, b) => (a, b),
+    };
+    if let Some(circles) = levels(a, b, size, s.tol.merge) {
+        return Some(circles);
+    }
+    let other = match b {
+        Surface::Cone { f, sin, cos } => Surface::Cone { f: f.flipped(), sin: *sin, cos: *cos },
+        _ => b.clone(),
+    };
+    let mut out = Vec::new();
+    let all = planes(a, b, at, size, s.tol.merge)?;
+    for p in &all {
+        let curves = flat(p, a, at, size, s.tol.merge, 0.0)?;
+        // Half of how wide what they enclose is, from which the surfaces' angle there tells how far they overlap.
+        let half = match &curves[..] {
+            [Curve::Circle { r, .. }] | [Curve::Ellipse { b: r, .. }] => *r,
+            [Curve::Line { o, d }, Curve::Line { o: q, .. }] => 0.5 * (*q - *o).cross(*d).norm(),
+            _ => f64::INFINITY,
+        };
+        for c in curves {
+            let [lo, hi] = c.range().unwrap_or_else(|| {
+                let near = c.nearest_whole(at);
+                if c.is_line() { [near - size, near + size] } else { [0.0, TURN] }
+            });
+            // Where it is on the first surface at all, as a side of a cone is on one half of its line, it has to be on the
+            // second or on the other half of that. Two conics in a plane that share five points are one: we look at more.
+            let mut on = 0;
+            for k in 0..2 * PLACES {
+                let x = c.point(lo + (hi - lo) * (k as f64 + 0.5) / (2 * PLACES) as f64);
+                if a.off(x, None) <= s.tol.fit {
+                    if b.off(x, None) <= s.tol.fit {
+                        on += 1;
+                    } else if other.off(x, None) > s.tol.fit {
+                        return None;
+                    }
+                }
+            }
+            let x = c.point(lo);
+            let angle = a.normal(a.invert(x, None)).cross(b.normal(b.invert(x, None))).norm();
+            let touching = all.len() == 1 && 0.5 * half * angle <= s.tol.merge;
+            if on > 0 && !touching {
+                out.push(c);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Points enough to tell one conic from another: they share four at most.
+const PLACES: usize = 5;
+
+/// Adds the points where two of the curves cross each other.
+fn crossings(c: &Curve, d: &Curve, a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search) {
+    let Some(f) = d.plane() else { return };
+    let p = Surface::Plane(f);
+    let r = c.range().unwrap_or([0.0, TURN]);
+    if c.is_line() {
+        return;
+    }
+    for t in hits(c, r, &Field::of(&p), &c.bounds(r[0], r[1]), s).at {
+        let x = c.point(t);
+        let on = d.point(d.nearest_whole(x)).dist(x) <= s.tol.merge;
+        if on && near_in(a, x, s) && near_in(b, x, s) && !points.iter().any(|&p| s.same(p, x)) {
+            points.push(x);
+        }
     }
 }
 
@@ -136,9 +212,9 @@ fn inside(r: &Region, x: V3, s: &Search) -> bool {
     r.has(x) == Side::In && r.nearest_edge(x).map_or(true, |e| e.0 > s.tol.merge)
 }
 
-/// The face holds the point, or it is at an edge.
+/// The face holds the point, or it is at an edge. A trace can be on what its surface runs on as beyond its edges.
 fn near_in(r: &Region, x: V3, s: &Search) -> bool {
-    r.has(x) != Side::Out || r.nearest_edge(x).is_some_and(|e| e.0 <= s.tol.merge)
+    (r.has(x) != Side::Out && r.surface.off(x, None) <= s.tol.merge) || r.nearest_edge(x).is_some_and(|e| e.0 <= s.tol.merge)
 }
 
 /// The arcs of a whole curve that lie in both faces: between two of the points next to each other on it, all of an arc is
@@ -147,7 +223,7 @@ fn cut(c: &Curve, a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search, out:
     let mut on: Vec<(f64, usize)> = Vec::new();
     // Two sides of a cone meet at its apex.
     if let (Curve::Line { .. }, Some(apex)) = (c, apex(a, b)) {
-        if c.point(c.refine(apex, 0.0)).dist(apex) <= s.tol.merge
+        if c.point(c.nearest_whole(apex)).dist(apex) <= s.tol.merge
             && !points.iter().any(|&p| s.same(p, apex))
             && near_in(a, apex, s)
             && near_in(b, apex, s)
@@ -157,7 +233,7 @@ fn cut(c: &Curve, a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search, out:
     }
     let round = c.period().is_some();
     for (i, &p) in points.iter().enumerate() {
-        let t = if round { c.nearest(p, 0.0, TURN) } else { c.refine(p, 0.0) };
+        let t = c.nearest_whole(p);
         if c.point(t).dist(p) <= s.tol.merge {
             on.push((t, i));
         }
