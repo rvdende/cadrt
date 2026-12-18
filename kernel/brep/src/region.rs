@@ -35,8 +35,10 @@ pub struct Region {
 /// A short stretch of a loop in the chart, run from `a` to `b`.
 #[derive(Clone, Copy, Debug)]
 struct Step {
-    /// The loop and the path in it. A path past the loop's last is a jump along a pole.
-    path: Option<[usize; 2]>,
+    /// The loop.
+    ring: usize,
+    /// The path in it. None for a jump along a pole.
+    path: Option<usize>,
     /// The parameters at the ends.
     t: [f64; 2],
     a: V2,
@@ -48,6 +50,10 @@ struct Step {
 /// Edges are drawn with chords this near them, as a part of their size. Every decision that this could change looks
 /// at the curve itself, so it only sets how much is kept ready.
 const DRAWN: f64 = 1.0 / 256.0;
+
+/// Where in a stretch we take a point: the golden section, of all ratios the one farthest from the simple ones. What
+/// other faces do at a point of a symmetric solid is likely to be special halfway, or a third or a quarter of the way.
+const GOLDEN: f64 = 0.381_966_011_250_105_1;
 
 impl Path {
     pub fn from(&self) -> V3 {
@@ -80,6 +86,15 @@ impl Path {
 
 impl Region {
     pub fn new(surface: &Surface, flip: bool, loops: Vec<Vec<Path>>) -> Region {
+        Region::drawn(surface, flip, loops, None)
+    }
+
+    /// Other loops on this region's surface, in this region's chart.
+    pub fn with(&self, loops: Vec<Vec<Path>>) -> Region {
+        Region::drawn(&self.surface, self.flip, loops, Some(self.chart.clone()))
+    }
+
+    fn drawn(surface: &Surface, flip: bool, loops: Vec<Vec<Path>>, chart: Option<Chart>) -> Region {
         let size = loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds())).diagonal();
         let drawn: Vec<Vec<Vec<(f64, V3)>>> = loops
             .iter()
@@ -99,7 +114,7 @@ impl Region {
                 points
             })
             .collect();
-        let chart = Chart::new(surface, &chained);
+        let chart = chart.unwrap_or_else(|| Chart::new(surface, &chained));
         let mut out = Region { surface: surface.clone(), flip, loops, chart, lines: Vec::new(), base: 0.0 };
         let mut lines = Vec::new();
         for (i, l) in drawn.iter().enumerate() {
@@ -114,7 +129,7 @@ impl Region {
                     at.push(out.chart.of(q));
                 }
                 for k in 1..p.len() {
-                    out.draw(curve, [i, j], [p[k - 1].0, p[k].0], at[k - 1], at[k], &mut lines);
+                    out.draw(curve, i, j, [p[k - 1].0, p[k].0], at[k - 1], at[k], &mut lines);
                 }
             }
             // Where two runs meet at a pole of the surface, its image is a line, and the loop follows it.
@@ -123,7 +138,7 @@ impl Region {
                 let next = if k + 1 == n { first } else { k + 1 };
                 let (a, b): (Step, Step) = (lines[k], lines[next]);
                 if a.b != b.a {
-                    out.jump(a.b, b.a, &mut lines);
+                    out.jump(i, a.b, b.a, &mut lines);
                 }
             }
         }
@@ -148,8 +163,8 @@ impl Region {
 
     /// The way along a pole's image from one point of it to another. A pole on the chart's rim is an arc. Either way
     /// round will do, as they differ by a whole turn about every point, which `settle` makes up for.
-    fn jump(&self, a: V2, b: V2, out: &mut Vec<Step>) {
-        let straight = |a: V2, b: V2| Step { path: None, t: [0.0; 2], a, b, stray: 0.0 };
+    fn jump(&self, ring: usize, a: V2, b: V2, out: &mut Vec<Step>) {
+        let straight = |a: V2, b: V2| Step { ring, path: None, t: [0.0; 2], a, b, stray: 0.0 };
         if !self.chart.closed() {
             out.push(straight(a, b));
             return;
@@ -167,16 +182,16 @@ impl Region {
     }
 
     /// Cuts a stretch until its chords are near it in the chart too.
-    fn draw(&self, c: &Curve, path: [usize; 2], t: [f64; 2], a: V2, b: V2, out: &mut Vec<Step>) {
+    fn draw(&self, c: &Curve, ring: usize, path: usize, t: [f64; 2], a: V2, b: V2, out: &mut Vec<Step>) {
         let mid = 0.5 * (t[0] + t[1]);
         let m = self.place(c.point(mid));
         // A parabola's own middle is its farthest from the chord. Twice that allows for one that is no parabola.
         let stray = 2.0 * off(m, a, b);
         if stray > 0.25 * a.dist(b) && mid != t[0] && mid != t[1] && a.dist(b) + stray > f64::EPSILON {
-            self.draw(c, path, [t[0], mid], a, m, out);
-            self.draw(c, path, [mid, t[1]], m, b, out);
+            self.draw(c, ring, path, [t[0], mid], a, m, out);
+            self.draw(c, ring, path, [mid, t[1]], m, b, out);
         } else {
-            out.push(Step { path: Some(path), t, a, b, stray });
+            out.push(Step { ring, path: Some(path), t, a, b, stray });
         }
     }
 
@@ -205,6 +220,18 @@ impl Region {
         Some(if self.flip { -n } else { n })
     }
 
+    /// How often one of the loops goes round a point of the surface in the chart, leftward as the face is seen. `None` for
+    /// a point on it.
+    pub fn around(&self, ring: usize, p: V3) -> Option<f64> {
+        let x = self.place(p);
+        let mut sum = 0.0;
+        for s in self.lines.iter().filter(|s| s.ring == ring) {
+            sum += self.swept(s, x)?;
+        }
+        let n = (sum / shape::TURN).round();
+        Some(if self.flip { -n } else { n })
+    }
+
     /// The angle a stretch sweeps about a point. Where the point is so near that the chord may be on the wrong side of
     /// it, the stretch is halved.
     fn swept(&self, s: &Step, x: V2) -> Option<f64> {
@@ -214,14 +241,15 @@ impl Region {
             return Some(angle);
         }
         let mid = 0.5 * (s.t[0] + s.t[1]);
-        let Some([i, j]) = s.path else { return None };
+        let Some(j) = s.path else { return None };
+        let i = s.ring;
         if mid == s.t[0] || mid == s.t[1] {
             return None;
         }
         let m = self.place(self.loops[i][j].curve.point(mid));
         let half = |t: [f64; 2], a: V2, b: V2| {
             let c = self.place(self.loops[i][j].curve.point(0.5 * (t[0] + t[1])));
-            Step { path: s.path, t, a, b, stray: 2.0 * off(c, a, b) }
+            Step { t, a, b, stray: 2.0 * off(c, a, b), ..*s }
         };
         Some(self.swept(&half([s.t[0], mid], s.a, m), x)? + self.swept(&half([mid, s.t[1]], m, s.b), x)?)
     }
@@ -270,8 +298,18 @@ impl Region {
 
     /// The straight lines in the parameters along which loops pass a pole of a spline, whose image is a point.
     pub fn jumps(&self) -> Vec<[V2; 2]> {
-        let at = |x: V2| self.chart.back(x);
-        self.lines.iter().filter(|s| s.path.is_none()).map(|s| [at(s.a), at(s.b)]).collect()
+        let periods = self.chart.surface.periods();
+        let both = |s: &Step| {
+            let (a, mut b) = (self.chart.back(s.a), self.chart.back(s.b));
+            // Counted on from the first, as a jump goes less than half round.
+            for ((x, y), p) in [(a.x, &mut b.x), (a.y, &mut b.y)].into_iter().zip(periods) {
+                if let Some(p) = p {
+                    *y -= ((*y - x) / p).round() * p;
+                }
+            }
+            [a, b]
+        };
+        self.lines.iter().filter(|s| s.path.is_none()).map(both).collect()
     }
 
     /// The edges' points nearest to `p`: the distance, with the loop, the path in it and the parameter.
@@ -294,59 +332,59 @@ impl Region {
     }
 
     /// The parameters of a point of the region well clear of its edges.
-    ///
-    /// We run lines across the chart and take the middle of the widest stretch inside, by the edges' chords, judged by
-    /// its distance in space to the nearest edge. The answer is then checked against the edges themselves. Where a
-    /// region is too thin for its chords, the lines are put closer.
     pub fn inner(&self) -> V2 {
-        let mut heights: Vec<f64> = Vec::new();
+        self.inners()[0]
+    }
+
+    /// The parameters of points of the region, those farthest from its edges first, and at least one.
+    ///
+    /// We run lines across the chart and take a point of each stretch inside, by the edges' chords. Each is then checked
+    /// against the edges themselves. Where a region is too thin for its chords, the lines are put closer.
+    pub fn inners(&self) -> Vec<V2> {
+        if self.lines.is_empty() {
+            // All of a closed surface.
+            return (1..5).map(|k| self.params(v2(0.5, 0.0).lerp(v2(0.0, 0.5), k as f64 / 5.0))).collect();
+        }
+        let mut low = f64::INFINITY;
+        let mut high = -f64::INFINITY;
         for s in &self.lines {
-            heights.push(s.a.y);
+            low = low.min(s.a.y);
+            high = high.max(s.a.y);
         }
-        if heights.is_empty() {
-            return self.params(v2(0.5, 0.0));
-        }
-        heights.sort_by(|a, b| a.total_cmp(b));
-        heights.dedup();
-        let (low, high) = (heights[0], heights[heights.len() - 1]);
-        let mut best: Option<(f64, V2)> = None;
+        let mut found: Vec<(f64, V2)> = Vec::new();
         let mut rows = 4;
         while rows <= 1 << 12 {
             for i in 0..rows {
-                // Odd places among the rows, so that each round looks between those of the one before, and not at the
-                // round heights where edges tend to lie.
-                let y = low + (high - low) * (i as f64 + 0.5) / rows as f64;
-                let y = y + (high - low) * 1e-3 * ((i as f64 * 0.618_034).fract() - 0.5) / rows as f64;
+                let y = low + (high - low) * (i as f64 + GOLDEN) / rows as f64;
                 let mut cuts: Vec<f64> = Vec::new();
                 for s in &self.lines {
                     if (s.a.y <= y) != (s.b.y <= y) {
                         cuts.push(s.a.x + (s.b.x - s.a.x) * (y - s.a.y) / (s.b.y - s.a.y));
                     }
                 }
-                cuts.sort_by(|a, b| a.total_cmp(b));
                 if self.chart.closed() && !cuts.is_empty() {
                     // The region may run on past the last edge, to the ring's rim.
-                    cuts.insert(0, -1.0);
+                    cuts.push(-1.0);
                     cuts.push(1.0);
                 }
+                cuts.sort_by(|a, b| a.total_cmp(b));
                 for w in cuts.windows(2) {
-                    let x = v2(0.5 * (w[0] + w[1]), y);
+                    let x = v2(w[0] + (w[1] - w[0]) * GOLDEN, y);
                     if w[1] > w[0] && self.chart.holds(x) && self.side(x) == Side::In {
                         let q = self.params(x);
                         let d = self.nearest_edge(self.surface.point(q)).map_or(f64::INFINITY, |e| e.0);
-                        if best.map_or(true, |b| d > b.0) {
-                            best = Some((d, q));
-                        }
+                        found.push((d, q));
                     }
                 }
             }
-            if let Some((_, q)) = best {
-                return q;
+            if !found.is_empty() {
+                found.sort_by(|a, b| b.0.total_cmp(&a.0));
+                return found.into_iter().map(|f| f.1).collect();
             }
             rows *= 4;
         }
         // Nothing inside at any scale: a region of no width. Its first edge's own middle is as good as any.
-        self.params(self.lines[0].a.lerp(self.lines[0].b, 0.5))
+        vec![self.params(self.lines[0].a.lerp(self.lines[0].b, 0.5))]
     }
 
     /// Ranges of the surface's parameters that hold the region: a whole turn where it goes round.

@@ -3,4 +3,4 @@
 
 mod mass;
 
-pub use mass::{mass, Mass};
+pub use mass::{area, mass, Mass};

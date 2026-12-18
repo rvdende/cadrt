@@ -48,6 +48,11 @@ pub fn mass(b: &Body) -> Mass {
     Mass { area, volume, centroid: o + c, inertia: [[b + d, p, r], [p, a + d, q], [r, q, a + b]] }
 }
 
+/// The area of one face.
+pub fn area(r: &Region) -> f64 {
+    face(r, r.bounds().diagonal(), &numeric::quad::gauss(POINTS))[0]
+}
+
 fn add(a: &mut Sums, b: &Sums, w: f64) {
     for k in 0..N {
         a[k] += b[k] * w;

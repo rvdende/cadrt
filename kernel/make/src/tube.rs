@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use crate::{Made, Refusal};
+use crate::Made;
 use brep::{Body, Parts, Path, Use};
 use geom::V3;
 use shape::{Curve, Surface};
@@ -112,12 +112,4 @@ fn outward(p: &Path, rails: &[Option<(Curve, [f64; 2])>], j: usize, s: &Surface)
     let on = go(&rails[j]).or(go(&rails[k])).unwrap_or(V3::ZERO);
     let n = s.normal(s.invert(x, None));
     n.dot(p.heading(t).cross(on)) < 0.0
-}
-
-impl From<Refusal> for String {
-    fn from(r: Refusal) -> String {
-        match r {
-            Refusal::Unsupported(s) | Refusal::Invalid(s) | Refusal::Failed(s) => s,
-        }
-    }
 }

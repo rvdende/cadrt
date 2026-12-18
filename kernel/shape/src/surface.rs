@@ -193,6 +193,38 @@ impl Surface {
         }
     }
 
+    /// The angle at which a point beside `at` lies about it, counted the way that turns about the surface's normal. Any
+    /// orderly measure of it will do: this one is taken in the parameters, or about a pole from the turn itself.
+    pub fn heading(&self, at: V3, beside: V3) -> f64 {
+        let close = |x: V3, size: f64| numeric::tol::negligible(at.dist(x), size + at.largest());
+        let pole = match self {
+            Surface::Sphere { f, r } if close(f.o + f.z * *r, *r) => Some((0, 1.0)),
+            Surface::Sphere { f, r } if close(f.o - f.z * *r, *r) => Some((0, -1.0)),
+            Surface::Cone { f, .. } if at.dist(f.o) <= f64::EPSILON.sqrt() * beside.dist(f.o) => Some((0, -1.0)),
+            Surface::Spline(s) => s.pole(at).map(|(way, x)| {
+                let last = x == s.range(way)[1];
+                (1 - way, if last == (way == 1) { 1.0 } else { -1.0 })
+            }),
+            _ => None,
+        };
+        let units = self.periods().map(|p| p.map_or(1.0, |p| p / TURN));
+        if let Some((turn, sign)) = pole {
+            let q = self.invert(beside, None);
+            return sign * if turn == 0 { q.x / units[0] } else { q.y / units[1] };
+        }
+        let q = self.invert(at, None);
+        let r = self.invert(beside, Some(q));
+        let j = self.patch(q.x, q.y, 1);
+        let mut d = r - q;
+        for (x, p) in [&mut d.x, &mut d.y].into_iter().zip(self.periods()) {
+            if let Some(p) = p {
+                *x -= (*x / p).round() * p;
+            }
+        }
+        // In lengths along the two parameters, which keeps thin angles from closing up.
+        (d.y * j.v.norm()).atan2(d.x * j.u.norm())
+    }
+
     pub fn is_plane(&self) -> bool {
         matches!(self, Surface::Plane(_))
     }
