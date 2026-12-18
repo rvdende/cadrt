@@ -77,7 +77,39 @@ fn changes(c: &[f64]) -> usize {
     n
 }
 
-fn value(c: &[f64], t: f64) -> f64 {
+/// The product of two polynomials in Bernstein form.
+pub fn product(a: &[f64], b: &[f64]) -> Vec<f64> {
+    let (n, m) = (a.len() - 1, b.len() - 1);
+    let (p, q, r) = (choose(n), choose(m), choose(n + m));
+    let mut out = vec![0.0; n + m + 1];
+    for i in 0..n + 1 {
+        for j in 0..m + 1 {
+            out[i + j] += a[i] * p[i] * b[j] * q[j];
+        }
+    }
+    for k in 0..n + m + 1 {
+        out[k] /= r[k];
+    }
+    out
+}
+
+/// The derivative of a polynomial in Bernstein form.
+pub fn derivative(c: &[f64]) -> Vec<f64> {
+    let n = c.len() - 1;
+    (0..n).map(|i| (c[i + 1] - c[i]) * n as f64).collect()
+}
+
+/// The binomial coefficients of `n`.
+fn choose(n: usize) -> Vec<f64> {
+    let mut out = vec![1.0];
+    for i in 0..n {
+        out.push(out[i] * (n - i) as f64 / (i + 1) as f64);
+    }
+    out
+}
+
+/// The polynomial with these Bernstein coefficients at `t`.
+pub fn value(c: &[f64], t: f64) -> f64 {
     let mut b = c.to_vec();
     for k in 1..b.len() {
         for i in 0..b.len() - k {
@@ -87,7 +119,8 @@ fn value(c: &[f64], t: f64) -> f64 {
     b[0]
 }
 
-fn halve(c: &[f64]) -> (Vec<f64>, Vec<f64>) {
+/// The coefficients of the same polynomial over each half.
+pub fn halve(c: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let n = c.len();
     let mut b = c.to_vec();
     let mut left = vec![b[0]];

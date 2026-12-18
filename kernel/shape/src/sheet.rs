@@ -49,6 +49,11 @@ impl Sheet {
         Sheet { s, wraps, poles, bounds, close, cells }
     }
 
+    /// The length below which two of the surface's points are one.
+    pub fn close(&self) -> f64 {
+        self.close
+    }
+
     pub fn cells(&self) -> &[Cell] {
         &self.cells
     }
@@ -130,13 +135,54 @@ impl Sheet {
         }
     }
 
+    /// The foot of `p` on the surface run on past its edges by the same polynomials, by Newton's method from `guess`.
+    /// `None` where that leads away.
+    pub fn beyond(&self, p: V3, guess: V2) -> Option<V2> {
+        let size = [self.s.range(0), self.s.range(1)].map(|r| r[1] - r[0]);
+        let mut q = guess;
+        let mut last = f64::INFINITY;
+        loop {
+            let j = self.s.patch(q.x, q.y, 2);
+            let d = j.p - p;
+            let (a, b, c) = (j.u.norm2() + d.dot(j.uu), j.u.dot(j.v) + d.dot(j.uv), j.v.norm2() + d.dot(j.vv));
+            let [x, y] = numeric::solve::two(a, b, b, c, [d.dot(j.u), d.dot(j.v)])?;
+            q = v2(q.x - x, q.y - y);
+            for way in 0..2 {
+                let [lo, hi] = self.s.range(way);
+                let x = if way == 0 { &mut q.x } else { &mut q.y };
+                if self.wraps[way] {
+                    *x -= ((*x - lo) / (hi - lo)).floor() * (hi - lo);
+                } else if *x < lo - size[way] || *x > hi + size[way] {
+                    return None;
+                }
+            }
+            let moved = (x / size[0]).abs().max((y / size[1]).abs());
+            // Near the foot each step squares the last. When steps stop falling, rounding is all that is left of them.
+            if moved <= f64::EPSILON || moved >= last {
+                return if moved.min(last) <= f64::EPSILON.sqrt() { Some(q) } else { None };
+            }
+            last = moved;
+        }
+    }
+
     /// The parameters of the surface's point nearest to `p`, and its distance.
     pub fn nearest(&self, p: V3) -> (V2, f64) {
-        let mut order: Vec<(f64, usize)> = self.cells.iter().enumerate().map(|(i, c)| (c.bounds.dist2(p), i)).collect();
+        self.nearer(p, (v2(0.0, 0.0), f64::INFINITY))
+    }
+
+    /// The nearest point, given one and its distance: only cells that come nearer are searched.
+    pub fn nearer(&self, p: V3, known: (V2, f64)) -> (V2, f64) {
+        let mut best = known;
+        let mut order: Vec<(f64, usize)> = Vec::new();
+        for (i, c) in self.cells.iter().enumerate() {
+            let gap = c.bounds.dist2(p);
+            if gap < best.1 * best.1 {
+                order.push((gap, i));
+            }
+        }
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut best = (v2(0.0, 0.0), f64::INFINITY);
         for (gap, i) in order {
-            if gap.sqrt() >= best.1 {
+            if gap >= best.1 * best.1 {
                 break;
             }
             let c = &self.cells[i];

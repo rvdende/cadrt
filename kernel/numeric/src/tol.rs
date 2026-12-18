@@ -35,7 +35,12 @@ impl Tol {
     }
 }
 
+/// What rounding can leave of a sum of a few dozen terms as large as `scale`.
+pub fn noise(scale: f64) -> f64 {
+    scale.abs() * ROUNDINGS * ROUND
+}
+
 /// `x` is nothing beside `scale`: it can come from rounding alone, in a sum of a few dozen terms of that size.
 pub fn negligible(x: f64, scale: f64) -> bool {
-    x.abs() <= scale.abs() * ROUNDINGS * ROUND
+    x.abs() <= noise(scale)
 }

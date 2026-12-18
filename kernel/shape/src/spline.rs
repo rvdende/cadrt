@@ -32,76 +32,72 @@ pub fn foot(c: &BCurve, p: V3, guess: f64) -> f64 {
     }
 }
 
-/// The parameter in `[a, b]` of the curve's point nearest to `p`. Stretches whose control points' box is farther away
-/// than the best found so far are passed over, and others halved until Newton's method is sure to hold.
+/// The parameter in `[a, b]` of the curve's point nearest to `p`.
+///
+/// Between two knots the distance from `p` is least at an end or where its square's derivative is nought. That is a
+/// polynomial, all of whose roots we find. Pieces whose control points' box is farther away than the best so far are
+/// passed over.
 pub fn nearest(c: &BCurve, p: V3, a: f64, b: f64) -> f64 {
-    let mut best = a;
-    let mut dist = c.point(a).dist(p);
-    let end = c.point(b).dist(p);
-    if end < dist {
-        best = b;
-        dist = end;
-    }
-    let mut todo: Vec<(f64, f64, f64)> = Vec::new();
-    let mut from = a;
+    let mut ends = vec![a];
     for k in c.breaks() {
         if k > a && k < b {
-            todo.push((c.bounds(from, k).dist2(p).sqrt(), from, k));
-            from = k;
+            ends.push(k);
         }
     }
-    todo.push((c.bounds(from, b).dist2(p).sqrt(), from, b));
-    // The nearest boxes last, to be taken first.
-    todo.sort_by(|x, y| y.0.total_cmp(&x.0));
-    while let Some((gap, lo, hi)) = todo.pop() {
-        if gap >= dist {
-            continue;
+    ends.push(b);
+    let mut best = (a, f64::INFINITY);
+    let better = |t: f64, best: &mut (f64, f64)| {
+        let d = c.point(t).dist(p);
+        if d < best.1 {
+            *best = (t, d);
         }
-        let mid = 0.5 * (lo + hi);
-        let t = foot(c, p, mid);
-        if t >= a && t <= b {
-            let d = c.point(t).dist(p);
-            if d < dist {
-                dist = d;
-                best = t;
+    };
+    let mut order: Vec<(f64, f64, f64)> = Vec::with_capacity(ends.len());
+    for w in ends.windows(2) {
+        order.push((c.bounds(w[0], w[1]).dist2(p).sqrt(), w[0], w[1]));
+    }
+    order.sort_by(|x, y| x.0.total_cmp(&y.0));
+    better(b, &mut best);
+    for (gap, lo, hi) in order {
+        if gap >= best.1 {
+            break;
+        }
+        better(lo, &mut best);
+        for t in feet(&c.between(lo, hi), p) {
+            let t = foot(c, p, lo + (hi - lo) * t);
+            if t >= a && t <= b {
+                better(t, &mut best);
             }
         }
-        // Where the direction to the curve turns less than the curve does, one foot is all there is: the derivative
-        // of the distance, (C - p) · C′, rises over the whole stretch.
-        let piece = c.between(lo, hi);
-        if rises(&piece, p) || hi - lo <= f64::EPSILON.sqrt() * (b - a) {
-            continue;
-        }
-        for (x, y) in [(lo, mid), (mid, hi)] {
-            let near = c.between(x, y);
-            let [r, s] = near.range();
-            todo.push((near.bounds(r, s).dist2(p).sqrt(), x, y));
-        }
-        let n = todo.len();
-        if todo[n - 2].0 < todo[n - 1].0 {
-            todo.swap(n - 2, n - 1);
-        }
     }
-    best
+    best.0
 }
 
-/// Whether the curve's own control polygon shows that its distance from `p` has one valley at most: every leg of the
-/// polygon makes an acute angle with every other, so that the curve's direction stays in a cone, and `p` is nearer
-/// than the cone lets the curve bend back.
-fn rises(c: &BCurve, p: V3) -> bool {
-    let q: Vec<V3> = c.points.iter().map(|&h| nurbs::drop(h)).collect();
-    let chord = q[q.len() - 1] - q[0];
-    let axis = chord.unit();
-    let mut widest: f64 = 0.0;
-    for w in q.windows(2) {
-        let leg = w[1] - w[0];
-        if leg.norm() > 0.0 {
-            widest = widest.max(leg.angle(axis));
+/// Where in [0, 1] the distance from `p` to a curve with no inner knots may be least: with `D = P - p w` the square is
+/// `D·D / w²`, and the sign of its derivative that of `D·D′ w - D·D w′`.
+fn feet(c: &BCurve, p: V3) -> Vec<f64> {
+    use numeric::roots::{bernstein, derivative, product};
+    let w: Vec<f64> = c.points.iter().map(|h| h[3]).collect();
+    let sides = [0, 1, 2].map(|k| c.points.iter().map(|h| h[k] - p.at(k) * h[3]).collect::<Vec<f64>>());
+    let sum = |f: &dyn Fn(&[f64]) -> Vec<f64>| {
+        let mut out = f(&sides[0]);
+        for s in &sides[1..] {
+            for (x, y) in out.iter_mut().zip(f(s)) {
+                *x += y;
+            }
         }
+        out
+    };
+    let mut slope = sum(&|d| product(d, &derivative(d)));
+    if !c.is_polynomial() {
+        let (a, b) = (product(&slope, &w), product(&sum(&|d| product(d, d)), &derivative(&w)));
+        slope = a.iter().zip(&b).map(|(x, y)| x - y).collect();
     }
-    // The curve turns by 2 · widest over a length of at least the chord, so its radius is about chord / (2 widest).
-    let far = q.iter().map(|x| x.dist(p)).fold(0.0, f64::max);
-    widest < std::f64::consts::FRAC_PI_4 && 2.0 * widest * far < chord.norm()
+    // About a point as far from all of the curve there is nothing but rounding.
+    let heavy = w.iter().fold(0.0, |m: f64, x| m.max(*x));
+    let far = c.points.iter().map(|h| nurbs::drop(*h).dist(p)).fold(0.0, f64::max);
+    let long: f64 = c.points.windows(2).map(|q| nurbs::drop(q[0]).dist(nurbs::drop(q[1]))).sum();
+    bernstein(&slope, numeric::tol::noise(far * long * heavy * heavy * heavy))
 }
 
 pub fn sample(c: &BCurve, a: f64, b: f64, sag: f64) -> Vec<f64> {

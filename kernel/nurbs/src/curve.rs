@@ -134,7 +134,10 @@ impl BCurve {
     /// The stretch from `a` to `b`, clamped.
     pub fn between(&self, a: f64, b: f64) -> BCurve {
         let p = self.degree;
-        let c = self.with_knot(a, p).with_knot(b, p);
+        // The points and knots that bear on the stretch are all that is needed.
+        let (i, j) = (span(&self.knots, p, a), span(&self.knots, p, b));
+        let near = BCurve { degree: p, knots: self.knots[i - p..j + p + 2].to_vec(), points: self.points[i - p..j + 1].to_vec() };
+        let c = near.with_knot(a, p).with_knot(b, p);
         let first = last_at_most(&c.knots, p, a);
         let end = c.knots.iter().position(|&k| k >= b).unwrap_or(c.points.len());
         let mut knots = vec![a; p + 1];
