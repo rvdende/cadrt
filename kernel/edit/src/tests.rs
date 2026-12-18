@@ -35,3 +35,15 @@ fn drilled() {
     let end = d.face_at(v3(4.0, 0.5, 1.0)).unwrap();
     near(mass(&move_faces(&d, &[end], &Affine::shift(v3(-2.0, 0.0, 0.0))).unwrap()).volume, 16.0 - std::f64::consts::PI);
 }
+
+#[test]
+fn ring() {
+    let t = make::torus(&Frame::WORLD, 10.0, 4.0).unwrap();
+    let b = make::block(&Frame::WORLD.at(v3(-20.0, -20.0, 0.0)), [40.0, 40.0, 10.0]).unwrap();
+    let h = engine::common(&[&t, &b]).unwrap();
+    let flat = h.face_at(v3(10.0, 0.0, 0.0)).unwrap();
+    let m = move_faces(&h, &[flat], &Affine::shift(v3(0.0, 0.0, -2.0))).unwrap();
+    // Twice pi times the ring's radius, times the part of the tube's circle of radius 4 above a chord 2 below its middle.
+    let part = 16.0 * (std::f64::consts::PI - (0.5f64).acos()) + 2.0 * 12f64.sqrt();
+    near(mass(&m).volume, 20.0 * std::f64::consts::PI * part);
+}

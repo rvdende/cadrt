@@ -96,16 +96,18 @@ impl Path {
 
 impl Region {
     pub fn new(surface: &Surface, flip: bool, loops: Vec<Vec<Path>>) -> Region {
-        Region::drawn(surface, flip, loops, None)
+        Region::drawn(surface, flip, loops, &|l| Chart::new(surface, l))
     }
 
-    /// Other loops on this region's surface, in this region's chart, or on a ball in one whose pole is clear of them.
+    /// Other loops on this region's surface, in this region's chart. Where that is free to be laid another way, as on a
+    /// ball or on all of a torus, it is laid clear of them.
     pub fn with(&self, loops: Vec<Vec<Path>>) -> Region {
-        let chart = if matches!(self.surface, Surface::Sphere { .. }) { None } else { Some(self.chart.clone()) };
-        Region::drawn(&self.surface, self.flip, loops, chart)
+        let free = self.loops.is_empty() || matches!(self.surface, Surface::Sphere { .. });
+        let chart = |l: &[Vec<V3>]| if free { Chart::whole(&self.surface, l) } else { self.chart.clone() };
+        Region::drawn(&self.surface, self.flip, loops, &chart)
     }
 
-    fn drawn(surface: &Surface, flip: bool, loops: Vec<Vec<Path>>, chart: Option<Chart>) -> Region {
+    fn drawn(surface: &Surface, flip: bool, loops: Vec<Vec<Path>>, chart: &dyn Fn(&[Vec<V3>]) -> Chart) -> Region {
         let size = loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds())).diagonal();
         let drawn: Vec<Vec<Vec<(f64, V3)>>> = loops
             .iter()
@@ -125,7 +127,7 @@ impl Region {
                 points
             })
             .collect();
-        let chart = chart.unwrap_or_else(|| Chart::new(surface, &chained));
+        let chart = chart(&chained);
         let mut out = Region { surface: surface.clone(), flip, loops, chart, lines: Vec::new(), base: 0.0 };
         let mut lines = Vec::new();
         for (i, l) in drawn.iter().enumerate() {
@@ -154,7 +156,7 @@ impl Region {
             }
         }
         out.lines = lines;
-        if out.chart.closed() {
+        if out.chart.rim().is_some() {
             out.base = out.settle();
         }
         out
@@ -243,6 +245,12 @@ impl Region {
         Some(if self.flip { -n } else { n })
     }
 
+    /// Whether one of the loops goes round the middle of the chart.
+    pub fn circles(&self, ring: usize) -> bool {
+        let steps = self.lines.iter().filter(|s| s.ring == ring);
+        steps.filter_map(|s| self.swept(s, v2(0.0, 0.0))).sum::<f64>().abs() > 0.5 * shape::TURN
+    }
+
     /// The angle a stretch sweeps about a point. Where the point is so near that the chord may be on the wrong side of
     /// it, the stretch is halved.
     fn swept(&self, s: &Step, x: V2) -> Option<f64> {
@@ -286,8 +294,8 @@ impl Region {
         }
     }
 
-    /// On a closed surface the loops alone do not say whether the point at infinity is in. The winding number is one
-    /// more inside the region than outside it, so it is 1 just left of an edge exactly where infinity is out.
+    /// On a closed surface the loops alone do not say whether what is outside them all is in. The winding number is one
+    /// more inside the region than outside it, so it is 1 just left of an edge exactly where that is out.
     fn settle(&self) -> f64 {
         let Some(longest) = self.lines.iter().filter(|s| s.path.is_some()).max_by(|p, q| p.a.dist(p.b).total_cmp(&q.a.dist(q.b))) else {
             return 1.0;
@@ -394,10 +402,10 @@ impl Region {
                         cuts.push(s.a.x + (s.b.x - s.a.x) * (y - s.a.y) / (s.b.y - s.a.y));
                     }
                 }
-                if self.chart.closed() && !cuts.is_empty() {
+                if let (Some(rim), false) = (self.chart.rim(), cuts.is_empty()) {
                     // The region may run on past the last edge, to the ring's rim.
-                    cuts.push(-1.0);
-                    cuts.push(1.0);
+                    cuts.push(-rim);
+                    cuts.push(rim);
                 }
                 cuts.sort_by(|a, b| a.total_cmp(b));
                 for w in cuts.windows(2) {

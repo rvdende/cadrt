@@ -259,6 +259,41 @@ impl Cell {
         self.c.iter().all(|&x| x > tol) || self.c.iter().all(|&x| x < -tol)
     }
 
+    /// Where the polynomial is nought, to within `tol`, all along a line across at one place `r` of the second variable:
+    /// that place, and the polynomial over `v - r`.
+    fn without_line(&self, tol: f64) -> Option<(f64, Cell)> {
+        let m = self.m - 1;
+        if m == 0 {
+            return None;
+        }
+        let r = roots::bernstein(&self.c[..self.m], 0.0).into_iter().find(|&r| self.across(r).iter().all(|x| x.abs() <= tol))?;
+        let mut c = Vec::with_capacity(self.n * m);
+        for line in self.c.chunks(self.m) {
+            // v - r is (1 - r) v - r (1 - v), so the coefficients, each times its binomial, follow from one another. We
+            // start from the end that divides by the greater.
+            let mut q = vec![0.0; m];
+            let mut binomials = vec![1.0; m + 1];
+            for j in 1..m + 1 {
+                binomials[j] = binomials[j - 1] * (m + 1 - j) as f64 / j as f64;
+            }
+            if r <= 0.5 {
+                for j in (0..m).rev() {
+                    let above = if j + 1 < m { q[j + 1] } else { 0.0 };
+                    q[j] = (line[j + 1] * binomials[j + 1] + r * above) / (1.0 - r);
+                }
+            } else {
+                for j in 0..m {
+                    let below = if j > 0 { q[j - 1] } else { 0.0 };
+                    q[j] = ((1.0 - r) * below - line[j] * binomials[j]) / r;
+                }
+            }
+            for j in 0..m {
+                c.push(q[j] * m as f64 / (binomials[j] * (m - j) as f64));
+            }
+        }
+        Some((r, Cell { m, c, ..self.clone() }))
+    }
+
     /// The polynomial in the first variable at a place of the second.
     fn across(&self, v: f64) -> Vec<f64> {
         (0..self.n).map(|i| roots::value(&self.c[i * self.m..(i + 1) * self.m], v)).collect()
@@ -334,6 +369,13 @@ fn worse(a: f64, b: f64) -> f64 {
 }
 
 fn folds(rule: &Rule, whole: Cell, tol: f64, fit: f64, out: &mut Vec<[f64; 2]>) {
+    if let Some((r, rest)) = whole.without_line(fit) {
+        // A straight piece of the curve turns at each of its points. It crosses the rest where that meets it.
+        for u in roots::bernstein(&rest.across(r), fit) {
+            out.push([whole.u[0] + (whole.u[1] - whole.u[0]) * u, whole.v[0] + (whole.v[1] - whole.v[0]) * r]);
+        }
+        return folds(rule, rest, tol, fit, out);
+    }
     let least = [(whole.u[1] - whole.u[0]) * LEAST, (whole.v[1] - whole.v[0]) * LEAST];
     let mut todo = vec![whole];
     while let Some(c) = todo.pop() {
@@ -433,6 +475,19 @@ mod tests {
         assert!((k[0].at - 1.0).abs() < 1e-8 && k[0].signs == [1.0, 1.0]);
         let k = contacts(&pieces(&r, &[0.0, 1.0], 1e-13, &|_, _| false, &|_| 1e-14), 1e-12);
         assert!(k.len() == 1 && k[0].range == [0.0, 1.0] && k[0].signs == [0.0, 0.0]);
+    }
+
+    #[test]
+    fn lines_that_cross() {
+        let r = Rule::new();
+        let on = |f: &dyn Fn(f64, f64) -> f64| turns(&r, &[[[-2.0, 2.1], [-2.0, 2.3]]], 1e-10, 1e-11, &|_| false, f);
+        for f in [(|u: f64, v: f64| u * v) as fn(f64, f64) -> f64, |u, v| (v - 1.3) * (u * u + v * v - 2.5)] {
+            let got = on(&f);
+            assert!(got.len() < 8, "{got:?}");
+            let node = |p: &&[f64; 2]| (f(p[0] + 1e-3, p[1]) - f(p[0], p[1])).abs() < 1e-11;
+            assert!(got.iter().any(|p| f(p[0], p[1]).abs() < 1e-10 && node(&p)), "{got:?}");
+        }
+        assert!(on(&|u, v| u * v).iter().any(|p| p[0].hypot(p[1]) < 1e-10));
     }
 
     #[test]

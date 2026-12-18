@@ -6,7 +6,7 @@ State on 2026-12-18. [DESIGN.md](DESIGN.md) says what the parts are for.
 
 | Suite | Passed | Note |
 |---|---|---|
-| brep-bench (639 cases) | not run | no adapter yet |
+| brep-bench (639 cases) | 202 | All 202 that the adapter has so far. The others need fillets, chamfers, offsets, shells and sweeps. Built with `rustc`; each file measured by the bench's own reader, not yet run through its harness |
 | brep-conformance | not run | no adapter yet |
 
 ## Parts
@@ -19,7 +19,9 @@ State on 2026-12-18. [DESIGN.md](DESIGN.md) says what the parts are for.
 | `engine` | Written: booleans of any number of bodies, coincident and touching faces included |
 | `make` | Primitives, extrusion, revolution, screws, ruled lofts. Sweeps along paths and smooth lofts are missing |
 | `measure` | Volume, area, moments. Distance, sections, meshes and the rest are missing |
-| `modify`, `step` | Not started |
+| `edit` | Faces moved, replaced, drafted, pushed and deleted. Free-form faces cannot be pushed yet |
+| `step` | Files written, AP214. Reading is missing |
+| offsets, shells, fillets, chamfers | Not started |
 
 ## Compiled by what
 
@@ -41,6 +43,5 @@ None yet.
 ## Next
 
 1. Build the crates with Rattle, then contracts: the boundary's invariant, the engine's rule, interval arithmetic.
-2. STEP output and the bench adapter.
+2. Fillets and chamfers, offsets and shells, sweeps along paths, on the engine.
 3. The conformance adapter.
-4. Offsets, shells, fillets and chamfers on the engine.

@@ -144,10 +144,19 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Vec<Run>>
         }
     }
     if !rest.is_empty() {
-        if !f.region.chart.closed() {
+        if f.region.chart.closed() {
+            regions.push((f64::INFINITY, rest));
+        } else if f.loops.is_empty() {
+            // On all of a torus the chart's outer rim is its inner one: what lies outside every loop is one with what is
+            // inside the innermost that goes round.
+            let round = regions.iter_mut().filter(|r| all.circles(r.1[0]));
+            match round.min_by(|a, b| a.0.total_cmp(&b.0)) {
+                Some(r) => r.1.extend(rest),
+                None => regions.push((f64::INFINITY, rest)),
+            }
+        } else {
             return Err(Refusal::Failed("a hole on a face is in none of its regions".to_string()));
         }
-        regions.push((f64::INFINITY, rest));
     }
     Ok(regions.into_iter().map(|r| r.1.into_iter().map(|i| loops[i].clone()).collect()).collect())
 }

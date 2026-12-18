@@ -5,7 +5,7 @@ use crate::rule::{solid, Counts, Place, Seen};
 use brep::{Body, Made, Refusal};
 use engine::Solid;
 use geom::{Affine, V3};
-use meet::{Field, Search};
+use meet::Search;
 use shape::Surface;
 
 /// What becomes of a face.
@@ -141,11 +141,15 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
 
 /// Whether the points just before `p` along `n`, or just behind it, are on the inner side of a surface.
 fn inner(s: &Surface, flip: bool, p: V3, n: V3, front: bool, merge: f64) -> bool {
-    let gap = Field::of(s).gap(p);
+    // A free-form surface has a side as far as its own tangent planes tell one: run on past its edges, its polynomials
+    // turn anywhere.
+    let q = s.invert(p, None);
+    let m = s.normal(q);
+    let gap = s.gap(p).unwrap_or_else(|| (p - s.point(q)).dot(m));
     if gap.abs() > merge {
         return (gap < 0.0) != flip;
     }
-    let out = s.normal(s.invert(p, None)).dot(n) > 0.0;
+    let out = m.dot(n) > 0.0;
     (out != front) != flip
 }
 

@@ -27,6 +27,17 @@ fn units(s: &Surface) -> [f64; 2] {
 }
 
 impl Chart {
+    /// A chart for all of a closed surface, to draw loops on that cut it up.
+    pub fn whole(s: &Surface, loops: &[Vec<V3>]) -> Chart {
+        let chart = Chart::new(s, loops);
+        if !matches!(chart.kind, Kind::Ring { cyclic: true, .. }) {
+            return chart;
+        }
+        let unit = units(s);
+        let tracks: Vec<Vec<V2>> = loops.iter().map(|l| track(s, l, unit)).collect();
+        Chart { kind: cut_up(&tracks), ..chart }
+    }
+
     /// A chart for a region of `s` with these points on its edges, in loops run with the region to the left.
     pub fn new(s: &Surface, loops: &[Vec<V3>]) -> Chart {
         let periods = s.periods();
@@ -127,6 +138,14 @@ impl Chart {
         }
     }
 
+    /// For a chart of a whole closed surface, how far it reaches from its middle.
+    pub fn rim(&self) -> Option<f64> {
+        match self.kind {
+            Kind::Ring { core, cyclic, .. } if cyclic || self.closed => Some(core + 1.0),
+            _ => None,
+        }
+    }
+
     /// Whether the region has a way out to infinity in the plane that is a point of the surface: a ball's other pole.
     pub fn closed(&self) -> bool {
         self.closed
@@ -135,6 +154,35 @@ impl Chart {
 
 fn ring(turn: [f64; 2], out: [f64; 2], lo: f64, hi: f64, core: f64, cyclic: bool) -> Kind {
     Kind::Ring { turn, out, lo, hi, core, cyclic }
+}
+
+/// The ring for all of a torus that these loops cut up: it is cut midway between two of those that go round, the two that
+/// are farthest apart.
+fn cut_up(tracks: &[Vec<V2>]) -> Kind {
+    let kind = torus(tracks);
+    let Kind::Ring { turn, out, .. } = kind else { return kind };
+    // Where each lies along the way out, from its lowest to its highest place.
+    let mut spans: Vec<[f64; 2]> = Vec::new();
+    for t in tracks.iter().filter(|t| t.len() > 1) {
+        let d = t[t.len() - 1] - t[0];
+        if [d.x.round(), d.y.round()] == [0.0, 0.0] {
+            continue;
+        }
+        let at: Vec<f64> = t.iter().map(|q| out[0] * q.x + out[1] * q.y).collect();
+        let (lo, hi) = at.iter().fold((f64::INFINITY, -f64::INFINITY), |(l, h), &x| (l.min(x), h.max(x)));
+        spans.push([lo - lo.floor(), hi - lo.floor()]);
+    }
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut best = (0.0, 0.0);
+    let mut high = -f64::INFINITY;
+    for (i, s) in spans.iter().enumerate() {
+        high = high.max(s[1]);
+        let next = if i + 1 < spans.len() { spans[i + 1][0] } else { spans[0][0] + 1.0 };
+        if next - high > best.0 {
+            best = (next - high, 0.5 * (next + high));
+        }
+    }
+    ring(turn, out, best.1, best.1 + 1.0, 1.0, true)
 }
 
 /// A frame about the ball's middle whose z is as far from every edge as any of the 26 directions to the corners, the
@@ -233,7 +281,7 @@ fn torus(tracks: &[Vec<V2>]) -> Kind {
                 lo = lo.min(way(q));
                 hi = hi.max(way(q));
             }
-            0.5 * (hi + lo + 1.0)
+            if lo <= hi { 0.5 * (hi + lo + 1.0) } else { 0.0 }
         }
     };
     ring(turn, out, cut, cut + 1.0, 1.0, true)

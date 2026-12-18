@@ -157,7 +157,7 @@ fn face(r: &Region, size: f64, rule: &[(f64, f64)]) -> Sums {
             let (e, g, h) = (d.u.norm2(), d.u.dot(d.v), d.v.norm2());
             let rate = numeric::solve::two(e, g, g, h, [j[1].dot(d.u), j[1].dot(d.v)]).unwrap_or([0.0, 0.0]);
             let da = rows.a[0] * rate[0] / rows.unit[0] + rows.a[1] * rate[1] / rows.unit[1];
-            column(s, &rows, q, -da, rule)
+            inward(s, &rows, q, -da, rule)
         };
         let part = path(&f, &breaks, &fine, rule);
         add(&mut sum, &part, if p.along { 1.0 } else { -1.0 });
@@ -166,7 +166,7 @@ fn face(r: &Region, size: f64, rule: &[(f64, f64)]) -> Sums {
         let f = |t: f64| {
             let q = x.lerp(y, t);
             let d = y - x;
-            column(s, &rows, q, -(rows.a[0] * d.x / rows.unit[0] + rows.a[1] * d.y / rows.unit[1]), rule)
+            inward(s, &rows, q, -(rows.a[0] * d.x / rows.unit[0] + rows.a[1] * d.y / rows.unit[1]), rule)
         };
         add(&mut sum, &path(&f, &[0.0, 1.0], &fine, rule), 1.0);
     }
@@ -174,7 +174,7 @@ fn face(r: &Region, size: f64, rule: &[(f64, f64)]) -> Sums {
     let turned = if r.flip { -1.0 } else { 1.0 };
     let mut out = sum.map(|x| x * turned);
     if r.base() != 0.0 {
-        // The whole of a surface with two poles besides, from one to the other.
+        // The whole of a closed surface besides.
         let mut breaks = vec![0.0, 0.25, 0.5, 0.75, 1.0];
         if let Surface::Spline(sheet) = s {
             let way = if rows.b[1] != 0.0 { 0 } else { 1 };
@@ -190,7 +190,7 @@ fn face(r: &Region, size: f64, rule: &[(f64, f64)]) -> Sums {
         };
         // Where a runs against the parameter, its start is the parameter's, and it runs back from there.
         let sign = if rows.a[0] + rows.a[1] > 0.0 { 1.0 } else { -1.0 };
-        let f = |t: f64| column(s, &rows, rows.at(start + sign * t, high), 1.0, rule);
+        let f = |t: f64| column(s, &rows, start + sign * t, high, 1.0, rule);
         add(&mut out, &path(&f, &breaks, &fine, rule), r.base());
     }
     for k in 1..N {
@@ -199,17 +199,22 @@ fn face(r: &Region, size: f64, rule: &[(f64, f64)]) -> Sums {
     out
 }
 
-/// `w` times the integral of the density along b, from where b starts to the point.
-fn column(s: &Surface, r: &Rows, q: V2, w: f64, rule: &[(f64, f64)]) -> Sums {
-    let mut out = [0.0; N];
-    if w == 0.0 {
-        return out;
-    }
+/// `w` times the integral of the density along b, from where b starts to a point of the parameters.
+fn inward(s: &Surface, r: &Rows, q: V2, w: f64, rule: &[(f64, f64)]) -> Sums {
     let x = v2(q.x / r.unit[0], q.y / r.unit[1]);
     let a = r.a[0] * x.x + r.a[1] * x.y;
     let mut b = r.b[0] * x.x + r.b[1] * x.y;
     if r.cyclic {
         b -= (b - r.low).floor();
+    }
+    column(s, r, a, b, w, rule)
+}
+
+/// The same to the point of the pair (a, b).
+fn column(s: &Surface, r: &Rows, a: f64, b: f64, w: f64, rule: &[(f64, f64)]) -> Sums {
+    let mut out = [0.0; N];
+    if w == 0.0 {
+        return out;
     }
     let mut breaks = vec![r.low];
     match s {
