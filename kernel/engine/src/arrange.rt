@@ -15,12 +15,14 @@ pub struct Candidates<'a> {
     pub group: &'a [usize],
     /// So do these pairs, and in edges of either that lie in the other.
     pub touch: &'a [[usize; 2]],
+    /// These pairs are on one surface, as far as they meet along more than curves that lie in both.
+    pub same: &'a [[usize; 2]],
     pub lies: &'a [[usize; 2]],
 }
 
 impl<'a> Candidates<'a> {
     pub fn new(parts: &'a Parts, group: &'a [usize]) -> Candidates<'a> {
-        Candidates { parts, group, touch: &[], lies: &[] }
+        Candidates { parts, group, touch: &[], same: &[], lies: &[] }
     }
 }
 
@@ -121,7 +123,8 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
         }
         on.push(here);
     }
-    let touch: BTreeSet<[usize; 2]> = c.touch.iter().flat_map(|&[f, g]| [[f, g], [g, f]]).collect();
+    let both_ways = |l: &[[usize; 2]]| l.iter().flat_map(|&[f, g]| [[f, g], [g, f]]).collect::<BTreeSet<[usize; 2]>>();
+    let (touch, same) = (both_ways(c.touch), both_ways(c.same));
     let apart = |f: usize, g: usize| c.group[f] == c.group[g] || touch.contains(&[f, g]);
     for &[e, f] in c.lies {
         if !lines[e].edge_of.contains(&f) && !lines[e].inside.contains(&f) {
@@ -187,7 +190,7 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
 
     let mut lost = Vec::new();
     for (f, g) in pairs(&boxes, &boxes) {
-        if f >= g || apart(f, g) {
+        if f >= g || apart(f, g) || same.contains(&[f, g]) {
             continue;
         }
         let (a, b) = (&regions[f], &regions[g]);

@@ -15,6 +15,7 @@ pub struct Walls {
     parts: Parts,
     group: Vec<usize>,
     touch: Vec<[usize; 2]>,
+    same: Vec<[usize; 2]>,
     lies: Vec<[usize; 2]>,
     search: Search,
 }
@@ -46,11 +47,11 @@ impl Drawn {
 
 impl Walls {
     pub fn new(parts: Parts, tol: Tol) -> Walls {
-        Walls { parts, group: Vec::new(), touch: Vec::new(), lies: Vec::new(), search: Search::new(tol) }
+        Walls { parts, group: Vec::new(), touch: Vec::new(), same: Vec::new(), lies: Vec::new(), search: Search::new(tol) }
     }
 
     pub fn build(&self, oracle: &Oracle) -> Made<Body> {
-        let c = Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, lies: &self.lies };
+        let c = Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, same: &self.same, lies: &self.lies };
         engine::build(&c, self.search.tol, oracle)
     }
 
@@ -194,10 +195,8 @@ impl Walls {
         let plane = Surface::Plane(Frame::WORLD);
         let wall = Field::Wall { curve: &b.flat, range: b.path.range, on: &plane };
         let found = hits(&a.flat, a.path.range, &wall, &b.flat.bounds(b.path.range[0], b.path.range[1]), s);
-        if !found.along.is_empty() {
-            return;
-        }
-        self.touch.push([a.face, b.face]);
+        let pairs = if found.along.is_empty() { &mut self.touch } else { &mut self.same };
+        pairs.push([a.face, b.face]);
         for t in found.at {
             let q = a.flat.point(t);
             let (Some(p), Some(r)) = (a.at(q, tol.merge), b.at(q, tol.merge)) else { continue };
