@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::real::{EPSILON, Elementary, ONE, Real, TWO};
+use crate::real::{real, EPSILON, Elementary, ONE, Real, TWO};
 
 /// Half the distance from 1 to the next number: the relative error of one rounding.
 pub const ROUND: Real = EPSILON / 2.0;
@@ -52,6 +52,12 @@ impl Tol {
         let merge = (diagonal * MERGE).max(noise(reach) * FITS);
         Tol { merge, fit: merge / FITS }
     }
+}
+
+/// Whether the steps of Newton's method still close in on a root. Where it is one of order `m` each is `1 - 1 / m` of the
+/// last, and an order above that of the pieces which functions are taken apart into cannot be told.
+pub fn nears(step: Real, last: Real) -> bool {
+    step < last * (ONE - ONE / real(ORDER))
 }
 
 pub fn noise(scale: Real) -> Real {

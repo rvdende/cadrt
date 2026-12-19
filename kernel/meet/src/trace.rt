@@ -56,7 +56,7 @@ impl<'a> Pair<'a> {
                 return None;
             }
             x = x - step;
-            if !(moved < last && moved > EPSILON * self.size) {
+            if !(numeric::nears(moved, last) && moved > EPSILON * self.size) {
                 return Some(x);
             }
             last = moved;
@@ -94,7 +94,7 @@ impl<'a> Pair<'a> {
             if !(moved <= self.size) {
                 return None;
             }
-            if !(moved < last && moved > EPSILON * self.size) {
+            if !(numeric::nears(moved, last) && moved > EPSILON * self.size) {
                 return if touches { Some(c) } else { None };
             }
             x = self.a.point(self.fa.foot(x + step)?.1);
@@ -234,7 +234,7 @@ impl<'a> Pair<'a> {
             let c = join(&[0.0, long], &[*a, *b]);
             let next: Real = rule.iter().map(|&(x, w)| w * long * c.jet(long * x, 1)[1].norm()).fold(ZERO, |a, b| a + b);
             let moved = (next - long).abs();
-            if !(moved < last && moved > EPSILON * long) {
+            if !(numeric::nears(moved, last) && moved > EPSILON * long) {
                 return (c, long);
             }
             last = moved;

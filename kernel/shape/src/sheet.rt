@@ -165,7 +165,7 @@ impl Sheet {
             }
             let moved = (x / size[0]).abs().max((y / size[1]).abs());
             // Near the foot each step squares the last. When steps stop falling, rounding is all that is left of them.
-            if !(moved > EPSILON && moved < last) {
+            if !(moved > EPSILON && numeric::nears(moved, last)) {
                 let least = a > 0.0 && a * c - b * b > 0.0;
                 return if least && moved.min(last) <= EPSILON.sqrt() { Some(q) } else { None };
             }

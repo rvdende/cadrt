@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO};
 use brep::{Made, Refusal};
+use crate::patch::Wall;
 use geom::V3;
 use skin::Near;
 
@@ -36,6 +37,26 @@ impl<'a, 'b> Creases<'a, 'b> {
         let mut out: Vec<usize> = near.meeting[v].iter().flat_map(|&e| near.users[e].iter().map(|u| u.0)).collect();
         out.sort_unstable();
         out.dedup();
+        out
+    }
+
+    /// The faces that an edge runs into at its end `k` and comes to an end at: on which side of each it is, and whether a
+    /// blend that bends it as `up` has it goes on past the face's outline there.
+    pub fn limits(&self, e: usize, k: usize, up: Real, heeded: &dyn Fn(usize, V3) -> bool) -> Vec<(Wall, usize, bool)> {
+        let near = self.near;
+        let v = near.parts.edges[e].ends[k];
+        let p = near.parts.vertices[v];
+        let mut out = Vec::new();
+        for c in self.faces_at(v) {
+            let lean = away(near, e, k).dot(near.out(c, p));
+            if near.users[e].iter().any(|u| u.0 == c) || heeded(c, p) || lean.abs() * near.bounds.diagonal() <= near.tol.merge {
+                continue;
+            }
+            let face = &near.parts.faces[c];
+            let wall = Wall { surface: face.surface.clone(), up: if face.flip != (lean < 0.0) { -ONE } else { ONE } };
+            let opens = near.users[e].iter().any(|u| self.between(u.0, c, -up, p).is_some());
+            out.push((wall, c, opens));
+        }
         out
     }
 
@@ -101,7 +122,7 @@ fn bend(near: &Near, e: usize) -> Made<Real> {
 }
 
 /// The edges on which an edge runs on smoothly past its end `k`, bent the same way.
-fn onward(near: &Near, bend: &[Real], e: usize, k: usize) -> Vec<usize> {
+pub fn onward(near: &Near, bend: &[Real], e: usize, k: usize) -> Vec<usize> {
     let v = near.parts.edges[e].ends[k];
     let back = away(near, e, k);
     let size = near.bounds.diagonal();

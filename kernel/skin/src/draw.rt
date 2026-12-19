@@ -186,6 +186,22 @@ pub fn rail(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &dyn Fn
     Some(Curve::spline(nurbs::fit_values(DEGREE, knots(), ring, near.tol.fit, &|t| nurbs::lift(at(t), 1.0))))
 }
 
+/// The surface of the straight lines that join two curves where their parameters are the same. The spline of an arc goes round
+/// at another pace, which only another arc keeps to.
+pub fn between(near: &Near, curves: [&Curve; 2], range: [Real; 2]) -> Surface {
+    let paced = |c: &Curve, other: &Curve| match (c, other) {
+        (Curve::Circle { .. } | Curve::Ellipse { .. }, Curve::Spline(o)) => {
+            let o = o.between(range[0], range[1]);
+            let ring = c.point(range[0]).dist(c.point(range[1])) <= near.tol.merge;
+            Curve::spline(nurbs::fit_values(o.degree, o.knots, ring, near.tol.fit, &|t| nurbs::lift(c.point(t), 1.0)))
+        }
+        _ => c.clone(),
+    };
+    let path = |curve: Curve| brep::Path { curve, range, along: true };
+    let [a, b] = curves;
+    make::between(&path(paced(a, b)), &path(paced(b, a)), near.tol.merge)
+}
+
 impl<'a, 'b> Side<'a, 'b> {
     fn out(&self, f: usize, p: V3) -> V3 {
         self.near.out(f, p) * self.up
@@ -608,7 +624,6 @@ impl<'a, 'b> Side<'a, 'b> {
     fn wall(&mut self, e: usize, u: (usize, bool), d: &mut Drawing) {
         let edge = self.near.parts.edges[e].clone();
         let merge = self.near.tol.merge;
-        let path = |c: &Curve| brep::Path { curve: c.clone(), range: edge.range, along: true };
         let high = self.lay(e, u.0, d).map(|r| (r, d.parts.edges[r].clone()));
         let tops = edge.ends.map(|v| self.vertex(v, u.0, d));
         let mut far = self.far;
@@ -618,7 +633,7 @@ impl<'a, 'b> Side<'a, 'b> {
             }
             far *= HALF;
         };
-        let s = make::between(&path(&edge.curve), &path(&top), merge);
+        let s = between(self.near, [&edge.curve, &top], edge.range);
         let tip = |t: Real| {
             let p = edge.curve.point(t);
             p + self.out(u.0, p) * self.far

@@ -2,10 +2,12 @@
 
 #![targets("x86_64-linux")]
 
+mod bevel;
 mod crease;
 mod patch;
 mod round;
 
+pub use bevel::{chamfer, Bevel, Width};
 pub use round::fillet;
 
 #[cfg(test)]

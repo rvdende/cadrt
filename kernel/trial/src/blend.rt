@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use crate::engine::{holds, made, on, skew};
-use ::blend::fillet;
+use crate::engine::{half, holds, made, on, skew};
+use ::blend::{chamfer, fillet, Bevel, Width};
 use brep::Body;
 use engine::{cut, join};
 use geom::{v2, Frame, V3};
-use make::{block, cylinder, extrude, polygon};
+use make::{block, cylinder, elliptic, extrude, polygon};
 use numeric::{Elementary, HALF, PI, Real, TWO, ZERO};
 
 fn picked(b: &Body, good: &dyn Fn(V3) -> bool) -> Vec<usize> {
@@ -83,4 +83,79 @@ fn ends_as_round_as_what_they_end() {
     let floor = r * r * (Real::new(1.0) - PI / 4.0) * long * 4.0 + PI * r.powi(3) / 3.0;
     let plain = Real::new(3200.0) - (long * r * 4.0 + PI * r * r) * deep;
     holds(fillet(&slot, &picked(&slot, &top(&f, -deep)), r), plain + floor);
+}
+
+/// The first face is the one that has `first`, where there is a choice.
+fn bevels(b: &Body, edges: &[usize], first: &dyn Fn(V3) -> bool, width: Width) -> Vec<Bevel> {
+    let one = |&edge: &usize| {
+        let beside = |f: &usize| b.faces()[*f].loops.iter().flatten().any(|u| u.edge == edge);
+        let all: Vec<usize> = (0..b.faces().len()).filter(beside).collect();
+        let face = all.iter().copied().find(|&f| first(b.region(f).surface.point(b.region(f).inner()))).unwrap_or(all[0]);
+        Bevel { edge, first: face, width: [width; 2] }
+    };
+    edges.iter().map(one).collect()
+}
+
+#[test]
+fn chamfers_of_one_edge() {
+    let f = skew();
+    let [a, b, c, x, y] = [7.0, 5.0, 9.0, 1.25, 2.0].map(|x: f64| Real::new(x));
+    let bar = made(block(&f, [a, b, c]));
+    let edge = picked(&bar, &|p| p.dist(f.point(ZERO, ZERO, c / 2.0)) < 1e-6);
+    let floor = |p: V3| f.local(p).y.abs() < 1e-6;
+    let (whole, n) = (a * b * c, Real::new(12.0));
+    holds(chamfer(&bar, &bevels(&bar, &edge, &floor, Width::Both(x, y)), false), whole - x * y / 2.0 * c);
+    let lean = Real::new(0.4);
+    holds(chamfer(&bar, &bevels(&bar, &edge, &floor, Width::Angle(x, lean)), false), whole - x * x * lean.tan() / 2.0 * c);
+    let mut wide = bevels(&bar, &edge, &floor, Width::Both(x, y));
+    let (u, v) = (Real::new(2.5), Real::new(0.75));
+    wide[0].width[1] = Width::Both(u, v);
+    holds(chamfer(&bar, &wide, false), whole - (x * y * 2.0 + x * v + u * y + u * v * 2.0) / n * c);
+    // Both ends aslant: what goes is a prism's, whose length is that at the middle of its section.
+    let low = f.z - f.x * 0.3 - f.y * 0.2;
+    let high = f.z + f.x * 0.25 - f.y * 0.4;
+    let ends = [half(f.point(0.0, 0.0, 2.5), -low, 40.0), half(f.point(0.0, 0.0, 6.5), high, 40.0)];
+    let slant = made(cut(&bar, &[&ends[0], &ends[1]]));
+    let long = |x: Real, y: Real| Real::new(4.0) - x * 0.55 + y * 0.2;
+    let edge = picked(&slant, &|p| f.local(p).x.hypot(f.local(p).y) < 1e-6);
+    let left = long(a / 2.0, b / 2.0) * a * b - long(x / 3.0, y / 3.0) * x * y / 2.0;
+    holds(chamfer(&slant, &bevels(&slant, &edge, &floor, Width::Both(x, y)), false), left);
+}
+
+#[test]
+fn chamfers_of_every_edge() {
+    let f = skew();
+    let [a, b, c, d] = [7.0, 5.0, 9.0, 1.25].map(|x: f64| Real::new(x));
+    let bar = made(block(&f, [a, b, c]));
+    let all: Vec<usize> = (0..bar.edges().len()).collect();
+    let bevels = bevels(&bar, &all, &|_| true, Width::Both(d, d));
+    let edges = (a + b + c - d * 6.0) * 4.0 * d * d / 2.0;
+    // At a corner the three cuts share out a cube: three quarters of it go, and a twelfth more where a plane closes it.
+    holds(chamfer(&bar, &bevels, false), a * b * c - edges - d.powi(3) * 6.0);
+    holds(chamfer(&bar, &bevels, true), a * b * c - edges - d.powi(3) * 20.0 / 3.0);
+}
+
+#[test]
+fn chamfers_round_rims() {
+    let f = skew();
+    let (r, h, q) = (Real::new(2.3), Real::new(7.0), Real::new(1.5));
+    let post = made(cylinder(&f, r, h));
+    let top = |p: V3| (f.local(p).z - h).abs() < 1e-6;
+    let rim = picked(&post, &top);
+    holds(chamfer(&post, &bevels(&post, &rim, &top, Width::Both(r, q)), false), PI * r * r * (h - q * 2.0 / 3.0));
+    // Curves beside an ellipse on its inside are each shorter than it by 2π times how far off they are, on its outside longer.
+    for [a, b, d] in [[10.0, 6.0, 2.0], [5.0, 4.0, 0.5], [6.0, 3.0, 1.0]] {
+        let [a, b, d] = [a, b, d].map(|x: f64| Real::new(x));
+        let plan = || on(&f, vec![elliptic(v2(ZERO, ZERO), a, b, 0.0, shape::TURN)]);
+        let post = made(extrude(&plan(), f.z * h));
+        let rim = picked(&post, &top);
+        let long: Real = rim.iter().map(|&e| post.edges()[e].curve.length(post.edges()[e].range[0], post.edges()[e].range[1])).fold(ZERO, |a, b| a + b);
+        let equal = Width::Both(d, d);
+        holds(chamfer(&post, &bevels(&post, &rim, &top, equal), false), PI * a * b * h - long * d * d / 2.0 + PI * d.powi(3) / 3.0);
+        let plate = made(block(&f.at(f.point(-20.0, -20.0, ZERO)), [Real::new(40.0), Real::new(40.0), h]));
+        let drill = made(extrude(&plan().moved(&geom::Affine::shift(-f.z)), f.z * (h + 2.0)));
+        let plate = made(cut(&plate, &[&drill]));
+        let rim = picked(&plate, &|p| top(p) && f.local(p).x.hypot(f.local(p).y) < 11.0);
+        holds(chamfer(&plate, &bevels(&plate, &rim, &top, equal), false), (Real::new(1600.0) - PI * a * b) * h - long * d * d / 2.0 - PI * d.powi(3) / 3.0);
+    }
 }

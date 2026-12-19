@@ -289,7 +289,7 @@ impl Surface {
                 return [q.x, q.y][1 - way];
             }
             let step = (d - e).dot(turn) / turn.norm2();
-            if !(step.abs() < last) {
+            if !numeric::nears(step.abs(), last) {
                 return t;
             }
             last = step.abs();

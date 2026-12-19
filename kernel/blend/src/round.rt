@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::{Elementary, HALF, ONE, PI, Real, ZERO};
-use crate::crease::{away, far, Creases};
-use crate::patch::{blended, Patch, Wall};
+use crate::crease::{far, Creases};
+use crate::patch::{blended, contact, edge, region, Patch, Wall};
 use brep::{Body, Made, Parts, Path, Refusal, Region, Side, Use};
 use engine::{arrange, Arrangement};
 use geom::{Frame, V3};
@@ -220,29 +220,6 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         Ok(made)
     }
 
-    fn contact(&self, at: V3, out: &mut Drawing) -> usize {
-        let first = self.near.parts.vertices.len();
-        match out.parts.vertices[first..].iter().position(|v| v.dist(at) <= self.near.tol.merge) {
-            Some(i) => first + i,
-            None => out.parts.vertex(at),
-        }
-    }
-
-    /// An edge with these ends, the same one when it is asked for again.
-    fn edge(&self, c: Curve, range: [Real; 2], ends: [usize; 2], out: &mut Drawing) -> Use {
-        let first = self.near.parts.edges.len();
-        let t = HALF * (range[0] + range[1]);
-        let mid = c.point(t);
-        for (i, e) in out.parts.edges.iter().enumerate().skip(first) {
-            let near = e.curve.nearest(mid, e.range[0], e.range[1]);
-            let same = e.ends == ends || e.ends == [ends[1], ends[0]];
-            if same && e.curve.point(near).dist(mid) <= self.near.tol.merge {
-                return Use { edge: i, along: e.curve.tangent(near).dot(c.tangent(t)) > 0.0 };
-            }
-        }
-        Use { edge: out.parts.edge(c, range, ends), along: true }
-    }
-
     /// The part of the pipe about a stretch of the centre's way that lies between two contacts, the second one a left turn
     /// from the first about the stretch.
     fn pipe(&mut self, c: &Curve, range: [Real; 2], ends: [usize; 2], touched: [Origin; 2], chosen: &[usize], out: &mut Drawing) -> Patch {
@@ -276,10 +253,10 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                 Surface::spline(nurbs::fit_surface([DEGREE, DEGREE], knots, [ring, false], near.tol.fit, &at))
             }
         };
-        let corners = [0, 1].map(|k| [0, 1].map(|e| self.contact(c.point(range[e]) + way(k, range[e]) * r, out)));
+        let corners = [0, 1].map(|k| [0, 1].map(|e| contact(near, c.point(range[e]) + way(k, range[e]) * r, out)));
         let rails = [0, 1].map(|k| {
             let found = rail(near, c, range, ring, &knots, &|t| way(k, t) * r)?;
-            Some(self.edge(found, range, corners[k], out))
+            Some(edge(near, found, range, corners[k], out))
         });
         let face = out.parts.faces.len();
         let back = rails[0].map(|u| Use { along: !u.along, ..u });
@@ -294,7 +271,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                     return None;
                 }
                 let f = Frame::toward(c.point(range[e]), c.tangent(range[e]), way(0, range[e]));
-                let u = self.edge(Curve::Circle { f, r }, [0.0, turn], [from, to], out);
+                let u = edge(near, Curve::Circle { f, r }, [0.0, turn], [from, to], out);
                 let (from, to) = if e == 0 { (to, from) } else { (from, to) };
                 arcs.push(Arc { at: ends[e], edge: u.edge, from, to, along: u.along != (e == 0), face });
                 Some(u)
@@ -350,20 +327,11 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let Some(&e) = chosen.iter().filter(|e| beside(e) == most).min_by(|a, b| far(near, **a, q).total_cmp(&far(near, **b, q))) else {
             return Vec::new();
         };
+        let heeded = |c: usize, p: V3| near.kept[c] && !near.users[e].iter().any(|u| self.creases.sharp(u.0, c, self.up, p));
         let mut out = Vec::new();
         for k in 0..2 {
-            let v = near.parts.edges[e].ends[k];
-            let p = near.parts.vertices[v];
-            for c in self.creases.faces_at(v) {
-                let own = near.users[e].iter().any(|u| u.0 == c);
-                let heeded = near.kept[c] && !near.users[e].iter().any(|u| self.creases.sharp(u.0, c, self.up, p));
-                let lean = away(near, e, k).dot(near.out(c, p));
-                if own || heeded || lean.abs() * near.bounds.diagonal() <= near.tol.merge {
-                    continue;
-                }
-                let face = &near.parts.faces[c];
-                out.push(Wall { surface: face.surface.clone(), up: if face.flip != (lean < 0.0) { -ONE } else { ONE } });
-                let opens = near.users[e].iter().any(|u| self.creases.between(u.0, c, -self.up, p).is_some());
+            for (wall, c, opens) in self.creases.limits(e, k, self.up, &heeded) {
+                out.push(wall);
                 if opens && !self.limits.contains(&c) {
                     self.limits.push(c);
                 }
@@ -484,8 +452,8 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             if near.regions[f].has(c.point(HALF * (a + b))) == Side::Out {
                 continue;
             }
-            let ends = if cuts.len() == 1 { [self.contact(c.point(a), out); 2] } else { [a, b].map(|t| self.contact(c.point(t), out)) };
-            let u = self.edge(c.clone(), [a, b], ends, out);
+            let ends = if cuts.len() == 1 { [contact(near, c.point(a), out); 2] } else { [a, b].map(|t| contact(near, c.point(t), out)) };
+            let u = edge(near, c.clone(), [a, b], ends, out);
             let [from, to] = if above { ends } else { [ends[1], ends[0]] };
             arcs.push(Arc { at, edge: u.edge, from, to, along: u.along == above, face: f });
         }
@@ -540,13 +508,4 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         }
         Some(Patch { region: region(&out.parts, ball), walls: self.walls(&touched) })
     }
-}
-
-fn region(parts: &Parts, f: usize) -> Region {
-    let path = |u: &Use| {
-        let e = &parts.edges[u.edge];
-        Path { curve: e.curve.clone(), range: e.range, along: u.along }
-    };
-    let face = &parts.faces[f];
-    Region::new(&face.surface, face.flip, face.loops.iter().map(|l| l.iter().map(path).collect()).collect())
 }

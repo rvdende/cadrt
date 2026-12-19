@@ -74,23 +74,29 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
     out
 }
 
-/// Where a curve that lies in a spline surface passes from one of its pieces to the next.
+/// Where a curve that lies in a spline surface passes from one of its pieces to the next. A parameter that goes round is
+/// counted from the curve's middle, so that it does not jump where it starts.
 fn passes(c: &Curve, to: &Field, range: [Real; 2], s: &Search) -> Vec<Real> {
     let Field::Surface(on @ shape::Surface::Spline(sheet), _) = to else { return Vec::new() };
+    let middle = on.invert(c.point(HALF * (range[0] + range[1])), None);
+    let j = on.patch(middle.x, middle.y, 1);
     let mut out = Vec::new();
     for way in 0..2 {
         let knots = sheet.stretches(way);
-        let wide = knots[knots.len() - 1] - knots[0];
+        let last = knots.len() - 1;
+        let wide = knots[last] - knots[0];
+        let round = |x: Real| if sheet.wraps[way] { x - ((x - [middle.x, middle.y][way]) / wide).round() * wide } else { x };
         let at = |t: Real| {
             let q = on.invert(c.point(t), None);
-            ([q.x, q.y][way], sheet.stretch(q))
+            (round([q.x, q.y][way]), sheet.stretch(q))
         };
-        let fit = wide * PART;
+        let fit = (wide * PART).max(s.tol.fit / [j.u, j.v][way].norm());
         let pieces = cheb::pieces(&s.rule, &range, fit, &|_, _| false, &at);
-        for k in &knots[1..knots.len() - 1] {
-            let level = |p: &Piece| Piece { range: p.range, c: p.c.iter().map(|x| x - *k).collect() };
+        for k in &knots[if sheet.wraps[way] { 0 } else { 1 }..last] {
+            let k = round(*k);
+            let level = |p: &Piece| Piece { range: p.range, c: p.c.iter().map(|x| x - k).collect() };
             let met = cheb::contacts(&pieces.iter().map(level).collect::<Vec<Piece>>(), fit);
-            out.extend(met.iter().filter(|m| m.signs[0] * m.signs[1] < 0.0).map(|m| m.at));
+            out.extend(met.iter().filter(|m| m.signs[0] * m.signs[1] < 0.0 && (at(m.at).0 - k).abs() <= fit).map(|m| m.at));
         }
     }
     out

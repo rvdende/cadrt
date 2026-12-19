@@ -187,7 +187,7 @@ pub fn between(p: &Path, q: &Path, tol: Real) -> Surface {
         points.push(*h);
         points.push(*k);
     }
-    if let Some(f) = flat(&points, tol) {
+    if let Some(f) = flat(&points.iter().map(|&h| nurbs::drop(h)).collect::<Vec<V3>>(), tol) {
         return Surface::Plane(f);
     }
     Surface::spline(BSurface {
@@ -213,8 +213,7 @@ fn together(p: &Path, q: &Path, tol: Real) -> bool {
 }
 
 /// The plane that all these points lie on.
-fn flat(points: &[H], tol: Real) -> Option<Frame> {
-    let points: Vec<V3> = points.iter().map(|&h| nurbs::drop(h)).collect();
+pub fn flat(points: &[V3], tol: Real) -> Option<Frame> {
     let o = points[0];
     let most = |size: &dyn Fn(V3) -> Real| points.iter().map(|&p| p - o).max_by(|a, b| size(*a).total_cmp(&size(*b)));
     let x = most(&|w| w.norm2())?;

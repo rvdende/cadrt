@@ -43,7 +43,7 @@ fn meridian(f: &Frame) -> Frame {
 }
 
 /// A box about the half of space ahead of the plane through `o` square to `n`, as far as `far`.
-fn half(o: V3, n: V3, far: Real) -> Body {
+pub fn half(o: V3, n: V3, far: Real) -> Body {
     let f = Frame::on(o, n);
     block(&f.at(f.point(-far, -far, 0.0)), [far * 2.0, far * 2.0, far]).unwrap()
 }

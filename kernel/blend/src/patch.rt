@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{ONE, Real};
-use brep::{Body, Made, Region, Side};
+use numeric::{HALF, ONE, Real};
+use brep::{Body, Made, Parts, Path, Region, Side, Use};
 use engine::Solid;
 use geom::V3;
-use shape::Surface;
-use skin::Drawing;
+use shape::{Curve, Surface};
+use skin::{Drawing, Near};
 
 /// The points on one side of a surface: where `up` times the height over it is above nought.
 #[derive(Clone, Drop)]
@@ -14,7 +14,7 @@ pub struct Wall {
 }
 
 impl Wall {
-    fn sides(&self, p: V3, n: V3, merge: Real) -> [bool; 2] {
+    pub fn sides(&self, p: V3, n: V3, merge: Real) -> [bool; 2] {
         let q = self.surface.invert(p, None);
         let m = self.surface.normal(q) * self.up;
         beyond((p - self.surface.point(q)).dot(m), m, n, merge)
@@ -23,7 +23,7 @@ impl Wall {
 
 /// Whether the points before and behind `p`, as `n` has it, lie above a surface whose normal is `m` and which `p` is
 /// `height` above.
-fn beyond(height: Real, m: V3, n: V3, merge: Real) -> [bool; 2] {
+pub fn beyond(height: Real, m: V3, n: V3, merge: Real) -> [bool; 2] {
     if height > merge {
         [true, true]
     } else if height < -merge {
@@ -55,8 +55,7 @@ impl Patch {
             return [false, false];
         }
         for w in &self.walls {
-            let o = w.sides(p, n, merge);
-            out = [out[0] && o[0], out[1] && o[1]];
+            out = both(out, w.sides(p, n, merge));
         }
         out
     }
@@ -64,16 +63,56 @@ impl Patch {
 
 /// The body less what is in front of the first patches and more what is in front of the second.
 pub fn blended(body: &Body, d: &Drawing, cuts: &[Patch], fills: &[Patch], tol: numeric::Tol) -> Made<Body> {
+    let any = |l: &[Patch], p: V3, n: V3| l.iter().fold([false, false], |a, x| either(a, x.sides(p, n, tol.merge)));
+    changed(body, d, &|p, n| [any(cuts, p, n), any(fills, p, n)], tol)
+}
+
+pub fn either(a: [bool; 2], b: [bool; 2]) -> [bool; 2] {
+    [a[0] || b[0], a[1] || b[1]]
+}
+
+pub fn both(a: [bool; 2], b: [bool; 2]) -> [bool; 2] {
+    [a[0] && b[0], a[1] && b[1]]
+}
+
+/// The body less the points that are in the first of what `at` gives for them and more those in the second.
+pub fn changed(body: &Body, d: &Drawing, at: &dyn Fn(V3, V3) -> [[bool; 2]; 2], tol: numeric::Tol) -> Made<Body> {
     let solid = Solid::new(body, tol);
-    let any = |l: &[Patch], p: V3, n: V3| {
-        l.iter().fold([false, false], |a, x| {
-            let b = x.sides(p, n, tol.merge);
-            [a[0] || b[0], a[1] || b[1]]
-        })
-    };
     engine::build(&d.candidates(), tol, &|p, n| {
         let own = solid.sides(p, n)?;
-        let (less, more) = (any(cuts, p, n), any(fills, p, n));
+        let [less, more] = at(p, n);
         Some([0, 1].map(|k| own[k] && !less[k] || more[k]))
     })
+}
+
+pub fn contact(near: &Near, at: V3, out: &mut Drawing) -> usize {
+    let first = near.parts.vertices.len();
+    match out.parts.vertices[first..].iter().position(|v| v.dist(at) <= near.tol.merge) {
+        Some(i) => first + i,
+        None => out.parts.vertex(at),
+    }
+}
+
+/// An edge with these ends, the same one when it is asked for again.
+pub fn edge(near: &Near, c: Curve, range: [Real; 2], ends: [usize; 2], out: &mut Drawing) -> Use {
+    let first = near.parts.edges.len();
+    let t = HALF * (range[0] + range[1]);
+    let mid = c.point(t);
+    for (i, e) in out.parts.edges.iter().enumerate().skip(first) {
+        let at = e.curve.nearest(mid, e.range[0], e.range[1]);
+        let same = e.ends == ends || e.ends == [ends[1], ends[0]];
+        if same && e.curve.point(at).dist(mid) <= near.tol.merge {
+            return Use { edge: i, along: e.curve.tangent(at).dot(c.tangent(t)) > 0.0 };
+        }
+    }
+    Use { edge: out.parts.edge(c, range, ends), along: true }
+}
+
+pub fn region(parts: &Parts, f: usize) -> Region {
+    let path = |u: &Use| {
+        let e = &parts.edges[u.edge];
+        Path { curve: e.curve.clone(), range: e.range, along: u.along }
+    };
+    let face = &parts.faces[f];
+    Region::new(&face.surface, face.flip, face.loops.iter().map(|l| l.iter().map(path).collect()).collect())
 }
