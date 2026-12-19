@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use crate::engine::{holds, made, on, skew};
+use ::blend::fillet;
+use brep::Body;
+use engine::join;
+use geom::{v2, Frame, V3};
+use make::{block, cylinder, extrude, polygon};
+use numeric::{Elementary, HALF, PI, Real, TWO, ZERO};
+
+fn picked(b: &Body, good: &dyn Fn(V3) -> bool) -> Vec<usize> {
+    (0..b.edges().len())
+        .filter(|&i| {
+            let e = &b.edges()[i];
+            good(e.curve.point(HALF * (e.range[0] + e.range[1])))
+        })
+        .collect()
+}
+
+/// Where the inside corner's edge ends the ball swings about it, its radius away: a torus that touches itself.
+#[test]
+fn a_bent_bar_with_every_edge_that_stands_out() {
+    let f = skew();
+    for [a, b, c, d, h, r] in [[9.0, 3.0, 3.0, 10.0, 5.0, 1.0], [7.0, 4.0, 3.0, 9.0, 3.5, 1.25]] {
+        let [a, b, c, d, h, r] = [a, b, c, d, h, r].map(|x: f64| Real::new(x));
+        let plan = polygon(&[v2(ZERO, ZERO), v2(a, ZERO), v2(a, b), v2(c, b), v2(c, d), v2(ZERO, d)]);
+        let bar = made(extrude(&on(&f, plan), f.z * h));
+        let sharp = |p: V3| {
+            let q = f.local(p);
+            (q.x - c).abs() < 1e-6 && (q.y - b).abs() < 1e-6
+        };
+        // The ball's centres in the plan, and what they sweep out grown by `ρ`, by Steiner: `s + l ρ + π ρ²`.
+        let s = (a - r * 2.0) * (b - r * 2.0) + (c - r * 2.0) * (d - b) + (r * r) * (Real::new(1.0) - PI / 4.0);
+        let l = (a + d - r * 4.0) * 2.0 - r * 2.0 + PI * r / 2.0;
+        let ends = s * r + l * PI * r * r / 4.0 + PI * r.powi(3) * TWO / 3.0;
+        holds(fillet(&bar, &picked(&bar, &|p| !sharp(p)), r), (s + l * r + PI * r * r) * (h - r * 2.0) + ends * 2.0);
+    }
+}
+
+/// Two faces of the bar lie in one plane, and the ball that touches one of them is as near to the other's plane.
+#[test]
+fn inside_corners_between_a_bar_and_an_eye() {
+    let f = skew();
+    let (wide, tall, eye, r) = (Real::new(30.0), Real::new(4.0), Real::new(11.0), Real::new(2.5));
+    let deep = Real::new(7.0);
+    let bar = made(block(&f.at(f.point(-wide, -tall, ZERO)), [wide * 2.0, tall * 2.0, deep]));
+    let both = made(join(&[&bar, &made(cylinder(&f, eye, deep))]));
+    let x = (eye * eye - tall * tall).sqrt();
+    let found = picked(&both, &|p| {
+        let q = f.local(p);
+        (q.x.abs() - x).abs() < 1e-6 && (q.y.abs() - tall).abs() < 1e-6 && (q.z - deep / 2.0).abs() < 1e-6
+    });
+    assert_eq!(found.len(), 4);
+    let far = ((eye + r) * (eye + r) - (tall + r) * (tall + r)).sqrt();
+    let lean = far.atan2(tall + r);
+    let cut = tall * lean.tan();
+    let fill = HALF * (far - cut) * r - HALF * r * r * lean - HALF * (eye * eye * ((tall / eye).acos() - lean) - tall * (x - cut));
+    let plain = measure::mass(&both).volume;
+    holds(fillet(&both, &found, r), plain + fill * deep * 4.0);
+}

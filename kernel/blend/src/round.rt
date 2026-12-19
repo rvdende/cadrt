@@ -105,35 +105,33 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         }
     }
 
-    /// Whether the ball can stand about `q`, touching these and cutting into nothing that it heeds.
-    fn stands(&self, q: V3, touched: &[Origin]) -> bool {
-        let merge = self.near.tol.merge;
-        let heeded = |g: usize| self.near.kept[g] && !touched.iter().any(|&o| self.sharp(o, Origin::Face(g), q));
-        for f in 0..self.near.kept.len() {
+    /// Whether the ball about `q`, which is its radius from face `f`'s surface, touches the face or what it runs on into.
+    fn touches(&self, f: usize, q: V3, on: &[Origin]) -> bool {
+        let r = &self.near.regions[f];
+        let x = r.surface.point(r.surface.invert(q, None));
+        let past = |[i, j]: [usize; 2]| {
+            let e = self.near.parts.faces[f].loops[i][j].edge;
+            self.near.other(e, f).map_or(true, |g| !self.heeds(g, q, on))
+        };
+        r.has(x) != Side::Out || r.nearest_edge(x).is_some_and(|e| e.0 <= self.near.tol.merge || past(e.1))
+    }
+
+    /// Whether the ball about `q` that touches these may not cut into face `g`.
+    fn heeds(&self, g: usize, q: V3, on: &[Origin]) -> bool {
+        self.near.kept[g] && !on.iter().any(|&o| self.sharp(o, Origin::Face(g), q))
+    }
+
+    /// Which of the things that the ball about `q` is its radius from it touches, if it cuts into nothing that it heeds.
+    fn stands(&self, q: V3, on: &[Origin]) -> Vec<Origin> {
+        let touched: Vec<Origin> = on.iter().copied().filter(|&o| if let Origin::Face(f) = o { self.touches(f, q, on) } else { true }).collect();
+        let clear = |f: usize| {
             let r = &self.near.regions[f];
-            let on = touched.contains(&Origin::Face(f));
-            if !on && !heeded(f) {
-                continue;
-            }
             let x = r.surface.point(r.surface.invert(q, None));
-            let inside = r.has(x) != Side::Out;
-            let edge = r.nearest_edge(if on { x } else { q });
-            if on {
-                let past = |[i, j]: [usize; 2]| {
-                    let e = self.near.parts.faces[f].loops[i][j].edge;
-                    self.near.other(e, f).map_or(true, |g| !heeded(g))
-                };
-                if !inside && !edge.is_some_and(|e| e.0 <= merge || past(e.1)) {
-                    return false;
-                }
-            } else {
-                let far = if inside { x.dist(q) } else { edge.map_or(x.dist(q), |e| e.0) };
-                if far < self.r - merge {
-                    return false;
-                }
-            }
-        }
-        true
+            let far = if r.has(x) != Side::Out { x.dist(q) } else { r.nearest_edge(q).map_or(x.dist(q), |e| e.0) };
+            far >= self.r - self.near.tol.merge
+        };
+        let free = (0..self.near.kept.len()).all(|f| touched.contains(&Origin::Face(f)) || !self.heeds(f, q, &touched) || clear(f));
+        if free { touched } else { Vec::new() }
     }
 
     fn patches(&mut self, a: &Arrangement, d: &Drawing, chosen: &[usize], out: &mut Drawing) -> Made<Vec<Patch>> {
@@ -148,12 +146,13 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let mut made = Vec::new();
         for (i, p) in a.pieces.iter().enumerate() {
             let q = p.mid();
-            if on[i].len() < 2 || !self.stands(q, &on[i]) {
+            let touched = if on[i].len() < 2 { Vec::new() } else { self.stands(q, &on[i]) };
+            if touched.len() < 2 {
                 continue;
             }
-            let x = self.toward(on[i][0], q);
+            let x = self.toward(touched[0], q);
             let y = p.curve.tangent(HALF * (p.range[0] + p.range[1])).cross(x);
-            let mut round: Vec<(Real, Origin)> = on[i]
+            let mut round: Vec<(Real, Origin)> = touched
                 .iter()
                 .map(|&o| {
                     let w = self.toward(o, q);

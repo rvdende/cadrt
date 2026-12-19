@@ -7,11 +7,11 @@ use measure::mass;
 use numeric::{Elementary, HALF, ONE, PI, Real, TWO, ZERO, real};
 use shape::TURN;
 
-fn skew() -> Frame {
+pub fn skew() -> Frame {
     Frame::toward(v3(1.0, 2.0, 3.0), v3(0.3, -0.2, 1.0), v3(1.0, 1.0, 0.0))
 }
 
-fn made(b: Made<Body>) -> Body {
+pub fn made(b: Made<Body>) -> Body {
     match b {
         Ok(b) => b,
         Err(Refusal::Invalid(why) | Refusal::Failed(why) | Refusal::Unsupported(why)) => {
@@ -21,7 +21,7 @@ fn made(b: Made<Body>) -> Body {
     }
 }
 
-fn holds(b: Made<Body>, volume: Real) {
+pub fn holds(b: Made<Body>, volume: Real) {
     let got = mass(&made(b)).volume;
     if (got - volume).abs() > volume * 1e-8 {
         eprintln!("VOLUME {} not {}", numeric::plain(got), numeric::plain(volume));
@@ -33,7 +33,7 @@ fn volume(b: &Body) -> Real {
     mass(b).volume
 }
 
-fn on(f: &Frame, l: Vec<Path>) -> Wire {
+pub fn on(f: &Frame, l: Vec<Path>) -> Wire {
     Wire::on(f, vec![l]).unwrap()
 }
 
