@@ -20,3 +20,10 @@ pub fn solid(seen: &[(Place, bool)], at: &Place) -> Option<bool> {
     }
     if says[0] != says[1] { Some(says[1]) } else { None }
 }
+
+/// Whether there is solid at just this place, where all that was seen of it agrees.
+pub fn known(seen: &[(Place, bool)], at: &Place) -> Option<bool> {
+    let mut here = seen.iter().filter(|s| s.0 == *at).map(|s| s.1);
+    let first = here.next()?;
+    if here.all(|x| x == first) { Some(first) } else { None }
+}

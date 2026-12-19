@@ -2,7 +2,7 @@
 use numeric::{Elementary, INFINITY, Real, Tol, ZERO};
 use make::{cover, room};
 use crate::fence::{moved, smooth, Fence};
-use crate::rule::{solid, Place};
+use crate::rule::{known, solid, Place};
 use brep::{Body, Made, Refusal};
 use engine::{Candidates, Solid};
 use geom::{Affine, V3};
@@ -113,9 +113,17 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
         let fences: Vec<(usize, bool)> = s.fences.iter().copied().filter(|x| parts[x.0].iter().any(|&f| kept(f))).collect();
         if fences.is_empty() { None } else { Some(Piece { face: s.face, fences }) }
     }).collect();
+    let old = Solid::new(body, tol);
     let mut seen: [Vec<(Place, bool)>; 2] = [Vec::new(), Vec::new()];
+    let mut beyond: [Vec<(Place, bool)>; 2] = [Vec::new(), Vec::new()];
     for (i, p, n) in engine::regions(&Candidates::new(&own, &group), tol)? {
-        let Some(&face) = active.get(i) else { continue };
+        let Some(&face) = active.get(i) else {
+            for (k, solid) in old.sides(p, n).into_iter().flatten().enumerate() {
+                beyond[0].push((before(&were, p, n, k == 0), solid));
+                beyond[1].push((after(p, n, k == 0), solid));
+            }
+            continue;
+        };
         for front in [true, false] {
             let solid = front == body.faces()[face].flip;
             seen[0].push((before(&were, p, n, front), solid));
@@ -143,13 +151,13 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
         let closed = f.curve.period().is_some();
         all.edge(f.curve.clone(), f.range, if closed { [ends[0]; 2] } else { ends });
     }
-    let old = Solid::new(body, tol);
+    let tell = |k: usize, at: &Place| solid(&seen[k], at).or_else(|| known(&beyond[k], at));
     engine::build(&Candidates::new(&all, &group), tol, &|p, n| {
         let was = old.sides(p, n)?;
         let mut out = was;
         for k in 0..2 {
-            let now = solid(&seen[1], &after(p, n, k == 0));
-            if now != solid(&seen[0], &before(&were, p, n, k == 0)) {
+            let now = tell(1, &after(p, n, k == 0));
+            if now != tell(0, &before(&were, p, n, k == 0)) {
                 out[k] = now?;
             }
         }
