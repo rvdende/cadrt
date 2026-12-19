@@ -46,6 +46,7 @@ Each is a Rattle crate under `kernel/`, and uses only those above it.
 | `measure` | Volume, area, moments, distance, sections, meshes |
 | `skin` | Offsets, shells, sheets thickened |
 | `blend` | Fillets and chamfers |
+| `swept` | What a body passes through as it moves. Its walls are what the curves sweep along which it neither goes ahead nor trails; two walls of one motion meet along whole ways of it, found by crossing plane curves |
 | `edit` | Faces moved, replaced, drafted, deleted |
 | `step` | ISO 10303-21 files, written and read |
 
