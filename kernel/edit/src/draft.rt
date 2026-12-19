@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, HALF, ONE, Real};
+use numeric::cheb::Rule;
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO};
 use crate::change::{change, Change};
 use brep::{Body, Made, Refusal};
 use geom::{Frame, V3};
+use make::room;
+use nurbs::{basis::{clamped, following}, fit_rows};
 use shape::Surface;
+use skin::DEGREE;
 
 pub fn draft(body: &Body, faces: &[usize], angle: Real, pull: V3, neutral: V3) -> Made<Body> {
     let pull = pull.unit();
@@ -34,7 +38,7 @@ pub fn draft(body: &Body, faces: &[usize], angle: Real, pull: V3, neutral: V3) -
             Surface::Cone { f: g, sin: s, cos: c } if g.z.cross(pull).norm() * size <= tol.merge => {
                 round(g, 0.0, s / c, side, pull, neutral, sin / cos)
             }
-            _ => return Err(Refusal::Unsupported("the draft of a face that is neither flat nor round about the pull".to_string())),
+            _ => wall(body, i, side, pull, neutral, sin / cos)?,
         };
         all.push((i, Change::To(to)));
     }
@@ -51,4 +55,69 @@ fn round(g: &Frame, r: Real, grows: Real, side: Real, pull: V3, neutral: V3, tan
     }
     let high = HALF * r / slope.abs();
     Surface::cone(&f, r, r + slope * high, high)
+}
+
+/// The wall that stands at one slope all along the curve in which a wall of straight lines cuts the neutral plane.
+fn wall(body: &Body, face: usize, side: Real, pull: V3, neutral: V3, tan: Real) -> Made<Surface> {
+    let tol = body.tol();
+    let rule = Rule::new();
+    let region = body.region(face);
+    let (u, v) = region.window();
+    let s = region.surface.to_spline(u, v);
+    let size = room(&body.bounds()).diagonal();
+    let ends = |way: usize, t: Real| s.range(way).map(|x| if way == 0 { s.patch(x, t, 2) } else { s.patch(t, x, 2) });
+    let rise = |way: usize, t: Real| {
+        let [a, b] = ends(way, t);
+        (b.p - a.p).unit().dot(pull)
+    };
+    let middle = |way: usize| {
+        let r = s.range(1 - way);
+        rise(way, HALF * (r[0] + r[1])).abs()
+    };
+    let Some(way) = [0, 1].into_iter().filter(|&w| s.degree[w] == 1).max_by(|&a, &b| middle(a).total_cmp(&middle(b))) else {
+        return Err(Refusal::Unsupported("the draft of a face that is not made of straight lines".to_string()));
+    };
+    let range = s.range(1 - way);
+    let [low, high] = rule.extent(range, tol.fit / size, &|t| rise(way, t));
+    if low.max(-high) * size <= tol.merge {
+        return Err(Refusal::Unsupported("the draft of a face that runs along the neutral plane".to_string()));
+    }
+    // Where the line at `t` crosses the neutral plane, and how that place moves with `t`.
+    let cross = |t: Real| {
+        let [a, b] = ends(way, t).map(|j| if way == 0 { [j.p, j.v, j.vv] } else { [j.p, j.u, j.uu] });
+        let d = [0, 1, 2].map(|k| b[k] - a[k]);
+        let level = |x: V3| x.dot(pull) / d[0].dot(pull);
+        let x = level(neutral - a[0]);
+        let first = a[1] + d[1] * x;
+        let turn = -level(first);
+        let second = a[2] + d[2] * x + d[1] * (turn * 2.0);
+        [a[0] + d[0] * x, first + d[0] * turn, second - d[0] * level(second)]
+    };
+    let t = HALF * (range[0] + range[1]);
+    let [p, along, _] = cross(t);
+    let up = along.cross(pull).dot(region.surface.normal(region.surface.invert(p, None)) * side).signum();
+    let out = |d: V3| d.cross(pull).unit() * up;
+    // It leans in by its slope, as far up and down as it does not fold, and no farther than half way from the body to that.
+    let bend = |t: Real| {
+        let [_, d, dd] = cross(t);
+        tan * dd.dot(out(d)) / d.norm2() * size
+    };
+    let [least, most] = rule.extent(range, tol.fit / size, &bend);
+    let heights = body.bounds().corners().map(|p| (p - neutral).dot(pull));
+    let reach = [heights.iter().copied().fold(ZERO, Real::min), heights.iter().copied().fold(ZERO, Real::max)];
+    let fold = [if most > 0.0 { -size / most } else { -INFINITY }, if least < 0.0 { -size / least } else { INFINITY }];
+    if !(fold[0] < reach[0] && reach[1] < fold[1]) {
+        return Err(Refusal::Unsupported("a draft so steep that the face folds over itself".to_string()));
+    }
+    let rows = [(HALF * (reach[0] + fold[0])).max(reach[0] - size), (HALF * (reach[1] + fold[1])).min(reach[1] + size)];
+    // Its normal is on the side of the face's own.
+    let same = up * side;
+    let over = if same > 0.0 { rows } else { [-rows[1], -rows[0]] };
+    let at = |t: Real| {
+        let [p, d, _] = cross(t);
+        let lean = pull - out(d) * tan;
+        over.iter().map(|&h| nurbs::lift(p + lean * (h * same), 1.0)).collect()
+    };
+    let knots = following(&s.knots[1 - way], s.degree[1 - way], DEGREE);
+    Ok(Surface::spline(fit_rows(DEGREE, knots, (1, &clamped(&over, 1, 1)), s.wraps(1 - way, tol.merge), tol.fit, &at)))
 }

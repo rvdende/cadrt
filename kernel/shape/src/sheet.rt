@@ -12,14 +12,16 @@ pub struct Sheet {
     close: Real,
     stretches: [Vec<Real>; 2],
     cells: Vec<Cell>,
-    tree: Tree<V2>,
+    tree: Tree<usize>,
 }
 
+/// A piece of the surface, with a box about it along the axes and one turned to lie along it.
 #[derive(Drop)]
-pub struct Cell {
-    pub u: [Real; 2],
-    pub v: [Real; 2],
-    pub bounds: Bounds,
+struct Cell {
+    middle: V2,
+    bounds: Bounds,
+    frame: Frame,
+    within: Bounds,
 }
 
 impl Sheet {
@@ -39,17 +41,12 @@ impl Sheet {
             }
         }
         let stretches = [0, 1].map(|way| s.stretches(way, tol.fit));
-        let middle = |c: &Cell| v2(HALF * (c.u[0] + c.u[1]), HALF * (c.v[0] + c.v[1]));
-        let tree = Tree::new(cells.iter().map(|c| (c.bounds, middle(c))).collect());
+        let tree = Tree::new(cells.iter().enumerate().map(|(i, c)| (c.bounds, i)).collect());
         Sheet { s, wraps, poles, bounds, close, stretches, cells, tree }
     }
 
     pub fn close(&self) -> Real {
         self.close
-    }
-
-    pub fn cells(&self) -> &[Cell] {
-        &self.cells
     }
 
     /// Its parameters where it is not, so far as its fit tells, one smooth surface: each is a knot.
@@ -195,10 +192,17 @@ impl Sheet {
     pub fn nearer(&self, p: V3, known: (V2, Real)) -> (V2, Real) {
         let mut best = known;
         let mut near = self.tree.near(p);
-        while let Some(middle) = near.next(best.1 * best.1) {
-            let found = self.foot(p, middle);
+        while let Some(i) = near.next(best.1 * best.1) {
+            let c = &self.cells[i];
+            if c.within.dist2(c.frame.local(p)) >= best.1 * best.1 {
+                continue;
+            }
+            let found = self.foot(p, c.middle);
             if found.1 < best.1 {
                 best = found;
+                if numeric::negligible(best.1, p.largest()) {
+                    break;
+                }
             }
         }
         best
@@ -266,7 +270,11 @@ fn divide(s: &BSurface, smallest: Real, close: Real, out: &mut Vec<Cell>) {
         }
         return;
     }
-    out.push(Cell { u, v, bounds });
+    let middle = v2(HALF * (u[0] + u[1]), HALF * (v[0] + v[1]));
+    let j = s.patch(middle.x, middle.y, 1);
+    let frame = Frame::toward(j.p, j.u.cross(j.v), j.u);
+    let within = s.points.iter().fold(Bounds::EMPTY, |b, h| b.with(frame.local(nurbs::drop(*h))));
+    out.push(Cell { middle, bounds, frame, within });
 }
 
 fn turning(s: &BSurface, way: usize, close: Real) -> Real {

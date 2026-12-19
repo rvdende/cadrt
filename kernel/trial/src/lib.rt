@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod blend;
 #[cfg(test)]
+mod edit;
+#[cfg(test)]
 mod engine;
 #[cfg(test)]
 mod make;

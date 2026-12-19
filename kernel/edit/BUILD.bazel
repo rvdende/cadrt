@@ -11,11 +11,13 @@ rattle_library(
     deps = [
         "//kernel/numeric",
         "//kernel/geom",
+        "//kernel/nurbs",
         "//kernel/shape",
         "//kernel/brep",
         "//kernel/meet",
         "//kernel/engine",
         "//kernel/make",
+        "//kernel/skin",
         "@rattle//library/std",
     ],
 )

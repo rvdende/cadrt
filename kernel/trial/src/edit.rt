@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use edit::draft;
+use geom::{v2, Frame};
+use make::{elliptic, extrude};
+use numeric::{Elementary, PI, Real, ZERO, real};
+use shape::{Surface, TURN};
+use crate::engine::{holds, made, on, skew};
+
+/// The volume of a prism on an ellipse whose wall leans in by `tan`: every section is the first moved in all round.
+fn leaning(a: Real, b: Real, high: Real, tan: Real) -> Real {
+    let n = 400;
+    let round = (0..n).map(|k| {
+        let (s, c) = (TURN * real(k) / real(n)).sin_cos();
+        (a * s).hypot(b * c) * TURN / real(n)
+    });
+    let round: Real = round.fold(ZERO, |x, y| x + y);
+    PI * a * b * high - round * tan * high * high / 2.0 + PI * tan * tan * high * high * high / 3.0
+}
+
+#[test]
+fn elliptic_wall() {
+    for f in [Frame::WORLD, skew()] {
+        let (a, b, high) = (Real::new(4.0), Real::new(3.0), Real::new(2.0));
+        let pad = made(extrude(&on(&f, vec![elliptic(v2(0.0, 0.0), a, b, 0.0, TURN)]), f.z * high));
+        let walls: Vec<usize> = (0..pad.faces().len()).filter(|&i| !matches!(pad.faces()[i].surface, Surface::Plane(_))).collect();
+        for degrees in [Real::new(3.0), -Real::new(20.0)] {
+            let angle = degrees.to_radians();
+            holds(draft(&pad, &walls, angle, f.z, f.o), leaning(a, b, high, angle.tan()));
+            holds(draft(&pad, &walls, angle, f.z, f.point(0.0, 0.0, high * 0.5)), leaning(a, b, high * 0.5, angle.tan()) + leaning(a, b, high * 0.5, -angle.tan()));
+        }
+    }
+
+}
