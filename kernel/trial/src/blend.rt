@@ -2,7 +2,7 @@
 use crate::engine::{holds, made, on, skew};
 use ::blend::fillet;
 use brep::Body;
-use engine::join;
+use engine::{cut, join};
 use geom::{v2, Frame, V3};
 use make::{block, cylinder, extrude, polygon};
 use numeric::{Elementary, HALF, PI, Real, TWO, ZERO};
@@ -56,4 +56,31 @@ fn inside_corners_between_a_bar_and_an_eye() {
     let fill = HALF * (far - cut) * r - HALF * r * r * lean - HALF * (eye * eye * ((tall / eye).acos() - lean) - tall * (x - cut));
     let plain = measure::mass(&both).volume;
     holds(fillet(&both, &found, r), plain + fill * deep * 4.0);
+}
+
+/// The ball just fits the post, and comes to rest where it touches it all round.
+#[test]
+fn ends_as_round_as_what_they_end() {
+    let f = skew();
+    let (r, h) = (Real::new(2.3), Real::new(7.0));
+    let top = |f: &Frame, h: Real| {
+        let f = *f;
+        move |p: V3| (f.local(p).z - h).abs() < 1e-6
+    };
+    let post = made(cylinder(&f, r, h));
+    holds(fillet(&post, &picked(&post, &top(&f, h)), r), PI * r * r * (h - r) + PI * r.powi(3) * TWO / 3.0);
+    // A slot's floor rounded to half the slot's width, as a ball-ended cutter leaves it.
+    let (long, deep) = (Real::new(6.0), Real::new(5.0));
+    let plate = made(block(&f.at(f.point(-10.0, -10.0, -8.0)), [20.0, 20.0, 8.0]));
+    let plan = vec![
+        make::line(v2(-long, -r), v2(long, -r)),
+        make::arc(v2(long, ZERO), r, -PI / 2.0, PI),
+        make::line(v2(long, r), v2(-long, r)),
+        make::arc(v2(-long, ZERO), r, PI / 2.0, PI),
+    ];
+    let tool = made(extrude(&on(&f.at(f.point(0.0, 0.0, -deep)), plan), f.z * 20.0));
+    let slot = made(cut(&plate, &[&tool]));
+    let floor = r * r * (Real::new(1.0) - PI / 4.0) * long * 4.0 + PI * r.powi(3) / 3.0;
+    let plain = Real::new(3200.0) - (long * r * 4.0 + PI * r * r) * deep;
+    holds(fillet(&slot, &picked(&slot, &top(&f, -deep)), r), plain + floor);
 }

@@ -5,7 +5,7 @@ use crate::patch::{blended, Patch, Wall};
 use brep::{Body, Made, Parts, Path, Refusal, Region, Side, Use};
 use engine::{arrange, Arrangement};
 use geom::{Frame, V3};
-use meet::Search;
+use meet::{hits, Field, Search};
 use nurbs::basis::clamped;
 use shape::{Curve, Surface, TURN};
 use skin::{draw, rail, Drawing, Near, Origin, DEGREE};
@@ -44,7 +44,18 @@ struct Arc {
     edge: usize,
     from: usize,
     to: usize,
+    along: bool,
     face: usize,
+}
+
+/// A place where the ball comes to rest, with what it touches there, and the arcs along which it touches faces that go
+/// round it.
+#[derive(Drop)]
+struct Rest {
+    at: usize,
+    q: V3,
+    touched: Vec<Origin>,
+    arcs: Vec<Arc>,
 }
 
 /// The way from the ball's centre to where it touches.
@@ -193,11 +204,15 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                 }
             }
         }
+        let mut points = a.points.clone();
+        let mut rests = self.rests(&mut points, d, out);
+        for v in 0..points.len() {
+            let rest = rests.iter_mut().find(|r| r.at == v).map(|r| (std::mem::take(&mut r.touched), std::mem::take(&mut r.arcs)));
+            let (touched, arcs) = rest.unwrap_or_default();
+            made.extend(self.ball(v, points[v], touched, arcs, out));
+        }
         if made.is_empty() {
             return Err(Refusal::Unsupported("a ball of that radius finds nowhere to roll along these edges".to_string()));
-        }
-        for v in 0..a.points.len() {
-            made.extend(self.ball(v, a.points[v], out));
         }
         for c in std::mem::take(&mut self.limits) {
             out.cover(&self.near.parts.faces[c].surface, self.near);
@@ -281,7 +296,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                 let f = Frame::toward(c.point(range[e]), c.tangent(range[e]), way(0, range[e]));
                 let u = self.edge(Curve::Circle { f, r }, [0.0, turn], [from, to], out);
                 let (from, to) = if e == 0 { (to, from) } else { (from, to) };
-                arcs.push(Arc { at: ends[e], edge: u.edge, from, to, face });
+                arcs.push(Arc { at: ends[e], edge: u.edge, from, to, along: u.along != (e == 0), face });
                 Some(u)
             };
             let (first, last) = (arc(0), arc(1).map(|u| Use { along: !u.along, ..u }));
@@ -357,9 +372,129 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         out
     }
 
+    /// Where a ball of this radius fits a face all round it can only go along one curve. It rests where that meets what else
+    /// keeps it off, and at the tips of what keeps it off.
+    fn rests(&self, points: &mut Vec<V3>, d: &Drawing, out: &mut Drawing) -> Vec<Rest> {
+        let (near, merge) = (self.near, self.near.tol.merge);
+        let search = Search::new(near.tol);
+        let reach = near.bounds.grow(self.r);
+        let mut found: Vec<V3> = d.parts.faces.iter().flat_map(|f| f.surface.singularities()).collect();
+        for c in (0..near.kept.len()).filter_map(|f| self.spine(f)) {
+            let middle = c.nearest_whole(reach.middle());
+            let range = if c.period().is_some() { [ZERO, TURN] } else { [middle - reach.diagonal(), middle + reach.diagonal()] };
+            for f in &d.parts.faces {
+                found.extend(hits(&c, range, &Field::of(&f.surface), &reach, &search).at.into_iter().map(|t| c.point(t)));
+            }
+        }
+        let mut made: Vec<Rest> = Vec::new();
+        for q in found {
+            if made.iter().any(|r| r.q.dist(q) <= merge) {
+                continue;
+            }
+            let mut on: Vec<Origin> = Vec::new();
+            for (i, f) in d.parts.faces.iter().enumerate() {
+                if !on.contains(&d.origin[i]) && f.surface.off(q, None) <= merge {
+                    on.push(d.origin[i]);
+                }
+            }
+            let round: Vec<(usize, Curve)> = (0..near.kept.len()).filter(|&f| near.kept[f]).filter_map(|f| Some((f, self.girdle(f, q)?))).collect();
+            on.retain(|o| !round.iter().any(|g| *o == Origin::Face(g.0)));
+            let free = self.stands(q, &on);
+            if free.is_empty() {
+                continue;
+            }
+            let at = points.iter().position(|p| p.dist(q) <= merge).unwrap_or(points.len());
+            let mut rest = Rest { at, q, touched: free, arcs: Vec::new() };
+            let feet: Vec<V3> = rest.touched.iter().map(|&o| self.toward(o, q)).collect();
+            for (f, c) in round {
+                let arcs = self.round(at, f, &c, q, &feet, out);
+                if !arcs.is_empty() {
+                    rest.touched.push(Origin::Face(f));
+                    rest.arcs.extend(arcs);
+                }
+            }
+            if rest.arcs.is_empty() || rest.touched.len() < 2 {
+                continue;
+            }
+            if at == points.len() {
+                points.push(q);
+            }
+            made.push(rest);
+        }
+        made
+    }
+
+    /// The way that the ball's centre can only go where the ball fits a face all round.
+    fn spine(&self, f: usize) -> Option<Curve> {
+        let face = &self.near.parts.faces[f];
+        let (c, r) = face.surface.spine()?;
+        let within = face.flip != (self.up > 0.0);
+        if self.near.kept[f] && within && (r - self.r).abs() <= self.near.tol.merge { Some(c) } else { None }
+    }
+
+    /// The circle along which the ball about `q` touches a face whose axis `q` is on.
+    fn girdle(&self, f: usize, q: V3) -> Option<Curve> {
+        let merge = self.near.tol.merge;
+        let s = &self.near.parts.faces[f].surface;
+        if let Some(c) = self.spine(f) {
+            let t = c.nearest_whole(q);
+            if c.point(t).dist(q) <= merge {
+                return Some(Curve::Circle { f: Frame::on(q, c.tangent(t)), r: self.r });
+            }
+        }
+        let axis = match s {
+            Surface::Cone { f, .. } | Surface::Torus { f, .. } => f,
+            _ => return None,
+        };
+        let o = axis.local(q);
+        let x = axis.local(s.point(s.invert(q, None)));
+        let r = x.x.hypot(x.y);
+        let on = o.x.hypot(o.y) <= merge && (s.off(q, None) - self.r).abs() <= merge && r > merge;
+        if on { Some(Curve::Circle { f: axis.at(axis.point(0.0, 0.0, x.z)), r }) } else { None }
+    }
+
+    /// The stretches of such a circle that lie in the face, with the ball's other feet on their left.
+    fn round(&self, at: usize, f: usize, c: &Curve, q: V3, feet: &[V3], out: &mut Drawing) -> Vec<Arc> {
+        let Curve::Circle { f: ring, .. } = c else { return Vec::new() };
+        let (near, merge) = (self.near, self.near.tol.merge);
+        let up = |d: &V3| (q + *d * self.r - ring.o).dot(ring.z);
+        let above = feet.iter().any(|d| up(d) > merge);
+        if above == feet.iter().any(|d| up(d) < -merge) {
+            return Vec::new();
+        }
+        let face = &near.parts.faces[f];
+        let search = Search::new(near.tol);
+        let mut cuts: Vec<Real> = Vec::new();
+        for u in face.loops.iter().flatten() {
+            let e = &near.parts.edges[u.edge];
+            let wall = Field::Wall { curve: &e.curve, range: e.range, on: &face.surface };
+            cuts.extend(hits(c, [ZERO, TURN], &wall, &near.bounds.grow(merge), &search).at);
+        }
+        cuts.sort_by(|a, b| a.total_cmp(b));
+        cuts.dedup_by(|a, b| c.point(*a).dist(c.point(*b)) <= merge);
+        if cuts.len() > 1 && c.point(cuts[0]).dist(c.point(cuts[cuts.len() - 1])) <= merge {
+            cuts.pop();
+        }
+        if cuts.is_empty() {
+            cuts.push(ZERO);
+        }
+        let mut arcs = Vec::new();
+        for (i, &a) in cuts.iter().enumerate() {
+            let b = if i + 1 < cuts.len() { cuts[i + 1] } else { cuts[0] + TURN };
+            if near.regions[f].has(c.point(HALF * (a + b))) == Side::Out {
+                continue;
+            }
+            let ends = if cuts.len() == 1 { [self.contact(c.point(a), out); 2] } else { [a, b].map(|t| self.contact(c.point(t), out)) };
+            let u = self.edge(c.clone(), [a, b], ends, out);
+            let [from, to] = if above { ends } else { [ends[1], ends[0]] };
+            arcs.push(Arc { at, edge: u.edge, from, to, along: u.along == above, face: f });
+        }
+        arcs
+    }
+
     /// The part of the ball about a point where its ways meet, between the ends of the pipes about them.
-    fn ball(&mut self, at: usize, q: V3, out: &mut Drawing) -> Option<Patch> {
-        let here: Vec<Arc> = self.arcs.iter().copied().filter(|a| a.at == at).collect();
+    fn ball(&mut self, at: usize, q: V3, touched: Vec<Origin>, arcs: Vec<Arc>, out: &mut Drawing) -> Option<Patch> {
+        let here: Vec<Arc> = self.arcs.iter().copied().filter(|a| a.at == at).chain(arcs.iter().copied()).collect();
         for (i, a) in here.iter().enumerate() {
             for b in &here[..i] {
                 out.touch.push([a.face, b.face]);
@@ -374,7 +509,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                 let k = left.iter().position(|a| a.from == end)?;
                 run.push(left.remove(k));
             }
-            loops.push(run.iter().map(|a| Use { edge: a.edge, along: out.parts.edges[a.edge].ends[0] == a.from }).collect());
+            loops.push(run.iter().map(|a| Use { edge: a.edge, along: a.along }).collect());
         }
         if loops.is_empty() {
             return None;
@@ -384,8 +519,14 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             out.touch.push([ball, a.face]);
         }
         let merge = self.near.tol.merge;
+        for a in &arcs {
+            out.lies.push([a.edge, a.face]);
+        }
         let touched: Vec<Origin> = (0..self.near.kept.len())
             .filter(|&f| {
+                if touched.contains(&Origin::Face(f)) {
+                    return true;
+                }
                 let s = &self.near.parts.faces[f].surface;
                 let x = q + self.toward(Origin::Face(f), q) * self.r;
                 self.near.kept[f] && s.off(x, None) <= merge && here.iter().any(|a| out.parts.vertices[a.from].dist(x) <= merge)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, INFINITY, Real, ZERO};
+use numeric::{Elementary, INFINITY, Real, Tol, ZERO};
 use make::{cover, room};
 use crate::fence::{moved, smooth, Fence};
 use crate::rule::{solid, Place};
@@ -249,13 +249,15 @@ fn turned(body: &Body, face: usize) -> Made<Body> {
 
 pub fn push(body: &Body, faces: &[(usize, Real)]) -> Made<Body> {
     let mut all = Vec::with_capacity(faces.len());
+    let bounds = body.bounds();
+    let merge = Tol::of(bounds.diagonal(), bounds.reach()).merge;
     for &(i, d) in faces {
         let Some(f) = body.faces().get(i) else { return Err(Refusal::Invalid("no such face".to_string())) };
         let d = if f.flip { -d } else { d };
-        let to = match (f.surface.offset(d), &f.surface) {
+        let to = match (f.surface.offset(d, merge), &f.surface) {
             (Some(t), _) => Change::To(t),
             (None, Surface::Cylinder { .. } | Surface::Sphere { .. }) => Change::Gone,
-            (None, Surface::Torus { minor, .. }) if minor + d <= 0.0 => Change::Gone,
+            (None, Surface::Torus { minor, .. }) if minor + d <= merge => Change::Gone,
             _ => return Err(Refusal::Unsupported("a free-form face moved along its normals".to_string())),
         };
         all.push((i, to));

@@ -314,7 +314,7 @@ impl<'a, 'b> Side<'a, 'b> {
     fn offset(&self, f: usize) -> Made<Option<Surface>> {
         let face = &self.near.parts.faces[f];
         let by = self.far * self.up * if face.flip { -ONE } else { ONE };
-        if let Some(s) = face.surface.offset(by) {
+        if let Some(s) = face.surface.offset(by, self.near.tol.merge) {
             return Ok(Some(s));
         }
         let Surface::Spline(sheet) = &face.surface else { return Ok(None) };

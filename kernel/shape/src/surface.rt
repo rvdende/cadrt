@@ -457,13 +457,23 @@ impl Surface {
         sheet.s.past(to[0], to[1]).map_or_else(|| self.clone(), Surface::spline)
     }
 
-    pub fn offset(&self, d: Real) -> Option<Surface> {
+    /// The curve about which the surface is a tube, and the tube's radius.
+    pub fn spine(&self) -> Option<(Curve, Real)> {
+        match self {
+            Surface::Cylinder { f, r } => Some((Curve::Line { o: f.o, d: f.z }, *r)),
+            Surface::Torus { f, major, minor } if *major > 0.0 => Some((Curve::Circle { f: *f, r: *major }, *minor)),
+            _ => None,
+        }
+    }
+
+    /// The surface moved by `d` along its normals, if that leaves more of it than `least` across.
+    pub fn offset(&self, d: Real, least: Real) -> Option<Surface> {
         Some(match self {
             Surface::Plane(f) => Surface::Plane(f.at(f.o + f.z * d)),
-            Surface::Cylinder { f, r } if r + d > 0.0 => Surface::Cylinder { f: *f, r: r + d },
+            Surface::Cylinder { f, r } if r + d > least => Surface::Cylinder { f: *f, r: r + d },
             Surface::Cone { f, sin, cos } => Surface::Cone { f: f.at(f.o - f.z * (d / sin)), sin: *sin, cos: *cos },
-            Surface::Sphere { f, r } if r + d > 0.0 => Surface::Sphere { f: *f, r: r + d },
-            Surface::Torus { f, major, minor } if minor + d > (-major).max(0.0) => {
+            Surface::Sphere { f, r } if r + d > least => Surface::Sphere { f: *f, r: r + d },
+            Surface::Torus { f, major, minor } if minor + d > least + (-major).max(0.0) => {
                 Surface::Torus { f: *f, major: *major, minor: minor + d }
             }
             _ => return None,
