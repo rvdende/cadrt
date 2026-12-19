@@ -27,5 +27,14 @@ Rolling-ball rounds have no open source as complete as the survey by Vida, Marti
 
 ## Other kernels
 
-leancad (Lean 4) and cadrs (Rust), both MIT OR Apache-2.0, and concrete (C++, MIT) are read for methods. A file that
-ports from one says so.
+leancad (Lean 4, MIT OR Apache-2.0) and concrete (C++, MIT) are read for methods. A file that ports from one says so.
+
+Nothing under the GPL or LGPL is used, nor anything derived from such code. That rules out the source of cadrs's kernel:
+its NOTICE lists parts that are under LGPL-2.1, and says that the list is not complete.
+Before that rule, on 2026-12-19, these parts of it were opened. None is on that list:
+
+| File | What came of it |
+|---|---|
+| `bvh.rs`, first 200 lines | `geom/tree.rt`: a tree of boxes, halved at the median |
+| `blend.rs`, three excerpts about a round wider than its corner | Nothing in the kernel. The bench adapter's `nist_ctc_02`, written right after, turns a section cut off at the corner's axis, as leancad's does |
+| `sweep_contact.rs`, `sweep_cut.rs`, `ssi_numeric.rs`, first 30 lines each; the head of `lib.rs`; search results | Nothing |

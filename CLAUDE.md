@@ -2,7 +2,7 @@
 
 cadrt is a boundary-representation CAD kernel written in [Rattle](https://github.com/anthropics/rattle)
 (fork: rvdende/rattle, checked out at ~/work/rattle), with contracts and proofs in AnTT.
-Sibling kernels to learn from (read, don't copy blindly): ~/work/leancad (Lean 4), ~/work/cadrs (Rust).
+Sibling kernel to learn from (read, don't copy blindly): ~/work/leancad (Lean 4). Not ~/work/cadrs: see the licence rule below.
 
 ## Goals
 - Pass the brep-bench (~/work/brep-bench, add a `kernels/cadrt` adapter like `kernels/leancad`) and
@@ -17,6 +17,9 @@ always make sure kernel features like fillets and chamfers etc.. are only implem
 use AnTT/Rattle contracts to prove features and maximize the reliability and flexibility of features.
 
 always use AnTT where it is possible and would improve reliability. when you come across code in cadrt that would benefit from a contract, an invariant or a proof, add it.
+
+only use references whose code is licensed MIT or Apache-2.0: never read, copy or port anything under the GPL or LGPL, or derived from such code. check the licence and the origin of a file before using it; if its origin is unclear, do not use it.
+do not open the source of cadrs's kernel (~/work/cadrs/crates/cadrs_kernel), or of its crates cadrs_freecad and cadrs_cq2fs: parts of them are under LGPL-2.1, and its NOTICE says the list of those parts is not complete.
 
 always search for existing code we can copy or port (AnTT's translated Mathlib in ~/work/rattle/antt/mathlib, rattle's library and examples, leancad's proofs, other provers' libraries) rather than invent it ourselves. Only if none exists should we invent. Keep the licence and say where copied code came from.
 
