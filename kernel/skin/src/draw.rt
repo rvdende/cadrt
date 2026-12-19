@@ -77,7 +77,7 @@ impl Drawing {
     }
 
     pub fn candidates(&self) -> Candidates<'_> {
-        Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, same: &[], lies: &self.lies, kin: &[] }
+        Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, same: &[], lies: &self.lies, grazes: &[], kin: &[] }
     }
 
     pub fn face(&mut self, s: Surface, flip: bool, loops: Vec<Vec<Use>>) -> usize {

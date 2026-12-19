@@ -4,7 +4,7 @@ use crate::points::Points;
 use crate::sweep::pairs;
 use brep::{Parts, Path, Region, Side};
 use geom::{Bounds, V3};
-use meet::{hits, sections, Field, Hits, Search};
+use meet::{grazed, hits, sections, Field, Hits, Search};
 use shape::Curve;
 use std::collections::{BTreeSet, HashMap};
 
@@ -18,13 +18,15 @@ pub struct Candidates<'a> {
     /// These pairs are on one surface, as far as they meet along more than curves that lie in both.
     pub same: &'a [[usize; 2]],
     pub lies: &'a [[usize; 2]],
+    /// Edges that lie in faces to which the sheets that end there are tangent all along them.
+    pub grazes: &'a [[usize; 2]],
     /// Edges of one kin meet only at their ends. Those past the end of the list have none.
     pub kin: &'a [usize],
 }
 
 impl<'a> Candidates<'a> {
     pub fn new(parts: &'a Parts, group: &'a [usize]) -> Candidates<'a> {
-        Candidates { parts, group, touch: &[], same: &[], lies: &[], kin: &[] }
+        Candidates { parts, group, touch: &[], same: &[], lies: &[], grazes: &[], kin: &[] }
     }
 }
 
@@ -129,7 +131,7 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
     let both_ways = |l: &[[usize; 2]]| l.iter().flat_map(|&[f, g]| [[f, g], [g, f]]).collect::<BTreeSet<[usize; 2]>>();
     let (touch, same) = (both_ways(c.touch), both_ways(c.same));
     let apart = |f: usize, g: usize| c.group[f] == c.group[g] || touch.contains(&[f, g]);
-    for &[e, f] in c.lies {
+    for &[e, f] in c.lies.iter().chain(c.grazes) {
         if !lines[e].edge_of.contains(&f) && !lines[e].inside.contains(&f) {
             lines[e].inside.push(f);
             on[f].extend(lines[e].ends);
@@ -205,7 +207,12 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
             .filter(|l| has(l, f) && has(l, g))
             .map(|l| Path { curve: l.curve.clone(), range: l.range, along: true })
             .collect();
-        let found = sections(a, b, &mut known, &both, s);
+        let rims = |f: usize, g: usize| -> Vec<Path> {
+            let mine = |e: usize| lines[e].edge_of.contains(&f);
+            c.grazes.iter().filter(|x| x[1] == g && mine(x[0])).map(|x| Path { curve: lines[x[0]].curve.clone(), range: lines[x[0]].range, along: true }).collect()
+        };
+        let touching = grazed(a, b, &rims(f, g), &mut known, s).or_else(|| grazed(b, a, &rims(g, f), &mut known, s));
+        let found = touching.unwrap_or_else(|| sections(a, b, &mut known, &both, s));
         lost.extend(found.lost);
         let mut number = shared;
         for &p in &known[number.len()..] {

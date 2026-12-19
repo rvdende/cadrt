@@ -13,7 +13,8 @@ pub enum Field<'a> {
     /// surface the two are tangent.
     Slip { on: &'a Surface, near: Box<Field<'a>>, way: Twist, rate: Real },
     /// A function of the places in a plane, told with its slope there. The height over the plane is added.
-    Level { on: &'a Frame, f: &'a dyn Fn(V2) -> (Real, V2) },
+    /// `off` is no more than how far from a place the nearest is where it is nought.
+    Level { on: &'a Frame, f: &'a dyn Fn(V2) -> (Real, V2), off: &'a dyn Fn(V2) -> Real },
 }
 
 /// How a surface's normal turns along it, about two axes: above nought where the surface bends away from its normal.
@@ -24,6 +25,12 @@ pub struct Form {
 }
 
 impl Form {
+    /// The same for what is all as far from a surface, which the form tells about two of its lines of curvature.
+    pub fn at(&self, far: Real) -> Form {
+        let bent = |k: Real| k / (ONE + k * far);
+        Form { axes: self.axes, turn: [bent(self.turn[0]), self.turn[1], bent(self.turn[2])] }
+    }
+
     /// How fast the normal turns toward `e` along `d`.
     pub fn bend(&self, d: V3, e: V3) -> Real {
         let ([a, b], [c, f]) = ([d, e].map(|x| x.dot(self.axes[0])), [d, e].map(|x| x.dot(self.axes[1])));
@@ -130,7 +137,7 @@ impl Field<'_> {
                 let long = slope.norm();
                 Some(((n.dot(way.at(on.point(q))) + *rate * d) / long, q, slope / long))
             }
-            Field::Level { on, f } => {
+            Field::Level { on, f, .. } => {
                 let x = on.local(p);
                 let (y, d) = f(v2(x.x, x.y));
                 let slope = on.vector(d.x, d.y, 1.0);
@@ -160,7 +167,7 @@ impl Field<'_> {
         if let Field::Slip { on, near, way, rate } = self {
             return near.foot(p).map_or(ZERO / ZERO, |(d, q, n)| n.dot(way.at(on.point(q))) / *rate + d);
         }
-        if let Field::Level { on, f } = self {
+        if let Field::Level { on, f, .. } = self {
             let x = on.local(p);
             return f(v2(x.x, x.y)).0 + x.z;
         }
@@ -169,9 +176,17 @@ impl Field<'_> {
                 return d;
             }
         }
-        let Field::Surface(s @ Surface::Spline(sheet), _) = self else { return self.foot(p).map_or(ZERO / ZERO, |f| f.0) };
-        // Past a sheet's border it runs on as the plane that touches it there.
-        self.foot(p).map_or_else(|| { let q = sheet.nearest(p).0; (p - s.point(q)).dot(s.normal(q)) }, |f| f.0)
+        self.footing(p).0
+    }
+
+    /// The foot of a point. Past a sheet's border that runs on as the plane that touches it there.
+    pub fn footing(&self, p: V3) -> (Real, V2, V3) {
+        self.foot(p).unwrap_or_else(|| {
+            let Field::Surface(s @ Surface::Spline(sheet), _) = self else { return (ZERO / ZERO, v2(0.0, 0.0), V3::ZERO) };
+            let q = sheet.nearest(p).0;
+            let n = s.normal(q);
+            ((p - s.point(q)).dot(n), q, n)
+        })
     }
 
     pub fn slope(&self, p: V3, d: V3) -> Real {
@@ -187,7 +202,11 @@ impl Field<'_> {
             }
             Field::Surface(s, _) => s.off(p, None),
             // Its slope has no bound that could rule anything out from afar.
-            Field::Slip { .. } | Field::Level { .. } => ZERO,
+            Field::Slip { .. } => ZERO,
+            Field::Level { on, off, .. } => {
+                let x = on.local(p);
+                off(v2(x.x, x.y))
+            }
             Field::Wall { curve, range, .. } => curve.point(curve.nearest(p, range[0], range[1])).dist(p),
         }
     }

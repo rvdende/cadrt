@@ -6,10 +6,10 @@ use brep::{lost, Body, Made, Path, Refusal, Region, Side};
 use engine::Solid;
 use geom::{v2, Bounds, Frame, V2, V3};
 use make::{cover, sheet, Drive};
-use meet::{contours, hits, Field};
+use meet::{contours, laid};
 use nurbs::basis::clamped;
-use nurbs::{fit_surface, lift, H};
-use shape::{Curve, Surface, TURN};
+use nurbs::{fit_surface, lift, Patch};
+use shape::{Surface, TURN};
 
 /// The degree that these sheets are fitted in: the kernel's own traces are quintics.
 const DEGREE: usize = 5;
@@ -126,6 +126,18 @@ impl Walls {
                         self.touch.extend(tangent.into_iter().map(|d| [d, face]));
                         self.lies.push([e, face]);
                     }
+                    // Where the motion starts and where it stops what a face leaves behind is tangent to it.
+                    for (k, t) in [ZERO, ONE].into_iter().enumerate() {
+                        if c.spell[k] != t {
+                            continue;
+                        }
+                        let Some(mid) = (c.at)(mid[0], t) else { continue };
+                        let sides: Vec<usize> = self.parts.faces[face].loops.iter().flatten().map(|u| u.edge).collect();
+                        let near = |e: &usize| { let x = &self.parts.edges[*e]; x.curve.point(x.curve.nearest(mid, x.range[0], x.range[1])).dist(mid) <= tol.merge };
+                        if let Some(e) = sides.into_iter().find(near) {
+                            self.grazes.extend((0..on.len()).filter(|&g| on[g] == f).map(|g| [e, k * on.len() + g]));
+                        }
+                    }
                     drawn.push((face, rims));
                 }
             }
@@ -193,55 +205,35 @@ impl Walls {
             let slope = v2((turns.dot(j[1]) + n.dot(go.spin.cross(j[1]))) * unit.x, n.dot(change.at(j[0])) * unit.y);
             (n.dot(v) / rate, v2(slope.x / rate, slope.y / rate))
         };
-        let at = |x: Real, y: Real| geom::v3(x, y, 0.0);
-        let corners = [at(ZERO, ZERO), at(size, ZERO), at(size, size), at(ZERO, size)];
-        let sides: Vec<Path> = (0..4)
-            .map(|i| {
-                let (curve, range) = Curve::segment(corners[i], corners[(i + 1) % 4]);
-                Path { curve, range, along: true }
-            })
-            .collect();
-        let plane = Frame::WORLD;
-        let square = Region::new(&Surface::Plane(plane), false, vec![sides.clone()]);
         let mut out = Vec::new();
         for k in 0..if r.smooth { 1 } else { 2 } {
             if still[k] {
                 continue;
             }
             let f = r.on[k];
-            let level = |x: V2| slip(f, x);
-            let field = Field::Level { on: &plane, f: &level };
-            let mut points: Vec<V3> = Vec::new();
-            for p in &sides {
-                for t in hits(&p.curve, p.range, &field, &square.bounds(), &self.search).at {
-                    let x = p.curve.point(t);
-                    if !points.iter().any(|&q| self.search.same(q, x)) {
-                        points.push(x);
-                    }
-                }
-            }
-            let found = contours(&square, &level, &mut points, &self.search);
-            if let Some(why) = lost("a moving face meets nothing at its edge", &found.lost) {
+            let (paths, lost_at) = contours([size; 2], &|x| slip(f, x), &|_| ZERO, &self.search);
+            if let Some(why) = lost("a moving face meets nothing at its edge", &lost_at) {
                 return Err(why);
             }
-            for a in found.arcs {
-                let jet = |x: Real| -> [H; 3] {
-                    let j = a.curve.jet(x, 2);
-                    let (s, t) = (lo + j[0].x * unit.x, w[0] + j[0].y * unit.y);
-                    let (ds, dt, dds, ddt) = (j[1].x * unit.x, j[1].y * unit.y, j[2].x * unit.x, j[2].y * unit.y);
+            for p in paths {
+                let on = |x: V2| {
+                    let (s, t) = (lo + x.x * unit.x, w[0] + x.y * unit.y);
                     let c = r.path.curve.jet(s, 2);
                     let k = m.at(t);
-                    let p = k[0].point(c[0]);
                     let go = |i: usize| k[i].vector(c[0]) + k[i].t;
-                    let d = go(1) * dt + k[0].vector(c[1]) * ds;
-                    let e = go(2) * (dt * dt) + go(1) * ddt + k[1].vector(c[1]) * (TWO * ds * dt) + k[0].vector(c[2]) * (ds * ds) + k[0].vector(c[1]) * dds;
-                    [lift(p, 1.0), [d.x, d.y, d.z, ZERO], [e.x, e.y, e.z, ZERO]]
+                    Patch {
+                        p: k[0].point(c[0]),
+                        u: k[0].vector(c[1]) * unit.x,
+                        v: go(1) * unit.y,
+                        uu: k[0].vector(c[2]) * (unit.x * unit.x),
+                        uv: k[1].vector(c[1]) * (unit.x * unit.y),
+                        vv: go(2) * (unit.y * unit.y),
+                    }
                 };
-                let path = Path { curve: a.curve.clone(), range: a.range, along: true };
-                let c = nurbs::fit(&path.breaks(), tol.fit, &jet);
-                let ends = [c.start(), c.end()].map(|p| self.parts.vertex(p));
-                let range = c.range();
-                let edge = self.parts.edge(Curve::spline(c), range, ends);
+                let c = laid(&p, &on, tol.fit);
+                let range = c.range().unwrap_or_default();
+                let ends = range.map(|t| self.parts.vertex(c.point(t)));
+                let edge = self.parts.edge(c, range, ends);
                 out.extend(if r.smooth { vec![0, 1] } else { vec![k] }.into_iter().map(|k| (edge, k)));
             }
         }

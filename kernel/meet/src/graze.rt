@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO};
+use crate::section::{cut, near_in, traced};
+use crate::{hits, Field, Search, Sections};
+use brep::{Path, Region};
+use geom::{v2, v3, Frame, V2, V3};
+use nurbs::{lift, Patch, H};
+use shape::{Curve, Sheet, Surface};
+
+/// A spline sheet that is tangent to a surface all along one of its sides, or two opposite ones: `way` goes from one to the
+/// other. What is told of it goes from nought to one that way.
+#[derive(Drop)]
+struct Graze<'a> {
+    sheet: &'a Sheet,
+    way: usize,
+    along: [Real; 2],
+    across: [Real; 2],
+    held: [bool; 2],
+    to: Field<'a>,
+    size: Real,
+    /// As far from a side as rounding may tell in the slopes of what is left of the gap when that is divided out.
+    near: Real,
+    rule: Vec<(Real, Real)>,
+}
+
+/// A gap with its slopes along the sides and across, and how the last changes along and across.
+type Gap = [Real; 5];
+
+impl Graze<'_> {
+    fn patch(&self, x: Real, t: Real) -> Patch {
+        let long = self.across[1] - self.across[0];
+        let y = self.across[0] + long * t;
+        let q = self.sheet.into_range(if self.way == 0 { v2(y, x) } else { v2(x, y) });
+        let p = if self.way == 0 { self.sheet.s.patch(y, q.y, 2) } else { self.sheet.s.patch(q.x, y, 2) };
+        let [u, v, uu, vv] = if self.way == 0 { [p.v, p.u, p.vv, p.uu] } else { [p.u, p.v, p.uu, p.vv] };
+        Patch { p: p.p, u, v: v * long, uu, uv: p.uv * long, vv: vv * (long * long) }
+    }
+
+    fn gap(&self, x: Real, t: Real) -> Gap {
+        let p = self.patch(x, t);
+        let (d, q, n) = self.to.footing(p.p);
+        let form = self.to.form(p.p, q, self.size).map(|f| f.at(d));
+        let turn = |a: V3, b: V3| form.map_or(ZERO, |f| f.bend(a, b));
+        [d, n.dot(p.u), n.dot(p.v), n.dot(p.uv) + turn(p.u, p.v), n.dot(p.vv) + turn(p.v, p.v)]
+    }
+
+    /// The polynomial across that has the gap and its slope at the sides: they are nought but for how the sheet is fitted.
+    fn held(&self, x: Real, t: Real) -> Gap {
+        let side = |k: usize| if self.held[k] { Some(self.gap(x, if k == 0 { ZERO } else { ONE })) } else { None };
+        let line = |g: Gap, t: Real| [g[0] + g[2] * t, g[1] + g[3] * t, g[2], g[3], ZERO];
+        match (side(0), side(1)) {
+            (Some(a), Some(b)) => {
+                let (s, r) = (ONE - t, TWO * t);
+                let h = [(ONE + r) * s * s, t * s * s, t * t * (ONE + s * 2.0), -t * t * s];
+                let d = [-r * 3.0 * s, s * (ONE - r - t), r * 3.0 * s, t * (r + t - 2.0)];
+                let e = [r * 6.0 - 6.0, r * 3.0 - 4.0, (s - t) * 6.0, r * 3.0 - 2.0];
+                let sum = |w: [Real; 4], i: usize, j: usize| w[0] * a[i] + w[1] * a[j] + w[2] * b[i] + w[3] * b[j];
+                [sum(h, 0, 2), sum(h, 1, 3), sum(d, 0, 2), sum(d, 1, 3), sum(e, 0, 2)]
+            }
+            (Some(a), None) => line(a, t),
+            (None, Some(b)) => line(b, t - 1.0),
+            (None, None) => [ZERO; 5],
+        }
+    }
+
+    /// What is left beside a side, by Taylor's formula with its rest as an integral: nothing is lost there by cancelling.
+    fn beside(&self, k: usize, x: Real, t: Real) -> Real {
+        let from = if k == 0 { ZERO } else { ONE };
+        let rest = |y: Real| self.gap(x, y)[4] - self.held(x, y)[4];
+        let sum = self.rule.iter().map(|&(s, w)| w * (ONE - s) * rest(from + (t - from) * s)).fold(ZERO, |a, b| a + b);
+        let other = t - (ONE - from);
+        if self.held[1 - k] { sum / (other * other) } else { sum }
+    }
+
+    /// The gap over the square of how far each held side is, and its slopes.
+    fn left(&self, x: Real, t: Real) -> (Real, V2) {
+        for k in 0..2 {
+            let from = if k == 0 { ZERO } else { ONE };
+            if self.held[k] && (t - from).abs() <= self.near {
+                let step = EPSILON.cbrt();
+                let wide = step * (self.along[1] - self.along[0]);
+                let rate = |a: Real, b: Real, d: Real| (a - b) / (d * 2.0);
+                let u = rate(self.beside(k, x + wide, t), self.beside(k, x - wide, t), wide);
+                let v = rate(self.beside(k, x, t + step), self.beside(k, x, t - step), step);
+                return (self.beside(k, x, t), v2(u, v));
+            }
+        }
+        let (g, h) = (self.gap(x, t), self.held(x, t));
+        let (mut over, mut lean) = (ONE, ZERO);
+        for (k, d) in [t, t - 1.0].into_iter().enumerate() {
+            if self.held[k] {
+                over *= d * d;
+                lean += TWO / d;
+            }
+        }
+        let left = (g[0] - h[0]) / over;
+        (left, v2((g[1] - h[1]) / over, (g[2] - h[2]) / over - left * lean))
+    }
+}
+
+/// What a sheet shares with a face that it is tangent to along the sides given, other than those; nothing where they are
+/// not sides of it. The gap between the two has a square in it, of the way from each such side: what is left of it without
+/// that crosses nought where the two cross, however flat they do, and where a crossing comes to the side.
+pub fn grazed(a: &Region, b: &Region, rims: &[Path], points: &mut Vec<V3>, s: &Search) -> Option<Sections> {
+    let Surface::Spline(sheet) = &a.surface else { return None };
+    let window = [a.window().0, a.window().1];
+    let side = |p: &Path| {
+        let on = p.range.iter().copied().chain([HALF * (p.range[0] + p.range[1])]).map(|t| p.curve.point(t)).collect::<Vec<V3>>();
+        [(0, 0), (0, 1), (1, 0), (1, 1)].into_iter().find(|&(way, end)| {
+            let iso = |x: V3| {
+                let q = sheet.invert(x, None);
+                let y = window[way][end];
+                sheet.s.point(if way == 0 { y } else { q.x }, if way == 0 { q.y } else { y })
+            };
+            !sheet.wraps[way] && on.iter().all(|&x| s.same(iso(x), x))
+        })
+    };
+    let sides: Vec<(usize, usize)> = rims.iter().map(side).collect::<Option<Vec<(usize, usize)>>>()?;
+    let way = sides.first()?.0;
+    if sides.iter().any(|x| x.0 != way) {
+        return None;
+    }
+    let within = a.bounds();
+    let size = within.diagonal();
+    let g = Graze {
+        sheet,
+        way,
+        along: window[1 - way],
+        across: window[way],
+        held: [0, 1].map(|end| sides.iter().any(|x| x.1 == end)),
+        to: Field::of(&b.surface),
+        size,
+        near: (EPSILON * size / s.tol.fit).cbrt(),
+        rule: numeric::quad::gauss(numeric::ORDER),
+    };
+    let long = g.along[1] - g.along[0];
+    let wide = [1 - way, way].map(|w| {
+        let [x, y] = [window[w], window[1 - w]];
+        Curve::spline(sheet.s.iso(w, HALF * (y[0] + y[1]))).length(x[0], x[1])
+    });
+    let unit = v2(long / wide[0], ONE / wide[1]);
+    let place = |q: V2| (g.along[0] + q.x * unit.x, q.y * unit.y);
+    let f = |q: V2| {
+        let (x, t) = place(q);
+        let (y, d) = g.left(x, t);
+        (y, v2(d.x * unit.x, d.y * unit.y))
+    };
+    let fast = (sheet.s.speed(1 - way) * unit.x).hypot(sheet.s.speed(way) * (g.across[1] - g.across[0]) * unit.y);
+    let off = |q: V2| {
+        let (x, t) = place(q);
+        g.to.off(g.patch(x, t).p) / fast
+    };
+    let (paths, lost) = contours(wide, &f, &off, s);
+    let mut out = Sections { arcs: Vec::new(), lost: lost.into_iter().map(|q| { let (x, t) = place(v2(q.x, q.y)); g.patch(x, t).p }).collect() };
+    for p in paths {
+        let at = |q: V2| {
+            let (x, t) = place(q);
+            let p = g.patch(x, t);
+            Patch { p: p.p, u: p.u * unit.x, v: p.v * unit.y, uu: p.uu * (unit.x * unit.x), uv: p.uv * (unit.x * unit.y), vv: p.vv * (unit.y * unit.y) }
+        };
+        let c = laid(&p, &at, s.tol.fit);
+        for x in c.range().unwrap_or_default().map(|t| c.point(t)) {
+            if near_in(a, x, s) && near_in(b, x, s) && !points.iter().any(|&q| s.same(q, x)) {
+                points.push(x);
+            }
+        }
+        cut(&c, a, Some(b), points, s, &mut out.arcs);
+    }
+    Some(out)
+}
+
+/// Where a function of the places in an upright rectangle from the origin is nought: the curves in the plane z = 0, and
+/// where one was lost. `off` is no more than how far from a place the nearest such is.
+pub fn contours(wide: [Real; 2], f: &dyn Fn(V2) -> (Real, V2), off: &dyn Fn(V2) -> Real, s: &Search) -> (Vec<Path>, Vec<V3>) {
+    let corners = [v3(0.0, 0.0, 0.0), V3::X * wide[0], V3::X * wide[0] + V3::Y * wide[1], V3::Y * wide[1]];
+    let side = |i: usize| {
+        let (curve, range) = Curve::segment(corners[i], corners[(i + 1) % 4]);
+        Path { curve, range, along: true }
+    };
+    let sides: Vec<Path> = (0..4).map(side).collect();
+    let on = Frame::WORLD;
+    let square = Region::new(&Surface::Plane(on), false, vec![sides.clone()]);
+    let field = || Field::Level { on: &on, f, off };
+    let mut points: Vec<V3> = Vec::new();
+    for p in &sides {
+        for t in hits(&p.curve, p.range, &field(), &square.bounds(), s).at {
+            let x = p.curve.point(t);
+            if !points.iter().any(|&q| s.same(q, x)) {
+                points.push(x);
+            }
+        }
+    }
+    let mut out = Sections::default();
+    traced(&square, None, &field, square.bounds().grow(s.tol.merge), &mut points, &[], s, &mut out);
+    (out.arcs.into_iter().map(|a| Path { curve: a.curve, range: a.range, along: true }).collect(), out.lost)
+}
+
+/// A curve of the plane z = 0 as it lies on a sheet that is told over that.
+pub fn laid(p: &Path, at: &dyn Fn(V2) -> Patch, fit: Real) -> Curve {
+    let jet = |x: Real| -> [H; 3] {
+        let j = p.curve.jet(x, 2);
+        let s = at(v2(j[0].x, j[0].y));
+        let (a, b) = (j[1], j[2]);
+        let d = s.u * a.x + s.v * a.y;
+        let e = s.uu * (a.x * a.x) + s.uv * (TWO * a.x * a.y) + s.vv * (a.y * a.y) + s.u * b.x + s.v * b.y;
+        [lift(s.p, 1.0), [d.x, d.y, d.z, ZERO], [e.x, e.y, e.z, ZERO]]
+    };
+    Curve::spline(nurbs::fit(&p.breaks(), fit, &jet))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use numeric::{Tol, real};
+
+    /// The sheet z = x²(x + y) / 4 over the square about the origin: it is tangent to the ground along x = 0, and crosses it
+    /// along x + y = 0.
+    #[test]
+    fn crosses_beside_where_it_touches() {
+        let s = Search::new(Tol::of(4.0, 4.0));
+        let knots = || nurbs::basis::clamped(&[ZERO, ONE], 5, 1);
+        let at = |u: Real, v: Real| {
+            let (x, y) = (u, v * 2.0 - 1.0);
+            lift(v3(x, y, x * x * (x + y) / 4.0), 1.0)
+        };
+        let sheet = nurbs::fit_surface([5; 2], [knots(), knots()], [false; 2], s.tol.fit, &at);
+        let mut parts = brep::Parts::new();
+        make::cover(&mut parts, &Surface::spline(sheet), &geom::Bounds::EMPTY);
+        let (a, b) = (parts.region(0), {
+            make::cover(&mut parts, &Surface::Plane(Frame::WORLD), &a_box());
+            parts.region(1)
+        });
+        let rim = parts.edges.iter().map(|e| Path { curve: e.curve.clone(), range: e.range, along: true }).find(|p| p.middle().x.abs() < 1e-9).unwrap();
+        let mut points = vec![v3(0.0, -1.0, 0.0), v3(0.0, 1.0, 0.0), v3(1.0, -1.0, 0.0)];
+        let found = grazed(&a, &b, &[rim], &mut points, &s).unwrap();
+        assert!(found.lost.is_empty());
+        assert!(found.arcs.len() == 1);
+        let arc = &found.arcs[0];
+        let ends = arc.ends.map(|i| points[i]);
+        assert!(ends.iter().any(|p| p.dist(V3::ZERO) < 1e-6) && ends.iter().any(|p| p.dist(v3(1.0, -1.0, 0.0)) < 1e-6));
+        for k in 0..9 {
+            let x = arc.curve.point(arc.range[0] + (arc.range[1] - arc.range[0]) * real(k) / 8.0);
+            assert!((x.x + x.y).abs() < 1e-6 && x.z.abs() < 1e-8);
+        }
+    }
+
+    fn a_box() -> geom::Bounds {
+        geom::Bounds { lo: v3(-2.0, -2.0, -2.0), hi: v3(2.0, 2.0, 2.0) }
+    }
+}

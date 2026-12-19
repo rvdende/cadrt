@@ -66,15 +66,6 @@ pub fn slips(a: &Region, way: &Twist, rate: Real, points: &mut Vec<V3>, s: &Sear
     out
 }
 
-/// Where a function of the places in a plane is nought, within a region of it. The points are where that is so on its border.
-pub fn contours(a: &Region, f: &dyn Fn(V2) -> (Real, V2), points: &mut Vec<V3>, s: &Search) -> Sections {
-    let mut out = Sections::default();
-    if let Surface::Plane(on) = &a.surface {
-        traced(a, None, &|| Field::Level { on, f }, a.bounds().grow(s.tol.merge), points, &[], s, &mut out);
-    }
-    out
-}
-
 /// Those curves in closed form. The normals of a round surface all pass through its axis, so that only how the axis moves
 /// matters there.
 fn silhouette(on: &Surface, way: &Twist, rate: Real, within: &Bounds, s: &Search) -> Option<Vec<Curve>> {
@@ -119,7 +110,7 @@ fn silhouette(on: &Surface, way: &Twist, rate: Real, within: &Bounds, s: &Search
 }
 
 /// What a face shares with another, or with where it slips, where that has to be searched for.
-fn traced<'a>(
+pub fn traced<'a>(
     a: &'a Region,
     b: Option<&Region>,
     field: &dyn Fn() -> Field<'a>,
@@ -381,11 +372,11 @@ fn inside(r: &Region, x: V3, s: &Search) -> bool {
     r.has(x) == Side::In && r.nearest_edge(x).map_or(true, |e| e.0 > s.tol.merge)
 }
 
-fn near_in(r: &Region, x: V3, s: &Search) -> bool {
+pub fn near_in(r: &Region, x: V3, s: &Search) -> bool {
     (r.has(x) != Side::Out && r.surface.off(x, None) <= s.tol.merge) || r.nearest_edge(x).is_some_and(|e| e.0 <= s.tol.merge)
 }
 
-fn cut(c: &Curve, a: &Region, b: Option<&Region>, points: &mut Vec<V3>, s: &Search, out: &mut Vec<Arc>) {
+pub fn cut(c: &Curve, a: &Region, b: Option<&Region>, points: &mut Vec<V3>, s: &Search, out: &mut Vec<Arc>) {
     let mut on: Vec<(Real, usize)> = Vec::new();
     let near = |x: V3| near_in(a, x, s) && b.map_or(true, |b| near_in(b, x, s));
     let within = |x: V3| inside(a, x, s) && b.map_or(true, |b| inside(b, x, s));

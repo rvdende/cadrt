@@ -291,6 +291,24 @@ impl BSurface {
         out
     }
 
+    /// As fast as a point moves at most as one of its parameters goes on, where all weights are one; else no bound is told.
+    pub fn speed(&self, way: usize) -> Real {
+        let (p, t) = (self.degree[way], &self.knots[way]);
+        let next = if way == 0 { self.size[1] } else { 1 };
+        if self.points.iter().any(|h| (h[3] - 1.0).abs() > numeric::tol::noise(1.0)) {
+            return INFINITY;
+        }
+        let mut out = ZERO;
+        for k in 0..self.points.len() {
+            let i = if way == 0 { k / self.size[1] } else { k % self.size[1] };
+            if i + 1 < self.size[way] {
+                let step = drop(self.points[k + next]).dist(drop(self.points[k]));
+                out = out.max(step * real(p) / (t[i + p + 1] - t[i + 1]));
+            }
+        }
+        out
+    }
+
     pub fn iso(&self, way: usize, x: Real) -> BCurve {
         let other = 1 - way;
         let s = span(&self.knots[other], self.degree[other], x);

@@ -17,6 +17,7 @@ pub struct Walls {
     pub touch: Vec<[usize; 2]>,
     same: Vec<[usize; 2]>,
     pub lies: Vec<[usize; 2]>,
+    pub grazes: Vec<[usize; 2]>,
     kin: Vec<usize>,
     pub search: Search,
     /// Of the faces drawn, the first on each surface that is drawn whole.
@@ -52,11 +53,11 @@ impl Drawn {
 
 impl Walls {
     pub fn new(parts: Parts, tol: Tol) -> Walls {
-        Walls { parts, group: Vec::new(), touch: Vec::new(), same: Vec::new(), lies: Vec::new(), kin: Vec::new(), search: Search::new(tol), still: Vec::new() }
+        Walls { parts, group: Vec::new(), touch: Vec::new(), same: Vec::new(), lies: Vec::new(), grazes: Vec::new(), kin: Vec::new(), search: Search::new(tol), still: Vec::new() }
     }
 
     pub fn build(&self, oracle: &Oracle) -> Made<Body> {
-        let c = Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, same: &self.same, lies: &self.lies, kin: &self.kin };
+        let c = Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, same: &self.same, lies: &self.lies, grazes: &self.grazes, kin: &self.kin };
         engine::build(&c, self.search.tol, oracle)
     }
 

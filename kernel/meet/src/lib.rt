@@ -4,6 +4,7 @@
 
 mod conic;
 mod field;
+mod graze;
 mod hits;
 mod section;
 mod trace;
@@ -11,7 +12,8 @@ mod trace;
 pub use conic::{flat, levels, planes};
 pub use field::Field;
 pub use hits::{hits, Hits};
-pub use section::{contours, sections, slips, Arc, Sections};
+pub use graze::{contours, grazed, laid};
+pub use section::{sections, slips, Arc, Sections};
 pub use trace::Pair;
 
 use geom::V3;

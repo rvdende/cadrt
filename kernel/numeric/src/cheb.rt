@@ -416,18 +416,25 @@ pub fn turns(
             let along = along.max(over(seen.iter().all(|r| r.windows(2).all(|w| next_to(&w[0], &w[1])))));
             let across = across.max(over(seen.windows(2).all(|w| w[0].iter().zip(&w[1]).all(|(a, b)| next_to(a, b)))));
             let small = u[1] - u[0] <= size[0] * PART && v[1] - v[0] <= size[1] * PART;
-            if along + across <= fit || small {
-                if rows.iter().flatten().all(|x| x.is_finite()) {
-                    let half: Vec<Vec<Real>> = rows.iter().map(|r| rule.coefficients(r)).collect();
-                    let mut c = [[ZERO; N]; N];
-                    for j in 0..N {
-                        let line = rule.coefficients(&half.iter().map(|r| r[j]).collect::<Vec<Real>>());
-                        for i in 0..N {
-                            c[i][j] = line[i];
-                        }
+            let missed = along + across;
+            let done = missed <= fit || small;
+            if (done || missed.is_finite()) && rows.iter().flatten().all(|x| x.is_finite()) {
+                let half: Vec<Vec<Real>> = rows.iter().map(|r| rule.coefficients(r)).collect();
+                let mut c = [[ZERO; N]; N];
+                for j in 0..N {
+                    let line = rule.coefficients(&half.iter().map(|r| r[j]).collect::<Vec<Real>>());
+                    for i in 0..N {
+                        c[i][j] = line[i];
                     }
-                    folds(rule, Cell { u, v, n: N, m: N, c }, tol, fit, &mut out);
                 }
+                let whole = Cell { u, v, n: N, m: N, c };
+                if done {
+                    folds(rule, whole, tol, fit, &mut out);
+                } else if whole.clear(tol + missed) {
+                    continue;
+                }
+            }
+            if done {
                 continue;
             }
             let wide = [0, 1].map(|k: usize| [u, v][k][1] - [u, v][k][0] > size[k] * PART);
