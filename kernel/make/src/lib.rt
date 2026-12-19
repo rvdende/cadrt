@@ -11,7 +11,7 @@ mod tube;
 pub use cover::{cover, room};
 pub use primitive::{ball, block, cone, cylinder, torus};
 pub use profile::{arc, area, circle, elliptic, line, polygon, rectangle, spline, Wire};
-pub use sweep::{between, carried, extrude, extrude_sheet, flat, helical, loft, pyramid, revolve, revolve_sheet, screw, sheet, spun, trail, Known, Motion};
+pub use sweep::{between, carried, extrude, extrude_sheet, flat, helical, loft, meridian, pyramid, revolve, revolve_sheet, screw, sheet, spun, trail, Known, Motion};
 pub use tube::Tube;
 
 pub use brep::{Made, Refusal};

@@ -3,7 +3,7 @@ use numeric::cheb::{contacts, pieces, smooth, Rule};
 use numeric::{Elementary, HALF, ONE, Real, TWO, ZERO};
 use brep::Path;
 use geom::{Affine, Bounds, Frame, Twist, V3};
-use make::{helical, sheet, spun, trail};
+use make::{helical, meridian, sheet, spun, trail};
 use numeric::tol::noise;
 use numeric::Tol;
 use shape::{revolved, Curve, Surface, TURN};
@@ -183,48 +183,11 @@ impl Screw {
         let f = self.axis.at(self.axis.o);
         let f = Frame::toward(f.o, f.z, self.frame(far).x);
         let flat = rule.within(p.range, [-tol.merge, tol.merge], tol.fit, &|t| f.local(p.curve.point(t)).y);
-        if !(flat && matches!(p.curve, Curve::Line { .. } | Curve::Circle { .. })) {
-            if let Some(s) = self.turned(p, &f, &rule, tol) {
-                return s;
-            }
-        }
-        if flat {
-            if let Some(s) = spun(p, &f, self.angle, tol.merge) {
-                return s;
-            }
+        let known = if flat { Some(p.clone()) } else { meridian(p, &f, tol) };
+        if let Some(s) = known.and_then(|p| spun(&p, &f, self.angle, tol)) {
+            return s;
         }
         Surface::spline(revolved(&p.curve.to_spline(p.range[0], p.range[1]), &self.axis, 0.0, self.angle))
-    }
-
-    /// The surface swept by turning a curve that is, as far from the axis and as high as it goes, a line or an arc, though it
-    /// may go round the axis as well. Where such a curve goes the way it is carried, its own sweep has no normal.
-    fn turned(&self, p: &Path, f: &Frame, rule: &Rule, tol: Tol) -> Option<Surface> {
-        let at = |t: Real| {
-            let x = p.curve.point(t);
-            f.point(self.off(x), 0.0, f.local(x).z)
-        };
-        let places: Vec<V3> = rule.nodes.iter().map(|&k| at(p.range[0] + (p.range[1] - p.range[0]) * k)).collect();
-        let far = |d: &dyn Fn(V3) -> Real| places.iter().copied().max_by(|a, b| d(*a).total_cmp(&d(*b)));
-        let a = places[0];
-        let b = far(&|x| x.dist(a))?;
-        let n = (b - a).unit().cross(f.y);
-        let c = far(&|x| (x - a).dot(n).abs())?;
-        let keeps = |d: &dyn Fn(V3) -> Real| rule.within(p.range, [-tol.merge, tol.merge], tol.fit, &|t| d(at(t)));
-        if keeps(&|x| (x - a).dot(n)) {
-            let (curve, range) = Curve::segment(a, b);
-            return spun(&Path { curve, range, along: true }, f, self.angle, tol.merge);
-        }
-        // On the line square to the middle of `ab`, as far from `c` as from `a`.
-        let m = a.lerp(b, 0.5);
-        let up = (c - m).dot(n);
-        let along = (c - m).norm2() - (a - m).norm2();
-        let o = m + n * (along / (TWO * up));
-        let r = o.dist(a);
-        if !keeps(&|x| x.dist(o) - r) {
-            return None;
-        }
-        let curve = Curve::Circle { f: Frame::toward(o, f.y, a - o), r };
-        spun(&Path { curve, range: [ZERO, TURN], along: true }, f, self.angle, tol.merge)
     }
 
     /// The way that a point of space goes as the body sees it, over the same range as `trail`.

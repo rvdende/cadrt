@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::tol::noise;
-use numeric::{Elementary, ONE, Real, TWO, ZERO};
+use numeric::{Elementary, ONE, Real, Tol, TWO, ZERO};
 use crate::{invalid, tube::outward, tube::starts, Made, Tube, Wire};
 use brep::{Body, Parts, Path, Use};
 use geom::{Affine, Frame, V3};
@@ -237,7 +237,8 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
     if !(angle > 0.0 && angle <= TURN + noise(TURN)) {
         return invalid("the angle is not between nought and a whole turn");
     }
-    let tol = w.tol().merge;
+    let fine = w.tol();
+    let tol = fine.merge;
     let size = w.bounds().diagonal();
     let flat = w.frame.z.dot(axis.z).abs() * size <= tol && (axis.o - w.frame.o).dot(w.frame.z).abs() <= tol;
     if !flat {
@@ -260,7 +261,7 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
     let mut sides = Vec::new();
     for l in &w.loops {
         let side = |p: &Path| {
-            let s = spun(p, &f, angle, tol)?;
+            let s = spun(p, &f, angle, fine)?;
             let flip = outward(p, &s, f.y);
             Some((s, flip))
         };
@@ -273,7 +274,37 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
     Ok(Tube { first: w.loops, last, rails, sides, caps: [cap, capped], outer: w.outer })
 }
 
-pub fn spun(p: &Path, f: &Frame, angle: Real, tol: Real) -> Option<Surface> {
+/// What a curve is, going only by how far it is from the axis of `f` and how high, where that is a line or an arc. The curve
+/// may go round the axis as well.
+pub fn meridian(p: &Path, f: &Frame, tol: Tol) -> Option<Path> {
+    let rule = numeric::cheb::Rule::new();
+    let at = |t: Real| {
+        let q = f.local(p.curve.point(t));
+        f.point(q.x.hypot(q.y), 0.0, q.z)
+    };
+    let places: Vec<V3> = rule.nodes.iter().map(|&k| at(p.range[0] + (p.range[1] - p.range[0]) * k)).collect();
+    let far = |d: &dyn Fn(V3) -> Real| places.iter().copied().max_by(|a, b| d(*a).total_cmp(&d(*b)));
+    let keeps = |d: &dyn Fn(V3) -> Real| rule.within(p.range, [-tol.fit, tol.fit], tol.fit, &|t| d(at(t)));
+    let a = places[0];
+    let b = far(&|x| x.dist(a))?;
+    let n = (b - a).unit().cross(f.y);
+    let c = far(&|x| (x - a).dot(n).abs())?;
+    if keeps(&|x| (x - a).dot(n)) {
+        let (curve, range) = Curve::segment(a, b);
+        return Some(Path { curve, range, along: true });
+    }
+    // On the line square to the middle of `ab`, as far from `c` as from `a`.
+    let m = a.lerp(b, 0.5);
+    let o = m + n * (((c - m).norm2() - (a - m).norm2()) / (TWO * (c - m).dot(n)));
+    let r = o.dist(a);
+    if !keeps(&|x| x.dist(o) - r) {
+        return None;
+    }
+    Some(Path { curve: Curve::Circle { f: Frame::toward(o, f.y, a - o), r }, range: [ZERO, TURN], along: true })
+}
+
+pub fn spun(p: &Path, f: &Frame, angle: Real, fine: Tol) -> Option<Surface> {
+    let tol = fine.merge;
     let (a, b) = (f.local(p.from()), f.local(p.to()));
     match &p.curve {
         Curve::Line { .. } => {
@@ -299,6 +330,9 @@ pub fn spun(p: &Path, f: &Frame, angle: Real, tol: Real) -> Option<Surface> {
             Some(Surface::Torus { f: at, major: if touches { *r } else { c.x }, minor: *r })
         }
         _ => {
+            if let Some(p) = meridian(p, f, fine) {
+                return spun(&p, f, angle, fine);
+            }
             let mut c = p.curve.to_spline(p.range[0], p.range[1]);
             let last = c.points.len() - 1;
             for k in [0, last] {
