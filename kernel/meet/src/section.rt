@@ -167,7 +167,13 @@ fn traced<'a>(
     }
     // As far off as it takes what bends by the size of the two to leave its tangent by what we tell points apart by.
     let clear = (s.tol.merge * within.diagonal()).sqrt();
-    let new = |j: &Jet| pair.onto(j.x + j.t * clear).map_or(true, |x| !known(x));
+    let sets_out = |j: &Jet| {
+        both.iter().any(|p| {
+            let t = p.curve.nearest(j.x, p.range[0], p.range[1]);
+            s.same(p.curve.point(t), j.x) && p.curve.tangent(t).cross(j.t).norm() * clear <= s.tol.merge
+        })
+    };
+    let new = |j: &Jet| pair.onto(j.x + j.t * clear).map_or(true, |x| !known(x) && !(beside(x) && sets_out(j)));
     let ways: Vec<Vec<Jet>> = points.iter().map(|&p| pair.leaving(p).into_iter().filter(&new).collect()).collect();
     let mut done: Vec<[usize; 2]> = Vec::new();
     let mut seen: Vec<Arc> = Vec::new();

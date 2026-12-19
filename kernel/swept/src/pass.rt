@@ -62,20 +62,34 @@ impl Pass {
             }
         }
         let mut out = [false, false];
+        let mut known = touch.is_empty();
+        // What goes off from a surface at less than this may be along it, bent by the size of the body.
+        let least = (s.tol.merge / self.solid.bounds.diagonal()).sqrt();
         for t in touch {
             let x = c.point(t);
             match self.solid.place(x)? {
                 Place::In => return Some([true, true]),
-                Place::Out => continue,
+                Place::Out => {
+                    known = true;
+                    continue;
+                }
                 Place::On(_) => {}
             }
             let m = self.way.at(self.way.share(t)).inverse().vector(n);
             let w = self.way.twist().at(x);
+            let ends = [t == range[0], t == range[1]];
+            // Were it to go into the body here, what is next to this would be inside, and found so above. It goes less deep
+            // than we tell points apart by, and what it touches is told where it meets the other face there.
+            let into = |d: V3| self.solid.touching(x).iter().all(|&f| self.solid.normal(f, x).dot(d) < -least * w.norm());
+            if !ends[0] && into(w) || !ends[1] && into(-w) {
+                continue;
+            }
+            known = true;
             for k in 0..2 {
-                out[k] = out[k] || self.passed(x, if k == 0 { m } else { -m }, w, [t == range[0], t == range[1]])?;
+                out[k] = out[k] || self.passed(x, if k == 0 { m } else { -m }, w, ends)?;
             }
         }
-        Some(out)
+        if known { Some(out) } else { None }
     }
 
     /// Whether a line beside `x` enters the body, off along `n` from it and going the way opposite to `w`. At the start of the

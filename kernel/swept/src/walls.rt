@@ -21,11 +21,13 @@ pub struct Walls {
     search: Search,
 }
 
-/// A curve on the body that sweeps a wall, and the body's faces it is on.
+/// A curve on the body that parts what goes ahead of it from what trails, and the body's faces it is on. It sweeps a wall
+/// where what is there is outside just before and just after.
 #[derive(Drop)]
 struct Ridge {
     path: Path,
     on: Vec<usize>,
+    sweeps: bool,
 }
 
 /// A wall as it is drawn, and the curve that tells which ways are in it.
@@ -64,6 +66,10 @@ impl Walls {
         let mut drawn: Vec<Drawn> = Vec::new();
         let leg = self.parts.edges.len();
         for r in self.ridges(b, m)? {
+            if !r.sweeps {
+                self.mark(&r, m, ends);
+                continue;
+            }
             let surface = m.sheet(&r.path, self.search.tol);
             for path in m.parts(&r.path, &self.search.rule, self.search.tol) {
                 let next = Drawn { face: self.parts.faces.len(), flat: m.flat(&path, self.search.tol.fit), path };
@@ -120,8 +126,8 @@ impl Walls {
                 return Err(why);
             }
             for a in found.arcs {
-                for path in self.lasting(&a.curve, a.range, &[(&slip, face.flip)], &way) {
-                    out.push(Ridge { path, on: vec![f] });
+                for (path, sweeps) in self.lasting(&a.curve, a.range, &[(&slip, face.flip)], &way) {
+                    out.push(Ridge { path, on: vec![f], sweeps });
                 }
             }
         }
@@ -142,11 +148,14 @@ impl Walls {
                 let out_ = -k.dot(n.cross(if along { d } else { -d })) * bounds.diagonal();
                 if out_ >= -merge && side(n) == 0.0 && side(k) == 0.0 {
                     let [one, other] = [f, g].map(|f| Field::slip(&b.faces()[f].surface, way, rate));
-                    for path in self.lasting(&e.curve, [from, t], &[(&one, b.faces()[f].flip), (&other, b.faces()[g].flip)], &way) {
-                        out.push(Ridge { path, on: vec![f, g] });
+                    let sides = [(&one, b.faces()[f].flip), (&other, b.faces()[g].flip)];
+                    for (path, sweeps) in self.lasting(&e.curve, [from, t], &sides, &way) {
+                        if sweeps {
+                            out.push(Ridge { path, on: vec![f, g], sweeps });
+                        }
                     }
                 } else if out_ >= -merge && side(n) * side(k) <= 0.0 && w.cross(d).norm() > merge {
-                    out.push(Ridge { path: Path { curve: e.curve.clone(), range: [from, t], along: true }, on: vec![f, g] });
+                    out.push(Ridge { path: Path { curve: e.curve.clone(), range: [from, t], along: true }, on: vec![f, g], sweeps: true });
                 }
                 from = t;
             }
@@ -157,7 +166,7 @@ impl Walls {
     /// The parts of a curve along which the faces that it is on neither move into what is beside it nor leave it, and where
     /// what is there is outside just before and just after: how fast the slip grows along the way tells, and it is nought
     /// where the curve goes the way that it is carried and what it sweeps turns back.
-    fn lasting(&self, c: &Curve, range: [Real; 2], slips: &[(&Field, bool)], way: &Twist) -> Vec<Path> {
+    fn lasting(&self, c: &Curve, range: [Real; 2], slips: &[(&Field, bool)], way: &Twist) -> Vec<(Path, bool)> {
         let tol = self.search.tol;
         let grows = |&(f, flip): &(&Field, bool), t: Real| {
             let p = c.point(t);
@@ -182,13 +191,23 @@ impl Walls {
             if c.length(from, t) > tol.merge {
                 let mid = HALF * (from + t);
                 let along = way.at(c.point(mid)).cross(c.tangent(mid)).norm() / slips[0].0.rate() <= tol.merge;
-                if !along && slips.iter().all(|f| grows(f, mid) >= -tol.merge) {
-                    out.push(Path { curve: c.clone(), range: [from, t], along: true });
-                }
+                let sweeps = !along && slips.iter().all(|f| grows(f, mid) >= -tol.merge);
+                out.push((Path { curve: c.clone(), range: [from, t], along: true }, sweeps));
                 from = t;
             }
         }
         out
+    }
+
+    /// Draws a ridge that sweeps nothing, on the body where it starts and where it ends.
+    fn mark(&mut self, r: &Ridge, m: &Screw, ends: [Option<usize>; 2]) {
+        for (stands, at) in ends.into_iter().zip([ZERO, ONE]) {
+            let Some(s) = stands else { continue };
+            let path = r.path.moved(&m.at(at));
+            let [a, b] = path.range.map(|t| self.parts.vertex(path.curve.point(t)));
+            let edge = self.parts.edge(path.curve, path.range, [a, b]);
+            self.lies.extend(r.on.iter().map(|f| [edge, s + f]));
+        }
     }
 
     /// Draws the way of a point in a motion whose edges are those from `leg` on. Two ways are either one or apart.
