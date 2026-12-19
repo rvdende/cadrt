@@ -47,8 +47,11 @@ impl Patch {
         let q = s.invert(p, None);
         let x = s.point(q);
         let m = s.normal(q) * if self.region.flip { -ONE } else { ONE };
-        let mut out = beyond((p - x).dot(m), m, n, merge);
-        if out == [false, false] || self.region.has(x) == Side::Out && !self.region.nearest_edge(x).is_some_and(|e| e.0 <= merge) {
+        let height = (p - x).dot(m);
+        let mut out = beyond(height, m, n, merge);
+        // Where a surface ends its nearest place may be on its rim, and `p` beside it.
+        let beside = (p - x - m * height).norm() > merge;
+        if beside || out == [false, false] || self.region.has(x) == Side::Out && !self.region.nearest_edge(x).is_some_and(|e| e.0 <= merge) {
             return [false, false];
         }
         for w in &self.walls {
