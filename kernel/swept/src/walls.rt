@@ -17,6 +17,7 @@ pub struct Walls {
     touch: Vec<[usize; 2]>,
     same: Vec<[usize; 2]>,
     lies: Vec<[usize; 2]>,
+    kin: Vec<usize>,
     search: Search,
 }
 
@@ -47,11 +48,11 @@ impl Drawn {
 
 impl Walls {
     pub fn new(parts: Parts, tol: Tol) -> Walls {
-        Walls { parts, group: Vec::new(), touch: Vec::new(), same: Vec::new(), lies: Vec::new(), search: Search::new(tol) }
+        Walls { parts, group: Vec::new(), touch: Vec::new(), same: Vec::new(), lies: Vec::new(), kin: Vec::new(), search: Search::new(tol) }
     }
 
     pub fn build(&self, oracle: &Oracle) -> Made<Body> {
-        let c = Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, same: &self.same, lies: &self.lies };
+        let c = Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, same: &self.same, lies: &self.lies, kin: &self.kin };
         engine::build(&c, self.search.tol, oracle)
     }
 
@@ -61,13 +62,14 @@ impl Walls {
         let solid = Solid::new(b, self.search.tol);
         let ends = if m.round() { [last; 2] } else { [Some(last.unwrap_or_else(|| self.stand(b))), Some(self.stand(&b.moved(&m.at(1.0))))] };
         let mut drawn: Vec<Drawn> = Vec::new();
+        let leg = self.parts.edges.len();
         for r in self.ridges(b, m)? {
             let surface = m.sheet(&r.path, self.search.tol);
             for path in m.parts(&r.path, &self.search.rule, self.search.tol) {
                 let next = Drawn { face: self.parts.faces.len(), flat: m.flat(&path, self.search.tol.fit), path };
-                self.wall(&next.path, &r.on, &surface, m, ends);
+                self.wall(&next.path, &r.on, &surface, m, ends, leg);
                 for d in &drawn {
-                    self.cross(&next, d, m);
+                    self.cross(&next, d, m, leg);
                 }
                 drawn.push(next);
             }
@@ -189,8 +191,15 @@ impl Walls {
         out
     }
 
+    /// Draws the way of a point in a motion whose edges are those from `leg` on. Two ways are either one or apart.
+    fn way(&mut self, curve: Curve, range: [Real; 2], ends: [usize; 2], leg: usize) -> usize {
+        self.kin.extend(self.kin.len()..self.parts.edges.len());
+        self.kin.push(leg);
+        self.parts.edge(curve, range, ends)
+    }
+
     /// Draws where two walls of one motion meet: along whole ways of it, each from where both are there to where one ends.
-    fn cross(&mut self, a: &Drawn, b: &Drawn, m: &Screw) {
+    fn cross(&mut self, a: &Drawn, b: &Drawn, m: &Screw, leg: usize) {
         let (s, tol) = (&self.search, self.search.tol);
         let plane = Surface::Plane(Frame::WORLD);
         let wall = Field::Wall { curve: &b.flat, range: b.path.range, on: &plane };
@@ -208,7 +217,7 @@ impl Walls {
                 let range = [ZERO.max(-late), ONE.min(ONE - late)].map(|x| from + (to - from) * x);
                 if range[0] < range[1] && way.length(range[0], range[1]) > tol.merge {
                     let ends = range.map(|t| self.parts.vertex(way.point(t)));
-                    let e = self.parts.edge(way.clone(), range, ends);
+                    let e = self.way(way.clone(), range, ends, leg);
                     self.lies.extend([[e, a.face], [e, b.face]]);
                 }
             }
@@ -216,7 +225,7 @@ impl Walls {
     }
 
     /// Draws what a ridge sweeps.
-    fn wall(&mut self, low: &Path, faces: &[usize], surface: &Surface, m: &Screw, ends: [Option<usize>; 2]) {
+    fn wall(&mut self, low: &Path, faces: &[usize], surface: &Surface, m: &Screw, ends: [Option<usize>; 2], leg: usize) {
         let tol = self.search.tol;
         let t = HALF * (low.range[0] + low.range[1]);
         let p = low.curve.point(t);
@@ -226,7 +235,7 @@ impl Walls {
         let start = at.map(|p| self.parts.vertex(p));
         let round = m.round();
         let end = [0, 1].map(|k| if round || trails[k].is_none() { start[k] } else { self.parts.vertex(m.at(1.0).point(at[k])) });
-        let [back, on] = [0, 1].map(|k| trails[k].as_ref().map(|(c, r)| self.parts.edge(c.clone(), *r, [start[k], end[k]])));
+        let [back, on] = [0, 1].map(|k| trails[k].as_ref().map(|(c, r)| self.way(c.clone(), *r, [start[k], end[k]], leg)));
         let run = |e: Option<usize>, along: bool| e.map(|edge| Use { edge, along });
         let loops: Vec<Vec<Use>> = if round {
             [run(on, true), run(back, false)].into_iter().flatten().map(|u| vec![u]).collect()

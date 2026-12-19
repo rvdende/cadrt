@@ -124,6 +124,7 @@ fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
     for k in 0..N {
         fine[k] = size.powi(powers[k]) * HALF * real(POINTS) * EPSILON;
     }
+    let (tol, smooth) = (numeric::Tol::of(size, r.bounds().reach()), numeric::cheb::Rule::new());
     let mut sum = [ZERO; N];
     for p in r.loops.iter().flatten() {
         let mut breaks = vec![p.range[0]];
@@ -144,6 +145,11 @@ fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
             }
         }
         breaks.push(p.range[1]);
+        if let Surface::Spline(sheet) = s {
+            let [a, b] = [0, 1].map(|way| sheet.s.breaks(way));
+            breaks.extend(s.passes(&p.curve, p.range, [&a, &b], tol.fit, &smooth));
+            breaks.sort_by(|a, b| a.total_cmp(b));
+        }
         let guess = std::cell::Cell::new(None);
         let f = |t: Real| -> [Sums; 2] {
             let j = p.curve.jet(t, 1);

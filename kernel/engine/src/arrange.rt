@@ -18,11 +18,13 @@ pub struct Candidates<'a> {
     /// These pairs are on one surface, as far as they meet along more than curves that lie in both.
     pub same: &'a [[usize; 2]],
     pub lies: &'a [[usize; 2]],
+    /// Edges of one kin meet only at their ends. Those past the end of the list have none.
+    pub kin: &'a [usize],
 }
 
 impl<'a> Candidates<'a> {
     pub fn new(parts: &'a Parts, group: &'a [usize]) -> Candidates<'a> {
-        Candidates { parts, group, touch: &[], same: &[], lies: &[] }
+        Candidates { parts, group, touch: &[], same: &[], lies: &[], kin: &[] }
     }
 }
 
@@ -157,10 +159,11 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
         }
     }
     let drawn = lines.len();
+    let kin = |d: usize, e: usize| d.max(e) < c.kin.len() && c.kin[d] == c.kin[e];
     for e in 0..drawn {
         for f in lines[e].inside.clone() {
             for d in 0..drawn {
-                if d == e || !(lines[d].edge_of.contains(&f) || lines[d].inside.contains(&f)) || !lines[d].bounds.meets(&lines[e].bounds) {
+                if d == e || kin(d, e) || !(lines[d].edge_of.contains(&f) || lines[d].inside.contains(&f)) || !lines[d].bounds.meets(&lines[e].bounds) {
                     continue;
                 }
                 let wall = Field::Wall { curve: &lines[d].curve, range: lines[d].range, on: &regions[f].surface };
