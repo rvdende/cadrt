@@ -4,7 +4,7 @@ use crate::arrange::{arrange, Arrangement, Candidates, Run};
 use crate::sew::sew;
 use crate::split::{alike, paths, split};
 use brep::{Body, Made, Refusal, Region, Side};
-use geom::{V2, V3};
+use geom::{Bounds, V2, V3};
 use meet::Search;
 use numeric::Tol;
 use std::collections::HashMap;
@@ -71,6 +71,10 @@ fn arranged(c: &Candidates, tol: Tol) -> Made<Arrangement> {
 pub fn build(c: &Candidates, tol: Tol, oracle: &Oracle) -> Made<Body> {
     let a = arranged(c, tol)?;
     let mut kept: Vec<Kept> = Vec::new();
+    let all = a.boxes.iter().fold(Bounds::EMPTY, |b, x| b.join(x));
+    if a.faces.len() > 0 && oracle(all.grow(all.diagonal()).corners()[0], V3::X).is_some_and(|s| s[0] || s[1]) {
+        return Err(Refusal::Failed("what is solid has no end".to_string()));
+    }
     let mut seen: HashMap<Vec<usize>, Vec<Region>> = HashMap::new();
     for (i, f) in a.faces.iter().enumerate() {
         for loops in split(f, &a.pieces, &a.points)? {

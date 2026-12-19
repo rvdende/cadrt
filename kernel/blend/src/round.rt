@@ -67,8 +67,13 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing) -> Made<Vec<P
         return Ok(Vec::new());
     }
     let mut kept = vec![false; parts.faces.len()];
-    for u in chosen.iter().flat_map(|&e| creases.near.users[e].iter()) {
-        kept[u.0] = true;
+    let mut left: Vec<usize> = chosen.iter().flat_map(|&e| creases.near.users[e].iter().map(|u| u.0)).collect();
+    while let Some(f) = left.pop() {
+        if !kept[f] {
+            kept[f] = true;
+            let smooth = parts.faces[f].loops.iter().flatten().filter(|u| creases.bend[u.edge] == 0.0);
+            left.extend(smooth.filter_map(|u| creases.near.other(u.edge, f)));
+        }
     }
     // Where a blend ends in a face across it the ball goes on until it is past that face, less than its width away.
     let mut on = parts.clone();
