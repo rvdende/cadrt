@@ -271,7 +271,7 @@ impl<'a> Pair<'a> {
     ///
     /// A step is as long as lets its quintic keep to both surfaces. A step onto another branch does not: the two quintics
     /// at whose ends it would be a jump have nothing of either surface between them. Past a stop there may be no surface to
-    /// step onto, so where a step fails those stops that are about that far off are tried as its end.
+    /// step onto, and the nearest there is may be behind, so where a step fails those stops that are about that far off are tried as its end.
     pub fn follow(
         &self,
         start: &Jet,
@@ -295,7 +295,8 @@ impl<'a> Pair<'a> {
                     return if goes_on { Err(here.x) } else { Ok((at, jets, End::Out)) };
                 }
                 let ahead = here.x + here.t * step + here.k.unwrap_or(V3::ZERO) * (HALF * step * step);
-                let next = self.onto(ahead).and_then(|x| self.jet(x, here.t));
+                let onward = |j: &Jet| [here.t, j.t].iter().all(|&t| (j.x - here.x).dot(t) > 0.0);
+                let next = self.onto(ahead).and_then(|x| self.jet(x, here.t)).filter(onward);
                 if let Some(next) = next {
                     let (c, long) = self.piece(&here, &next);
                     let off = if long > merge { self.strays(&c, long) } else { INFINITY };
