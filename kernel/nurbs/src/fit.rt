@@ -203,6 +203,41 @@ pub fn fit_values(degree: usize, mut knots: Vec<Real>, closed: bool, tol: Real, 
     }
 }
 
+/// The surface whose curves across are known, by their control points at each place along it.
+pub fn fit_rows(degree: usize, mut knots: Vec<Real>, across: (usize, &[Real]), closed: bool, tol: Real, f: &dyn Fn(Real) -> Vec<H>) -> BSurface {
+    loop {
+        let at = greville(&knots, degree);
+        let rows: Vec<Vec<H>> = at.iter().map(|&u| f(u)).collect();
+        let columns: Vec<BCurve> = (0..rows[0].len())
+            .map(|j| {
+                let mut points = solve(degree, &knots, &at, rows.iter().map(|r| r[j]).collect());
+                if closed {
+                    seal(&mut points);
+                }
+                BCurve { degree, knots: knots.clone(), points }
+            })
+            .collect();
+        let strays = |u: Real| {
+            let is = f(u);
+            // A control point moves the surface by no more than it strays, and a weight by what it strays of the row's width.
+            let wide = is.iter().map(|h| crate::drop(*h).dist(crate::drop(is[0]))).fold(ZERO, Real::max);
+            columns.iter().zip(&is).any(|(c, h)| {
+                let g = c.homogeneous(u, 0)[0];
+                crate::drop(g).dist(crate::drop(*h)).max((g[3] / h[3] - 1.0).abs() * wide) > tol
+            })
+        };
+        let mut more = between(&at);
+        more.retain(|&u| strays(u));
+        match halved(&knots, &more) {
+            Some(next) => knots = next,
+            None => {
+                let points = (0..at.len()).flat_map(|i| columns.iter().map(|c| c.points[i]).collect::<Vec<H>>()).collect();
+                return BSurface { degree: [degree, across.0], size: [at.len(), columns.len()], knots: [knots, across.1.to_vec()], points };
+            }
+        }
+    }
+}
+
 pub fn fit_surface(
     degree: [usize; 2],
     mut knots: [Vec<Real>; 2],

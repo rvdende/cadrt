@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, HALF, ONE, PI, Real, ZERO};
+use numeric::{real, Elementary, HALF, ONE, PI, Real, ZERO};
 use crate::crease::{far, Creases};
 use crate::patch::{blended, contact, edge, region, Patch, Wall};
 use brep::{Body, Made, Parts, Path, Refusal, Region, Side, Use};
@@ -243,14 +243,19 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             Curve::Line { o, d } => Surface::Cylinder { f: Frame::on(*o, *d), r },
             Curve::Circle { f, r: major } => Surface::Torus { f: *f, major: *major, minor: r },
             c => {
-                let at = |t: Real, v: Real| {
+                // Each section is two arcs, so that neither comes near half a turn.
+                let at = |t: Real| {
                     let x = way(0, t);
                     let y = c.tangent(t).cross(x);
-                    let w = sweep(t) * v;
-                    nurbs::lift(c.point(t) + (x * w.cos() + y * w.sin()) * r, 1.0)
+                    let part = sweep(t) / 4.0;
+                    let row = |k: usize| {
+                        let a = part * real(k);
+                        let w = if k % 2 == 1 { part.cos() } else { ONE };
+                        nurbs::lift(c.point(t) + (x * a.cos() + y * a.sin()) * (r / w), w)
+                    };
+                    (0..5).map(row).collect()
                 };
-                let knots = [knots(), clamped(&[ZERO, ONE], DEGREE, 1)];
-                Surface::spline(nurbs::fit_surface([DEGREE, DEGREE], knots, [ring, false], near.tol.fit, &at))
+                Surface::spline(nurbs::fit_rows(DEGREE, knots(), (2, &clamped(&[ZERO, HALF, ONE], 2, 2)), ring, near.tol.fit, &at))
             }
         };
         let corners = [0, 1].map(|k| [0, 1].map(|e| contact(near, c.point(range[e]) + way(k, range[e]) * r, out)));
