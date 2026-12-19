@@ -3,6 +3,7 @@
 #![targets("x86_64-linux")]
 
 mod cover;
+mod drive;
 mod path;
 mod primitive;
 mod profile;
@@ -11,6 +12,7 @@ mod sweep;
 mod tube;
 
 pub use cover::{cover, room};
+pub use drive::{Drive, Stride};
 pub use path::{along, Law, Step, Way};
 pub use primitive::{ball, block, cone, cylinder, torus};
 pub use profile::{arc, area, circle, elliptic, line, polygon, rectangle, spline, Wire};

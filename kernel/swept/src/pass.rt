@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::{Elementary, HALF, PART, PI, Real, TWO, ZERO};
-use crate::Screw;
+use crate::course::Course;
 use engine::{Place, Solid};
 use geom::V3;
 use meet::{hits, Field, Search};
@@ -9,7 +9,7 @@ use meet::{hits, Field, Search};
 #[derive(Drop)]
 pub struct Pass {
     pub solid: Solid,
-    pub way: Screw,
+    pub way: Course,
 }
 
 /// Whether some body passes through what is in front of and behind `p`, along `n`.
@@ -30,15 +30,15 @@ impl Pass {
     /// body, what is beside it on one side goes by as a line: that side is passed through if the line enters.
     fn sides(&self, p: V3, n: V3, s: &Search) -> Option<[bool; 2]> {
         let Some((c, range)) = self.way.seen(p, s.tol) else {
-            return Some(match self.solid.place(p)? {
-                Place::In => [true, true],
-                Place::Out => [false, false],
-                Place::On(_) => {
-                    let z = self.way.axis.z;
+            return Some(match (self.solid.place(p)?, &self.way) {
+                (Place::In, _) => [true, true],
+                (Place::On(_), Course::Screw(m)) => {
+                    let z = m.axis.z;
                     let up = z * z.dot(n);
                     let (x, y) = (n - up, n.cross(z));
-                    [self.turned(p, up, x, y, [ZERO, self.way.angle])?, self.turned(p, -up, -x, -y, [ZERO, self.way.angle])?]
+                    [self.turned(p, up, x, y, [ZERO, m.angle])?, self.turned(p, -up, -x, -y, [ZERO, m.angle])?]
                 }
+                _ => [false, false],
             });
         };
         let path = c.bounds(range[0], range[1]).grow(s.tol.merge);
@@ -75,8 +75,8 @@ impl Pass {
                 }
                 Place::On(_) => {}
             }
-            let m = self.way.at(self.way.share(t)).inverse().vector(n);
-            let w = self.way.twist().at(x);
+            let m = self.way.at(t).inverse().vector(n);
+            let w = self.way.twist(t).at(x);
             let ends = [t == range[0], t == range[1]];
             // Were it to go into the body here, what is next to this would be inside, and found so above. It goes less deep
             // than we tell points apart by, and what it touches is told where it meets the other face there.

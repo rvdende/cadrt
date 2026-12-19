@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use geom::{Affine, Bounds, Twist, V3};
+use make::{Drive, Screw};
+use numeric::{ONE, Real, Tol, ZERO};
+use shape::Curve;
+
+/// One rigid motion of the body.
+#[derive(Clone, Drop)]
+pub enum Course {
+    Screw(Screw),
+    Drive(Drive),
+}
+
+impl Course {
+    /// The way that a point of space goes as the body sees it, unless it stays where it is.
+    pub fn seen(&self, p: V3, tol: Tol) -> Option<(Curve, [Real; 2])> {
+        match self {
+            Course::Screw(m) => m.seen(p, tol),
+            Course::Drive(m) => Some((m.seen(p, tol), [ZERO, ONE])),
+        }
+    }
+
+    /// Where the body is when it sees a point at this place of its way.
+    pub fn at(&self, t: Real) -> Affine {
+        match self {
+            Course::Screw(m) => m.at(m.share(t)),
+            Course::Drive(m) => m.at(t)[0],
+        }
+    }
+
+    /// How the body goes then, as it sees that itself.
+    pub fn twist(&self, t: Real) -> Twist {
+        match self {
+            Course::Screw(m) => m.twist(),
+            Course::Drive(m) => m.twist(t)[0],
+        }
+    }
+
+    /// Whether it ends where it starts and goes on as it began.
+    pub fn round(&self) -> bool {
+        if let Course::Screw(m) = self { m.round() } else { false }
+    }
+
+    /// Everything that a box passes through.
+    pub fn room(&self, b: &Bounds) -> Bounds {
+        match self {
+            Course::Screw(m) => m.room(b),
+            Course::Drive(m) => m.room(b),
+        }
+    }
+}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::{cheb::{self, Seen}, Elementary, EPSILON, HALF, ONE, Real, ZERO};
-use geom::{v2, Twist, V2, V3};
+use geom::{v2, Frame, Twist, V2, V3};
 use shape::{Curve, Pole, Surface};
 use std::cell::Cell;
 
@@ -12,6 +12,8 @@ pub enum Field<'a> {
     /// size. The height over the surface is added, so that this has a slope everywhere, and where contacts cross on the
     /// surface the two are tangent.
     Slip { on: &'a Surface, near: Box<Field<'a>>, way: Twist, rate: Real },
+    /// A function of the places in a plane, told with its slope there. The height over the plane is added.
+    Level { on: &'a Frame, f: &'a dyn Fn(V2) -> (Real, V2) },
 }
 
 /// How a surface's normal turns along it, about two axes: above nought where the surface bends away from its normal.
@@ -62,9 +64,12 @@ impl Field<'_> {
                 let c = s.curvature(q);
                 Some(Form { axes: [c.along, s.normal(q).cross(c.along)], turn: [c.most, ZERO, c.least] })
             }
-            Field::Slip { on, way, rate, .. } => {
-                let axis = on.curvature(q).along;
-                let m = self.steep(on, q, way, *rate).0.unit();
+            Field::Slip { .. } | Field::Level { .. } => {
+                let (axis, m) = match self {
+                    Field::Slip { on, way, rate, .. } => (on.curvature(q).along, self.steep(on, q, way, *rate).0.unit()),
+                    Field::Level { on, .. } => (on.x, self.foot(x)?.2),
+                    _ => return None,
+                };
                 let along = (axis - m * axis.dot(m)).unit();
                 let axes = [along, m.cross(along)];
                 // By differences, a third of the digits away, where what rounding and what the distance does are alike.
@@ -125,6 +130,12 @@ impl Field<'_> {
                 let long = slope.norm();
                 Some(((n.dot(way.at(on.point(q))) + *rate * d) / long, q, slope / long))
             }
+            Field::Level { on, f } => {
+                let x = on.local(p);
+                let (y, d) = f(v2(x.x, x.y));
+                let slope = on.vector(d.x, d.y, 1.0);
+                Some(((y + x.z) / slope.norm(), v2(x.x, x.y), slope.unit()))
+            }
             Field::Wall { curve, range, on } => {
                 let t = curve.nearest(p, range[0], range[1]);
                 let x = curve.point(t);
@@ -149,6 +160,10 @@ impl Field<'_> {
         if let Field::Slip { on, near, way, rate } = self {
             return near.foot(p).map_or(ZERO / ZERO, |(d, q, n)| n.dot(way.at(on.point(q))) / *rate + d);
         }
+        if let Field::Level { on, f } = self {
+            let x = on.local(p);
+            return f(v2(x.x, x.y)).0 + x.z;
+        }
         if let Field::Surface(s, _) = self {
             if let Some(d) = s.gap(p) {
                 return d;
@@ -172,7 +187,7 @@ impl Field<'_> {
             }
             Field::Surface(s, _) => s.off(p, None),
             // Its slope has no bound that could rule anything out from afar.
-            Field::Slip { .. } => ZERO,
+            Field::Slip { .. } | Field::Level { .. } => ZERO,
             Field::Wall { curve, range, .. } => curve.point(curve.nearest(p, range[0], range[1])).dist(p),
         }
     }

@@ -4,16 +4,19 @@
 
 #![targets("x86_64-linux")]
 
+mod course;
+mod drift;
 mod pass;
 mod rounded;
 mod walls;
 
-pub use make::Screw;
+pub use make::{Drive, Screw, Stride};
 pub use rounded::rounded;
 
 use brep::{Body, Made, Parts};
 use geom::{Affine, Bounds};
 use numeric::Tol;
+use course::Course;
 use pass::Pass;
 use walls::Walls;
 
@@ -37,7 +40,18 @@ pub fn swept(body: &Body, way: &[Screw]) -> Made<Body> {
     for (b, m) in legs {
         let (solid, start) = out.leg(&b, &m, last)?;
         last = start;
-        passes.push(Pass { solid, way: m });
+        passes.push(Pass { solid, way: Course::Screw(m) });
     }
+    out.build(&|p, n| pass::sides(&passes, p, n, &search))
+}
+
+/// The same for one motion of any kind.
+pub fn driven(body: &Body, way: &Drive) -> Made<Body> {
+    let all = way.room(&body.bounds());
+    let tol = Tol::of(all.diagonal(), all.reach());
+    let search = meet::Search::new(tol);
+    let mut out = Walls::new(Parts::new(), tol);
+    let solid = out.drift(body, way, &all)?;
+    let passes = [Pass { solid, way: Course::Drive(way.clone()) }];
     out.build(&|p, n| pass::sides(&passes, p, n, &search))
 }

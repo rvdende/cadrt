@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::cheb::Rule;
+use numeric::{Elementary, INFINITY, ONE, PART, Real, TWO, ZERO};
+use brep::Path;
+use geom::{Affine, Bounds, Frame, Twist, V3};
+use numeric::Tol;
+use shape::Curve;
+use crate::{helical, trail};
+
+/// A part of a rigid motion, told over the time from nought to one.
+#[derive(Clone, Drop)]
+pub enum Stride {
+    /// Turning about an axis and rising along it, by polynomials of the time, the constant first.
+    Turn { axis: Frame, angle: Vec<Real>, rise: Vec<Real> },
+    /// Standing upright on a curve and facing along it: what rides is drawn about the origin, facing x, with z up.
+    Ride { path: Path, up: V3 },
+}
+
+/// A rigid motion of parts that go on at once: the first moves the body, the next moves all that, and so on.
+#[derive(Clone, Drop)]
+pub struct Drive {
+    pub parts: Vec<Stride>,
+}
+
+fn power(c: &[Real], t: Real) -> [Real; 3] {
+    c.iter().rev().fold([ZERO; 3], |[p, d, e], &x| [p * t + x, d * t + p, e * t + d * TWO])
+}
+
+/// The product of two maps that are the derivatives of these orders.
+fn times(a: &[Affine; 3], i: usize, b: &[Affine; 3], j: usize) -> Affine {
+    let (m, n) = (&a[i], &b[j]);
+    let t = m.vector(n.t) + if j == 0 { m.t } else { V3::ZERO };
+    Affine { x: m.vector(n.x), y: m.vector(n.y), z: m.vector(n.z), t }
+}
+
+fn sum(a: Affine, k: Real, b: Affine) -> Affine {
+    Affine { x: a.x + b.x * k, y: a.y + b.y * k, z: a.z + b.z * k, t: a.t + b.t * k }
+}
+
+fn flipped(m: &Affine) -> Affine {
+    let (x, y, z) = (m.x, m.y, m.z);
+    Affine { x: geom::v3(x.x, y.x, z.x), y: geom::v3(x.y, y.y, z.y), z: geom::v3(x.z, y.z, z.z), t: V3::ZERO }
+}
+
+impl Stride {
+    fn at(&self, t: Real) -> [Affine; 3] {
+        match self {
+            Stride::Turn { axis, angle, rise } => {
+                let ([a, da, dda], [h, dh, ddh]) = (power(angle, t), power(rise, t));
+                let j = helical(*axis, 0.0)(a);
+                let up = |m: Affine, h: Real| Affine { t: m.t + axis.z * h, ..m };
+                let none = Affine { x: V3::ZERO, y: V3::ZERO, z: V3::ZERO, t: V3::ZERO };
+                [up(j[0], h), up(sum(none, da, j[1]), dh), up(sum(sum(none, da * da, j[2]), dda, j[1]), ddh)]
+            }
+            Stride::Ride { path, up } => {
+                let wide = path.range[1] - path.range[0];
+                let pace = if path.along { wide } else { -wide };
+                let j = path.curve.jet(if path.along { path.range[0] + wide * t } else { path.range[1] - wide * t }, 3);
+                let level = |v: V3| v - *up * v.dot(*up);
+                let [c, d, e] = [level(j[1]) * pace, level(j[2]) * (pace * pace), level(j[3]) * (pace * pace * pace)];
+                let v = c.norm();
+                let x = c / v;
+                let dv = x.dot(d);
+                let dx = (d - x * dv) / v;
+                let ddx = (e - dx * (TWO * dv) - x * (x.dot(e) + v * dx.norm2())) / v;
+                let place = |x: V3, z: V3, t: V3| Affine { x, y: up.cross(x), z, t };
+                [place(x, *up, j[0]), place(dx, V3::ZERO, j[1] * pace), place(ddx, V3::ZERO, j[2] * (pace * pace))]
+            }
+        }
+    }
+
+    fn breaks(&self) -> Vec<Real> {
+        match self {
+            Stride::Turn { .. } => Vec::new(),
+            Stride::Ride { path, .. } => {
+                let [a, b] = path.range;
+                let share = |t: Real| if path.along { (t - a) / (b - a) } else { (b - t) / (b - a) };
+                path.breaks().into_iter().map(share).collect()
+            }
+        }
+    }
+}
+
+impl Drive {
+    /// Where the body is, with the two derivatives.
+    pub fn at(&self, t: Real) -> [Affine; 3] {
+        let none = Affine { x: V3::ZERO, y: V3::ZERO, z: V3::ZERO, t: V3::ZERO };
+        self.parts.iter().fold([Affine::IDENTITY, none, none], |b, p| {
+            let a = p.at(t);
+            [
+                times(&a, 0, &b, 0),
+                sum(times(&a, 1, &b, 0), ONE, times(&a, 0, &b, 1)),
+                sum(sum(times(&a, 2, &b, 0), TWO, times(&a, 1, &b, 1)), ONE, times(&a, 0, &b, 2)),
+            ]
+        })
+    }
+
+    /// Where the body sees a point of space, with the two derivatives.
+    pub fn back(&self, t: Real) -> [Affine; 3] {
+        let m = self.at(t);
+        let r = [flipped(&m[0]), flipped(&m[1]), flipped(&m[2])];
+        let go = |i: usize, j: usize| r[i].vector(m[j].t);
+        [
+            Affine { t: -go(0, 0), ..r[0] },
+            Affine { t: -(go(1, 0) + go(0, 1)), ..r[1] },
+            Affine { t: -(go(2, 0) + go(1, 1) * TWO + go(0, 2)), ..r[2] },
+        ]
+    }
+
+    /// How the body moves at a time as it sees that itself, and how that changes.
+    pub fn twist(&self, t: Real) -> [Twist; 2] {
+        let m = self.at(t);
+        let spin = |i: usize, j: usize| geom::v3(m[i].z.dot(m[j].y), m[i].x.dot(m[j].z), m[i].y.dot(m[j].x));
+        let go = |i: usize, j: usize| flipped(&m[i]).vector(m[j].t);
+        [Twist { spin: spin(0, 1), go: go(0, 1) }, Twist { spin: spin(1, 1) + spin(0, 2), go: go(1, 1) + go(0, 2) }]
+    }
+
+    pub fn breaks(&self) -> Vec<Real> {
+        let mut out: Vec<Real> = self.parts.iter().flat_map(|p| p.breaks()).filter(|&t| t > PART && t < ONE - PART).chain([ZERO, ONE]).collect();
+        out.sort_by(|a, b| a.total_cmp(b));
+        out.dedup_by(|b, a| *b - *a <= PART);
+        out
+    }
+
+    /// The time in parts, in each of which the body turns by no more than a sixth of a turn to either side of how it
+    /// stands halfway: what it sweeps in one cannot come round to meet itself.
+    pub fn spells(&self) -> Vec<[Real; 2]> {
+        let rule = Rule::new();
+        let mut todo: Vec<[Real; 2]> = self.breaks().windows(2).rev().map(|w| [w[0], w[1]]).collect();
+        let mut out = Vec::new();
+        while let Some([a, b]) = todo.pop() {
+            let mid = (a + b) / TWO;
+            let m = self.at(mid)[0];
+            let alike = |t: Real| {
+                let k = self.at(t)[0];
+                k.x.dot(m.x) + k.y.dot(m.y) + k.z.dot(m.z)
+            };
+            if b - a > PART && !rule.within([a, b], [TWO, INFINITY], PART, &alike) {
+                todo.extend([[mid, b], [a, mid]]);
+            } else {
+                out.push([a, b]);
+            }
+        }
+        out
+    }
+
+    /// Everything that a box passes through: what is in it is a mean of its corners at every moment.
+    pub fn room(&self, b: &Bounds) -> Bounds {
+        let rule = Rule::new();
+        let tol = Tol::of(b.diagonal(), b.reach());
+        self.spells().iter().fold(Bounds::EMPTY, |all, w| {
+            let corners = b.corners();
+            let extent = |p: V3, k: usize| rule.extent(*w, tol.fit, &|t| self.at(t)[0].point(p).at(k));
+            corners.iter().fold(all, |all, &p| {
+                let [x, y, z] = [extent(p, 0), extent(p, 1), extent(p, 2)];
+                all.join(&Bounds { lo: geom::v3(x[0], y[0], z[0]), hi: geom::v3(x[1], y[1], z[1]) })
+            })
+        })
+    }
+
+    pub fn trail(&self, p: V3, range: [Real; 2], tol: Tol) -> Curve {
+        trail(p, &range, &|t| self.at(t), tol.fit)
+    }
+
+    pub fn seen(&self, p: V3, tol: Tol) -> Curve {
+        trail(p, &self.breaks(), &|t| self.back(t), tol.fit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use geom::v3;
+    use numeric::{real, EPSILON, Elementary};
+
+    #[test]
+    fn rates() {
+        let c = nurbs::BCurve::bezier([v3(0.0, 0.0, 0.3), v3(1.0, 0.5, 0.3), v3(2.0, 2.0, 0.3), v3(3.0, 2.0, 0.3)].iter().map(|&p| nurbs::lift(p, 1.0)).collect());
+        let ride = |along: bool| Stride::Ride { path: Path { range: c.range(), curve: Curve::spline(c.clone()), along }, up: V3::Z };
+        let turn = Stride::Turn {
+            axis: Frame::toward(v3(0.3, 0.2, 0.1), v3(1.0, 2.0, 2.0), V3::X),
+            angle: vec![Real::new(0.1), Real::new(0.7), Real::new(0.4)],
+            rise: vec![ZERO, ONE, Real::new(0.2), Real::new(0.3)],
+        };
+        let (p, h) = (v3(0.4, -0.7, 1.1), EPSILON.cbrt());
+        for parts in [vec![turn.clone()], vec![ride(true), turn.clone()], vec![turn, ride(false)]] {
+            let m = Drive { parts };
+            for k in 1..10 {
+                let t = real(k) / 10.0;
+                let near = |a: V3, b: V3| assert!(a.dist(b) < h * 10.0, "{a:?} {b:?}");
+                for back in [false, true] {
+                    let at = |t: Real, k: usize| {
+                        let j = if back { m.back(t) } else { m.at(t) };
+                        j[k].vector(p) + j[k].t
+                    };
+                    for k in 0..2 {
+                        near((at(t + h, k) - at(t - h, k)) / (h * 2.0), at(t, k + 1));
+                    }
+                }
+                assert!(m.back(t)[0].point(m.at(t)[0].point(p)).dist(p) < 1e-13);
+                let [w, dw] = m.twist(t);
+                near(m.at(t)[0].vector(w.at(p)), m.at(t)[1].vector(p) + m.at(t)[1].t);
+                near((m.twist(t + h)[0].at(p) - m.twist(t - h)[0].at(p)) / (h * 2.0), dw.at(p));
+            }
+        }
+    }
+}

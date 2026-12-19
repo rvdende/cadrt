@@ -12,13 +12,13 @@ use shape::{Curve, Surface, TURN};
 /// What may bound the solid that a body passes through, as it is drawn.
 #[derive(Drop)]
 pub struct Walls {
-    parts: Parts,
-    group: Vec<usize>,
-    touch: Vec<[usize; 2]>,
+    pub parts: Parts,
+    pub group: Vec<usize>,
+    pub touch: Vec<[usize; 2]>,
     same: Vec<[usize; 2]>,
-    lies: Vec<[usize; 2]>,
+    pub lies: Vec<[usize; 2]>,
     kin: Vec<usize>,
-    search: Search,
+    pub search: Search,
 }
 
 /// A curve on the body that parts what goes ahead of it from what trails, and the body's faces it is on. It sweeps a wall
@@ -83,7 +83,7 @@ impl Walls {
         Ok((solid, ends[1]))
     }
 
-    fn stand(&mut self, b: &Body) -> usize {
+    pub fn stand(&mut self, b: &Body) -> usize {
         let first = self.parts.faces.len();
         let (v, e) = (self.parts.vertices.len(), self.parts.edges.len());
         self.parts.vertices.extend(b.vertices().iter().copied());

@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, Tol, TWO, ZERO};
+use numeric::cheb::{self, smooth, Rule};
+use crate::walls::Walls;
+use brep::{lost, Body, Made, Path, Refusal, Region, Side};
+use engine::Solid;
+use geom::{v2, Bounds, Frame, V2, V3};
+use make::{cover, sheet, Drive};
+use meet::{contours, hits, Field};
+use nurbs::basis::clamped;
+use nurbs::{fit_surface, lift, H};
+use shape::{Curve, Surface, TURN};
+
+/// The degree that these sheets are fitted in: the kernel's own traces are quintics.
+const DEGREE: usize = 5;
+
+/// Places of what a face leaves behind: by one number in a range, and by the time in another.
+#[derive(Drop)]
+struct Chart<'a> {
+    across: [Real; 2],
+    spell: [Real; 2],
+    at: Box<dyn Fn(Real, Real) -> Option<V3> + Drop + 'a>,
+}
+
+/// A part of an edge that does not close, and the body's faces there.
+#[derive(Drop)]
+struct Rib {
+    path: Path,
+    on: [usize; 2],
+    /// Whether the two faces run on into each other all along it.
+    smooth: bool,
+}
+
+/// What is drawn of one face or edge in one spell.
+#[derive(Drop)]
+struct Drawn {
+    of: usize,
+    spell: [Real; 2],
+    face: usize,
+}
+
+impl Walls {
+    /// Draws what a motion that changes as it goes adds: the body at its start and its end, what its edges sweep where
+    /// they stand out, and what its faces leave behind where they slip along themselves. Where a contact goes over from a
+    /// face to its edge, what the two leave is tangent.
+    pub fn drift(&mut self, b: &Body, m: &Drive, room: &Bounds) -> Made<Solid> {
+        let tol = self.search.tol;
+        let solid = Solid::new(b, tol);
+        let size = b.bounds().diagonal();
+        for t in [ZERO, ONE] {
+            self.stand(&b.moved(&m.at(t)[0]));
+        }
+        let spells = m.spells();
+        let rule = Rule::new();
+        let speed = |t: Real| b.bounds().corners().iter().map(|&p| m.twist(t)[0].at(p).norm()).fold(ZERO, Real::max);
+        let rate = spells.iter().map(|w| rule.extent(*w, tol.fit, &speed)[1]).fold(ZERO, Real::max) / size;
+        let mut slid = vec![false; b.faces().len()];
+        for f in 0..b.faces().len() {
+            slid[f] = self.stays(b, f, m, &spells, rate, size);
+            if slid[f] {
+                let first = self.parts.faces.len();
+                let (u, v) = b.region(f).window();
+                cover(&mut self.parts, &b.faces()[f].surface.moved(&m.at(0.0)[0], u, v), room);
+                self.name(first);
+            }
+        }
+        let mut seams: Vec<(usize, usize, [Real; 2])> = Vec::new();
+        let mut ribs: Vec<Drawn> = Vec::new();
+        for (i, r) in ribs_of(b, tol)?.iter().enumerate() {
+            for &w in &spells {
+                let (lines, live) = self.goes_over(b, r, m, w, rate, &slid)?;
+                let first = self.parts.faces.len();
+                if live && !r.smooth {
+                    let s = sheet(&r.path, &w, &|t| m.at(t), tol.fit);
+                    if !s.is_plane() {
+                        cover(&mut self.parts, &s, room);
+                        self.name(first);
+                        ribs.push(Drawn { of: i, spell: w, face: first });
+                    }
+                }
+                for (edge, f) in lines {
+                    if self.parts.faces.len() > first {
+                        self.lies.push([edge, first]);
+                    }
+                    seams.push((edge, f, w));
+                }
+            }
+        }
+        for f in 0..b.faces().len() {
+            if slid[f] {
+                continue;
+            }
+            let region = b.region(f);
+            let mut drawn: Vec<usize> = Vec::new();
+            for &w in &spells {
+                for c in self.charts(&region, m, w, rate, size)? {
+                    let here: Vec<usize> = seams.iter().filter(|s| s.1 == f && s.2 == w).map(|s| s.0).collect();
+                    let Some(s) = self.fitted(&c) else {
+                        return Err(Refusal::Unsupported("a face that for a moment slides along itself".to_string()));
+                    };
+                    let Surface::Spline(_) = &s else { continue };
+                    let lies: Vec<usize> = here.into_iter().filter(|&e| s.off(self.parts.edges[e].mid_point(), None) <= tol.merge).collect();
+                    let mid = [c.across, c.spell].map(|r| HALF * (r[0] + r[1]));
+                    let inside = (c.at)(mid[0], mid[1]).is_some_and(|x| region.has(m.at(mid[1])[0].inverse().point(x)) == Side::In);
+                    if lies.is_empty() && !inside {
+                        continue;
+                    }
+                    let face = self.parts.faces.len();
+                    cover(&mut self.parts, &s, room);
+                    self.name(face);
+                    for &d in &drawn {
+                        self.touch.push([d, face]);
+                    }
+                    for e in lies {
+                        self.lies.push([e, face]);
+                        for k in 0..self.lies.len() {
+                            let [x, d] = self.lies[k];
+                            if x == e && ribs.iter().any(|r| r.face == d) {
+                                self.touch.push([d, face]);
+                            }
+                        }
+                    }
+                    drawn.push(face);
+                }
+            }
+        }
+        Ok(solid)
+    }
+
+    /// Gives the faces drawn from `first` on each a group of its own.
+    fn name(&mut self, first: usize) {
+        for i in first..self.parts.faces.len() {
+            self.group.push(i);
+        }
+    }
+
+    /// Whether a face slides along itself all the time.
+    fn stays(&self, b: &Body, f: usize, m: &Drive, spells: &[[Real; 2]], rate: Real, size: Real) -> bool {
+        let tol = self.search.tol;
+        let region = b.region(f);
+        let mut places: Vec<V3> = region.loops.iter().flatten().flat_map(|p| [p.from(), p.middle()]).collect();
+        places.extend(region.inners().into_iter().map(|q| region.surface.point(q)));
+        let most = |t: Real| {
+            let w = m.twist(t)[0];
+            places.iter().map(|&p| (region.surface.normal(region.surface.invert(p, None)).dot(w.at(p)) / rate).abs()).fold(ZERO, Real::max)
+        };
+        size > 0.0 && spells.iter().all(|w| self.search.rule.within(*w, [-INFINITY, tol.merge], tol.fit, &most))
+    }
+
+    /// The curves along which a contact goes over from a face of an edge to the edge, over a spell, each with that face;
+    /// and whether the edge sweeps anything then.
+    fn goes_over(&mut self, b: &Body, r: &Rib, m: &Drive, w: [Real; 2], rate: Real, slid: &[bool]) -> Made<(Vec<(usize, usize)>, bool)> {
+        let tol = self.search.tol;
+        let size = b.bounds().diagonal();
+        let [lo, hi] = r.path.range;
+        let unit = v2((hi - lo) / size, (w[1] - w[0]) / size);
+        let slip = |f: usize, x: V2| {
+            let (s, t) = (lo + x.x * unit.x, w[0] + x.y * unit.y);
+            let face = &b.faces()[f];
+            let j = r.path.curve.jet(s, 1);
+            let q = face.surface.invert(j[0], None);
+            let n = face.surface.normal(q);
+            let n = if face.flip { -n } else { n };
+            let bend = face.surface.curvature(q);
+            let other = n.cross(bend.along);
+            let [go, change] = m.twist(t);
+            let v = go.at(j[0]);
+            let side = if face.flip { -ONE } else { ONE };
+            let turns = (bend.along * (bend.most * v.dot(bend.along)) + other * (bend.least * v.dot(other))) * side;
+            let slope = v2((turns.dot(j[1]) + n.dot(go.spin.cross(j[1]))) * unit.x, n.dot(change.at(j[0])) * unit.y);
+            (n.dot(v) / rate, v2(slope.x / rate, slope.y / rate))
+        };
+        let at = |x: Real, y: Real| geom::v3(x, y, 0.0);
+        let corners = [at(ZERO, ZERO), at(size, ZERO), at(size, size), at(ZERO, size)];
+        let sides: Vec<Path> = (0..4)
+            .map(|i| {
+                let (curve, range) = Curve::segment(corners[i], corners[(i + 1) % 4]);
+                Path { curve, range, along: true }
+            })
+            .collect();
+        let plane = Frame::WORLD;
+        let square = Region::new(&Surface::Plane(plane), false, vec![sides.clone()]);
+        let mut out = Vec::new();
+        for f in if r.smooth { vec![r.on[0]] } else { r.on.to_vec() } {
+            if slid[f] {
+                continue;
+            }
+            let level = |x: V2| slip(f, x);
+            let field = Field::Level { on: &plane, f: &level };
+            let mut points: Vec<V3> = Vec::new();
+            for p in &sides {
+                for t in hits(&p.curve, p.range, &field, &square.bounds(), &self.search).at {
+                    let x = p.curve.point(t);
+                    if !points.iter().any(|&q| self.search.same(q, x)) {
+                        points.push(x);
+                    }
+                }
+            }
+            let found = contours(&square, &level, &mut points, &self.search);
+            if let Some(why) = lost("a moving face meets nothing at its edge", &found.lost) {
+                return Err(why);
+            }
+            for a in found.arcs {
+                let jet = |x: Real| -> [H; 3] {
+                    let j = a.curve.jet(x, 2);
+                    let (s, t) = (lo + j[0].x * unit.x, w[0] + j[0].y * unit.y);
+                    let (ds, dt, dds, ddt) = (j[1].x * unit.x, j[1].y * unit.y, j[2].x * unit.x, j[2].y * unit.y);
+                    let c = r.path.curve.jet(s, 2);
+                    let k = m.at(t);
+                    let p = k[0].point(c[0]);
+                    let go = |i: usize| k[i].vector(c[0]) + k[i].t;
+                    let d = go(1) * dt + k[0].vector(c[1]) * ds;
+                    let e = go(2) * (dt * dt) + go(1) * ddt + k[1].vector(c[1]) * (TWO * ds * dt) + k[0].vector(c[2]) * (ds * ds) + k[0].vector(c[1]) * dds;
+                    [lift(p, 1.0), [d.x, d.y, d.z, ZERO], [e.x, e.y, e.z, ZERO]]
+                };
+                let path = Path { curve: a.curve.clone(), range: a.range, along: true };
+                let c = nurbs::fit(&path.breaks(), tol.fit, &jet);
+                let ends = [c.start(), c.end()].map(|p| self.parts.vertex(p));
+                let range = c.range();
+                let edge = self.parts.edge(Curve::spline(c), range, ends);
+                out.extend(if r.smooth { r.on.to_vec() } else { vec![f] }.into_iter().map(|f| (edge, f)));
+            }
+        }
+        let middle = v2(HALF * size, HALF * size);
+        let [a, z] = r.on.map(|f| if slid[f] { ZERO } else { slip(f, middle).0 });
+        Ok((out.clone(), !out.is_empty() || a * z <= 0.0))
+    }
+
+    /// A sheet through the places of a chart, unless it has none in some of them.
+    fn fitted(&self, c: &Chart) -> Option<Surface> {
+        let known = |a: Real| self.search.rule.nodes.iter().all(|&x| (c.at)(a, c.spell[0] + (c.spell[1] - c.spell[0]) * x).is_some());
+        if !self.search.rule.nodes.iter().all(|&x| known(c.across[0] + (c.across[1] - c.across[0]) * x)) {
+            return None;
+        }
+        let knots = [clamped(&c.across, DEGREE, 1), clamped(&c.spell, DEGREE, 1)];
+        let at = |a: Real, t: Real| lift((c.at)(a, t).unwrap_or(V3::ZERO), 1.0);
+        Some(Surface::spline(fit_surface([DEGREE; 2], knots, [false; 2], self.search.tol.fit, &at)))
+    }
+
+    /// Where a face slips along itself in a spell.
+    fn charts<'a>(&self, region: &Region, m: &'a Drive, w: [Real; 2], rate: Real, size: Real) -> Made<Vec<Chart<'a>>> {
+        let tol = self.search.tol;
+        let mut out: Vec<Chart> = Vec::new();
+        let (us, vs) = region.window();
+        let halves = |r: [Real; 2], whole: bool| {
+            let mid = HALF * (r[0] + r[1]);
+            if whole { vec![[r[0], mid], [mid, r[1]]] } else { vec![r] }
+        };
+        match &region.surface {
+            Surface::Plane(f) => {
+                let f = f.at(f.point(HALF * (us[0] + us[1]), HALF * (vs[0] + vs[1]), 0.0));
+                let far = HALF * (us[1] - us[0]).hypot(vs[1] - vs[0]);
+                let line = move |t: Real| {
+                    let go = m.twist(t)[0];
+                    (f.z.dot(go.at(f.o)), f.z.cross(go.spin))
+                };
+                // The line of it that slips comes no nearer to its middle than this is above nought.
+                let past = |t: Real| {
+                    let (a, n) = line(t);
+                    (a.abs() - n.norm() * far) / rate
+                };
+                for part in below(&self.search.rule, w, tol, &past) {
+                    let at = move |a: Real, t: Real| {
+                        let (h, n) = line(t);
+                        let l = n.norm();
+                        let p = f.o - n * (h / (l * l)) + n.cross(f.z) * (a / l);
+                        if p.is_finite() { Some(m.at(t)[0].point(p)) } else { None }
+                    };
+                    out.push(Chart { across: [-far, far], spell: part, at: Box::new(at) });
+                }
+            }
+            Surface::Sphere { f, r } => {
+                let (o, r) = (f.o, *r);
+                let mut todo = vec![w];
+                while let Some([a, b]) = todo.pop() {
+                    let way = move |t: Real| m.twist(t)[0].at(o).unit();
+                    let mid = way(HALF * (a + b));
+                    let k = [V3::X, V3::Y, V3::Z].into_iter().min_by(|x, y| x.dot(mid).abs().total_cmp(&y.dot(mid).abs())).unwrap_or(V3::X);
+                    if !self.search.rule.within([a, b], [HALF, INFINITY], tol.fit / size, &|t| k.cross(way(t)).norm()) {
+                        if b - a <= numeric::PART {
+                            return Err(Refusal::Unsupported("a ball whose middle stops on its way".to_string()));
+                        }
+                        let mid = HALF * (a + b);
+                        todo.extend([[mid, b], [a, mid]]);
+                        continue;
+                    }
+                    for across in [[ZERO, PI], [PI, TURN]] {
+                        let at = move |a: Real, t: Real| {
+                            let z = way(t);
+                            let x = k.cross(z).unit();
+                            let p = o + (x * a.cos() + z.cross(x) * a.sin()) * r;
+                            if p.is_finite() { Some(m.at(t)[0].point(p)) } else { None }
+                        };
+                        out.push(Chart { across, spell: [a, b], at: Box::new(at) });
+                    }
+                }
+            }
+            Surface::Cylinder { f, r } | Surface::Torus { f, minor: r, .. } => {
+                let (f, r) = (*f, *r);
+                let major = if let Surface::Torus { major, .. } = &region.surface { Some(*major) } else { None };
+                let spine = move |a: Real| match major {
+                    Some(l) => (f.point(l * a.cos(), l * a.sin(), 0.0), f.vector(-a.sin(), a.cos(), 0.0)),
+                    None => (f.point(0.0, 0.0, a), f.z),
+                };
+                let across = if major.is_some() { halves(us, us[1] - us[0] > PI) } else { vec![vs] };
+                for across in across {
+                    for side in [ONE, -ONE] {
+                        let at = move |a: Real, t: Real| {
+                            let (c, along) = spine(a);
+                            let n = along.cross(m.twist(t)[0].at(c)).unit();
+                            if n.is_finite() { Some(m.at(t)[0].point(c + n * (r * side))) } else { None }
+                        };
+                        out.push(Chart { across, spell: w, at: Box::new(at) });
+                    }
+                }
+            }
+            Surface::Cone { .. } => return Err(Refusal::Unsupported("a cone on a motion that changes".to_string())),
+            Surface::Spline(_) => return Err(Refusal::Unsupported("a free-form face on a motion that changes".to_string())),
+        }
+        Ok(out)
+    }
+}
+
+/// The parts of a range where a function is not above nought.
+fn below(rule: &Rule, range: [Real; 2], tol: Tol, f: &dyn Fn(Real) -> Real) -> Vec<[Real; 2]> {
+    let found = cheb::pieces(rule, &range, tol.fit, &|_, _| false, &|t| smooth(f(t)));
+    let mut cuts: Vec<Real> = cheb::contacts(&found, tol.merge).iter().map(|k| k.at).chain(range).collect();
+    cuts.sort_by(|a, b| a.total_cmp(b));
+    cuts.windows(2).filter(|w| w[1] - w[0] > numeric::PART && f(HALF * (w[0] + w[1])) < 0.0).map(|w| [w[0], w[1]]).collect()
+}
+
+/// The edges that stand out, or where one face runs on into the next, in parts that do not close.
+fn ribs_of(b: &Body, tol: Tol) -> Made<Vec<Rib>> {
+    let rule = Rule::new();
+    let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); b.edges().len()];
+    for (f, face) in b.faces().iter().enumerate() {
+        for u in face.loops.iter().flatten() {
+            users[u.edge].push((f, u.along));
+        }
+    }
+    let size = b.bounds().diagonal();
+    let mut out = Vec::new();
+    for (e, u) in b.edges().iter().zip(&users) {
+        let [(f, along), (g, _)] = u[..] else { continue };
+        // Above nought where the second face turns away from the first.
+        let opens = |t: Real| {
+            let (p, d) = (e.at(t), e.curve.tangent(t));
+            -b.faces()[g].normal(p).dot(b.faces()[f].normal(p).cross(if along { d } else { -d })) * size
+        };
+        let [least, most] = rule.extent(e.range, tol.fit, &opens);
+        if most <= -tol.merge {
+            continue;
+        }
+        let mid = HALF * (e.range[0] + e.range[1]);
+        let cuts = if e.ends[0] == e.ends[1] { vec![e.range[0], mid, e.range[1]] } else { e.range.to_vec() };
+        for w in cuts.windows(2) {
+            let path = Path { curve: e.curve.clone(), range: [w[0], w[1]], along: true };
+            out.push(Rib { path, on: [f, g], smooth: least.abs().max(most.abs()) <= tol.merge });
+        }
+    }
+    Ok(out)
+}

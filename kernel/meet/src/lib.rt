@@ -11,7 +11,7 @@ mod trace;
 pub use conic::{flat, levels, planes};
 pub use field::Field;
 pub use hits::{hits, Hits};
-pub use section::{sections, slips, Arc, Sections};
+pub use section::{contours, sections, slips, Arc, Sections};
 pub use trace::Pair;
 
 use geom::V3;

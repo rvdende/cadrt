@@ -66,6 +66,15 @@ pub fn slips(a: &Region, way: &Twist, rate: Real, points: &mut Vec<V3>, s: &Sear
     out
 }
 
+/// Where a function of the places in a plane is nought, within a region of it. The points are where that is so on its border.
+pub fn contours(a: &Region, f: &dyn Fn(V2) -> (Real, V2), points: &mut Vec<V3>, s: &Search) -> Sections {
+    let mut out = Sections::default();
+    if let Surface::Plane(on) = &a.surface {
+        traced(a, None, &|| Field::Level { on, f }, a.bounds().grow(s.tol.merge), points, &[], s, &mut out);
+    }
+    out
+}
+
 /// Those curves in closed form. The normals of a round surface all pass through its axis, so that only how the axis moves
 /// matters there.
 fn silhouette(on: &Surface, way: &Twist, rate: Real, within: &Bounds, s: &Search) -> Option<Vec<Curve>> {
