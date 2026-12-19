@@ -130,8 +130,13 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
 
     /// Whether the ball about `q`, which is its radius from face `f`'s surface, touches the face or what it runs on into.
     fn touches(&self, f: usize, q: V3, on: &[Origin]) -> bool {
+        let s = &self.near.parts.faces[f].surface;
+        self.touches_at(f, s.point(s.invert(q, None)), q, on)
+    }
+
+    /// The same at a point of the surface that the ball is as near to as to any.
+    fn touches_at(&self, f: usize, x: V3, q: V3, on: &[Origin]) -> bool {
         let r = &self.near.regions[f];
-        let x = r.surface.point(r.surface.invert(q, None));
         if r.has(x) != Side::Out {
             return true;
         }
@@ -199,7 +204,11 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             for k in 0..round.len() {
                 let (from, to) = (round[k], round[(k + 1) % round.len()]);
                 let turn = to.0 - from.0 + if k + 1 == round.len() { TURN } else { ZERO };
-                if turn > small && turn < PI - small && !self.sharp(from.1, to.1, q) {
+                let (sin, cos) = (from.0 + HALF * turn).sin_cos();
+                let middle = q + (x * cos + y * sin) * self.r;
+                // A ball that fits a face all the way from one contact to the other rolls along it and blends nothing.
+                let fits = |f: usize| self.girdle(f, q).is_some() && self.near.parts.faces[f].surface.off(middle, None) <= self.near.tol.merge && self.touches_at(f, middle, q, &touched);
+                if turn > small && turn < PI - small && !self.sharp(from.1, to.1, q) && !(0..self.near.kept.len()).any(|f| self.near.kept[f] && fits(f)) {
                     made.push(self.pipe(&p.curve, p.range, p.ends, [from.1, to.1], chosen, out));
                 }
             }
