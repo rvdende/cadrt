@@ -25,6 +25,14 @@ pub fn gauss(n: usize) -> Vec<(Real, Real)> {
     rule
 }
 
+/// Weights that give, from values at the nodes of `rule`, the last two terms of their series of Legendre polynomials. The
+/// terms of what is smooth fall off as powers, and what the rule itself is off by is twice as far along: their square.
+pub fn tail(rule: &[(Real, Real)]) -> Vec<[Real; 2]> {
+    let n = rule.len();
+    let term = |k: usize, x: Real, w: Real| if k == 0 { w } else { legendre(k, x).0 * w * (TWO * real(k) + 1.0) };
+    rule.iter().map(|&(x, w)| [n.saturating_sub(2), n - 1].map(|k| term(k, TWO * x - 1.0, w))).collect()
+}
+
 fn legendre(n: usize, x: Real) -> (Real, Real) {
     let (mut a, mut b) = (ONE, x);
     for k in 1..n {

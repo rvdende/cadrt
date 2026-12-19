@@ -59,6 +59,12 @@ impl Solid {
         }
     }
 
+    /// Whether the faces turn their backs on what they close, and not on all the rest. Nothing if that cannot be told.
+    pub fn bounded(&self) -> Option<bool> {
+        let around = self.bounds.grow(self.bounds.diagonal());
+        around.corners().iter().find_map(|&p| self.inner.iter().find_map(|&q| self.look(p, q)?)).map(|inside| !inside)
+    }
+
     /// Whether a point that is on no face is inside.
     ///
     /// We go from it toward the inside of a face. The first face met on the way tells: we are inside if we leave through
@@ -80,7 +86,7 @@ impl Solid {
         if !d.is_finite() {
             return None;
         }
-        let far = self.bounds.diagonal();
+        let far = self.bounds.join(&Bounds::of(&[p])).diagonal();
         let line = Curve::Line { o: p, d };
         let inv = geom::v3(ONE / d.x, ONE / d.y, ONE / d.z);
         let mut first: Option<(Real, Option<bool>)> = None;

@@ -20,12 +20,25 @@ type Sums = [Real; N];
 /// doubling the angle's reach, for which 16 suffice.
 const POINTS: usize = 16;
 
+#[derive(Drop)]
+struct Rule {
+    nodes: Vec<(Real, Real)>,
+    tail: Vec<[Real; 2]>,
+}
+
+impl Rule {
+    fn new() -> Rule {
+        let nodes = numeric::quad::gauss(POINTS);
+        Rule { tail: numeric::quad::tail(&nodes), nodes }
+    }
+}
+
 pub fn mass(b: &Body) -> Mass {
     let o = b.bounds().middle();
     let o = if b.is_empty() { V3::ZERO } else { o };
     let here = b.moved(&Affine::shift(-o));
     let size = here.bounds().diagonal();
-    let rule = numeric::quad::gauss(POINTS);
+    let rule = Rule::new();
     let mut sum = [ZERO; N];
     for i in 0..here.faces().len() {
         let s = face(&here.region(i), size, &rule);
@@ -44,7 +57,7 @@ pub fn mass(b: &Body) -> Mass {
 }
 
 pub fn area(r: &Region) -> Real {
-    face(r, r.bounds().diagonal(), &numeric::quad::gauss(POINTS))[0]
+    face(r, r.bounds().diagonal(), &Rule::new())[0]
 }
 
 fn add(a: &mut Sums, b: &Sums, w: Real) {
@@ -86,7 +99,7 @@ impl Rows {
     }
 }
 
-fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
+fn face(r: &Region, size: Real, rule: &Rule) -> Sums {
     let s = &r.chart.surface;
     let unit = s.periods().map(|p| p.unwrap_or(ONE));
     let mut high = ZERO;
@@ -163,7 +176,7 @@ fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
             }
             // Near a pole a point that is off by a rounding is off by that much more in its angle, and so is the rate.
             let blur = EPSILON * size * j[1].norm() * (per[0].abs() / e + per[1].abs() / h);
-            let c = inward(s, &rows, q, rule);
+            let c = inward(s, &rows, q, &fine, rule);
             [c.map(|x| -x * da), c.map(|x| x.abs() * blur)]
         };
         let part = path(&f, &breaks, &fine, rule);
@@ -174,7 +187,7 @@ fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
             let q = x.lerp(y, t);
             let d = y - x;
             let da = rows.a[0] * d.x / rows.unit[0] + rows.a[1] * d.y / rows.unit[1];
-            if da == 0.0 { [[ZERO; N]; 2] } else { [inward(s, &rows, q, rule).map(|x| -x * da), [ZERO; N]] }
+            if da == 0.0 { [[ZERO; N]; 2] } else { [inward(s, &rows, q, &fine, rule).map(|x| -x * da), [ZERO; N]] }
         };
         add(&mut sum, &path(&f, &[0.0, 1.0], &fine, rule), 1.0);
     }
@@ -195,7 +208,7 @@ fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
             _ => ZERO,
         };
         let sign = if rows.a[0] + rows.a[1] > 0.0 { ONE } else { -ONE };
-        let f = |t: Real| [column(s, &rows, start + sign * t, high, rule), [ZERO; N]];
+        let f = |t: Real| [column(s, &rows, start + sign * t, high, &fine, rule), [ZERO; N]];
         add(&mut out, &path(&f, &breaks, &fine, rule), r.base());
     }
     for k in 1..N {
@@ -204,17 +217,17 @@ fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
     out
 }
 
-fn inward(s: &Surface, r: &Rows, q: V2, rule: &[(Real, Real)]) -> Sums {
+fn inward(s: &Surface, r: &Rows, q: V2, fine: &Sums, rule: &Rule) -> Sums {
     let x = v2(q.x / r.unit[0], q.y / r.unit[1]);
     let a = r.a[0] * x.x + r.a[1] * x.y;
     let mut b = r.b[0] * x.x + r.b[1] * x.y;
     if r.cyclic {
         b -= (b - r.low).floor();
     }
-    column(s, r, a, b, rule)
+    column(s, r, a, b, fine, rule)
 }
 
-fn column(s: &Surface, r: &Rows, a: Real, b: Real, rule: &[(Real, Real)]) -> Sums {
+fn column(s: &Surface, r: &Rows, a: Real, b: Real, fine: &Sums, rule: &Rule) -> Sums {
     let mut out = [ZERO; N];
     let mut breaks = vec![r.low];
     match s {
@@ -243,34 +256,65 @@ fn column(s: &Surface, r: &Rows, a: Real, b: Real, rule: &[(Real, Real)]) -> Sum
     let area = r.unit[0] * r.unit[1];
     let (first, last) = (r.low, b);
     let turned = if last < first { -ONE } else { ONE };
-    for k in breaks.windows(2) {
+    // How far the columns go, for what one of them is off by to tell in the whole.
+    let long = match s {
+        Surface::Spline(sheet) => {
+            let way = if r.b[1] != 0.0 { 0 } else { 1 };
+            let [lo, hi] = sheet.range(way);
+            Some((hi - lo) / r.unit[way])
+        }
+        _ => None,
+    };
+    let mut todo: Vec<[Real; 2]> = breaks.windows(2).rev().map(|k| [k[0], k[1]]).collect();
+    while let Some(k) = todo.pop() {
         let h = k[1] - k[0];
-        if h > 0.0 {
-            let ends = [r.at(a, k[0]), r.at(a, k[1])];
-            let across = (0..2).find(|&way| [ends[0].x, ends[0].y][way] == [ends[1].x, ends[1].y][way]);
-            let strip = match (s, across) {
-                (Surface::Spline(sheet), Some(way)) => {
-                    let mid = ends[0].lerp(ends[1], 0.5);
-                    let here = sheet.into_range(mid);
-                    let (x, y) = if way == 0 { (here.x, here.y) } else { (here.y, here.x) };
-                    Some((way, here - mid, sheet.s.strip(way, x, y)))
-                }
-                _ => None,
-            };
-            for &(y, wy) in rule {
-                let q = r.at(a, k[0] + h * y);
-                let place = match &strip {
-                    Some((way, shift, line)) => {
-                        let [p, side, along] = line.at(if *way == 0 { q.y + shift.y } else { q.x + shift.x });
-                        if *way == 0 { [p, side, along] } else { [p, along, side] }
-                    }
-                    None => {
-                        let j = s.patch(q.x, q.y, 1);
-                        [j.p, j.u, j.v]
-                    }
-                };
-                add(&mut out, &density(place), wy * h * area * turned);
+        if !(h > 0.0) {
+            continue;
+        }
+        let ends = [r.at(a, k[0]), r.at(a, k[1])];
+        let across = (0..2).find(|&way| [ends[0].x, ends[0].y][way] == [ends[1].x, ends[1].y][way]);
+        let strip = match (s, across) {
+            (Surface::Spline(sheet), Some(way)) => {
+                let mid = ends[0].lerp(ends[1], 0.5);
+                let here = sheet.into_range(mid);
+                let (x, y) = if way == 0 { (here.x, here.y) } else { (here.y, here.x) };
+                Some((way, here - mid, sheet.s.strip(way, x, y)))
             }
+            _ => None,
+        };
+        let mut part = [ZERO; N];
+        let mut tail = [[ZERO; N]; 2];
+        let mut most = [ZERO; N];
+        for (&(y, wy), last) in rule.nodes.iter().zip(&rule.tail) {
+            let q = r.at(a, k[0] + h * y);
+            let place = match &strip {
+                Some((way, shift, line)) => {
+                    let [p, side, along] = line.at(if *way == 0 { q.y + shift.y } else { q.x + shift.x });
+                    if *way == 0 { [p, side, along] } else { [p, along, side] }
+                }
+                None => {
+                    let j = s.patch(q.x, q.y, 1);
+                    [j.p, j.u, j.v]
+                }
+            };
+            let f = density(place);
+            add(&mut part, &f, wy);
+            if long.is_some() {
+                add(&mut tail[0], &f, last[0]);
+                add(&mut tail[1], &f, last[1]);
+                add(&mut most, &f.map(|x| x.abs()), wy);
+            }
+        }
+        let rough = |long: Real| {
+            let size = h * area * long;
+            (0..N).any(|i| (tail[0][i].powi(2) + tail[1][i].powi(2)) * size > fine[i] * most[i])
+        };
+        if h > (b - r.low).abs() * PART && long.is_some_and(rough) {
+            let mid = HALF * (k[0] + k[1]);
+            todo.push([mid, k[1]]);
+            todo.push([k[0], mid]);
+        } else {
+            add(&mut out, &part, h * area * turned);
         }
     }
     out
@@ -278,10 +322,10 @@ fn column(s: &Surface, r: &Rows, a: Real, b: Real, rule: &[(Real, Real)]) -> Sum
 
 /// The integral of `f`, which gives with its value how much of that may be rounding. Stretches are halved until the halves
 /// together differ from the whole by no more than that and `fine`.
-fn path(f: &dyn Fn(Real) -> [Sums; 2], breaks: &[Real], fine: &Sums, rule: &[(Real, Real)]) -> Sums {
+fn path(f: &dyn Fn(Real) -> [Sums; 2], breaks: &[Real], fine: &Sums, rule: &Rule) -> Sums {
     let sum = |a: Real, b: Real| {
         let mut out = [[ZERO; N]; 2];
-        for &(x, w) in rule {
+        for &(x, w) in &rule.nodes {
             let y = f(a + (b - a) * x);
             for k in 0..2 {
                 add(&mut out[k], &y[k], w * (b - a));

@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, Real, Tol};
+use crate::{flat, invalid, patch, sewn};
+use brep::{Body, Made, Path};
+use geom::{Bounds, V3};
+use make::Wire;
+
+/// Where a loft ends.
+#[derive(Clone, Drop)]
+pub enum End {
+    Section(Wire),
+    Point(V3),
+}
+
+impl End {
+    fn bounds(&self) -> Bounds {
+        match self {
+            End::Section(w) => w.bounds(),
+            End::Point(p) => Bounds::of(&[*p]),
+        }
+    }
+
+    /// Its stretches in turn, cut at places on it, from the first of them on.
+    fn cut(&self, at: &[V3], tol: Tol) -> Made<Vec<Path>> {
+        let End::Section(w) = self else { return Ok(Vec::new()) };
+        let [l] = &w.loops[..] else { return invalid("a loft along guides between sections with holes") };
+        let mut out = Vec::new();
+        for p in l {
+            let on = |x: &V3| {
+                let t = p.curve.nearest(*x, p.range[0], p.range[1]);
+                let y = p.curve.point(t);
+                if y.dist(*x) <= tol.merge && y.dist(p.from()) > tol.merge && y.dist(p.to()) > tol.merge { Some(t) } else { None }
+            };
+            let mut cuts: Vec<Real> = at.iter().filter_map(on).collect();
+            cuts.extend(p.range);
+            cuts.sort_by(|a, b| a.total_cmp(b));
+            cuts.dedup_by(|a, b| p.curve.point(*a).dist(p.curve.point(*b)) <= tol.merge && p.curve.length(*b, *a) <= tol.merge);
+            let mut parts: Vec<Path> = cuts.windows(2).map(|r| Path { range: [r[0], r[1]], ..p.clone() }).collect();
+            if !p.along {
+                parts.reverse();
+            }
+            out.extend(parts);
+        }
+        match out.iter().position(|p| p.from().dist(at[0]) <= tol.merge) {
+            Some(k) => out.rotate_left(k),
+            None => return invalid("a guide that does not start and end on the sections"),
+        }
+        Ok(out)
+    }
+}
+
+/// The solid between two sections whose walls lie across guides, which go from the one to the other in turn round them. Two
+/// guides may share an end, and the wall between them comes to a point there.
+pub fn guided(first: &Wire, last: &End, guides: &[Path]) -> Made<Body> {
+    let bounds = guides.iter().fold(first.bounds().join(&last.bounds()), |b, g| b.join(&g.bounds()));
+    let tol = Tol::of(bounds.diagonal(), bounds.reach());
+    let (Some(from), n) = (guides.first(), guides.len()) else { return invalid("a loft without guides") };
+    let first = if (from.to() - first.frame.o).dot(first.frame.z) < 0.0 { first.turned() } else { first.clone() };
+    let last = match last {
+        End::Section(w) if w.frame.z.dot(first.frame.z) < 0.0 => End::Section(w.turned()),
+        e => e.clone(),
+    };
+    let ends: [Vec<V3>; 2] = [guides.iter().map(|g| g.from()).collect(), guides.iter().map(|g| g.to()).collect()];
+    let foot = End::Section(first.clone()).cut(&ends[0], tol)?;
+    let head = last.cut(&ends[1], tol)?;
+    let mut sheets = Vec::new();
+    let mut used = [0, 0];
+    for k in 0..n {
+        let (g, h) = (&guides[k], &guides[(k + 1) % n]);
+        let mut across = |at: usize, row: &[Path], a: V3, b: V3| {
+            if a.dist(b) <= tol.merge {
+                return Ok(None);
+            }
+            let p = row.get(used[at]).filter(|p| p.from().dist(a) <= tol.merge && p.to().dist(b) <= tol.merge);
+            used[at] += 1;
+            match p {
+                Some(p) => Ok(Some(p.clone())),
+                None => invalid("a corner of a section without a guide"),
+            }
+        };
+        let low = across(0, &foot, g.from(), h.from())?;
+        let high = across(1, &head, g.to(), h.to())?;
+        let sides = [low, Some(h.clone()), high.map(|p| p.reversed()), Some(g.reversed())];
+        sheets.push(patch(&sides, tol)?);
+    }
+    if used != [foot.len(), head.len()] {
+        return invalid("a corner of a section without a guide");
+    }
+    for (w, row) in [(Some(&first), foot), (if let End::Section(w) = &last { Some(w) } else { None }, head)] {
+        if let Some(w) = w {
+            sheets.push(flat(&Wire { loops: vec![row], ..w.clone() }));
+        }
+    }
+    sewn(&sheets)
+}

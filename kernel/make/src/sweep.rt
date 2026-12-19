@@ -130,7 +130,7 @@ pub fn pyramid(w: &Wire, tip: V3) -> Made<Body> {
 }
 
 /// What the straight lines from a curve to a point lie on.
-fn toward(p: &Path, tip: V3, tol: Real) -> Surface {
+pub fn toward(p: &Path, tip: V3, tol: Real) -> Surface {
     match &p.curve {
         Curve::Line { .. } => Surface::Plane(Frame::toward(tip, (p.to() - p.from()).cross(tip - p.from()), p.to() - p.from())),
         Curve::Circle { f, r } if (tip - f.o).cross(f.z).norm() <= tol => {

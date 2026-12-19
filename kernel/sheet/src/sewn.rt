@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::cheb::Rule;
+use numeric::{HALF, INFINITY, Real, Tol};
+use crate::invalid;
+use brep::{Body, Edge, Face, Made, Parts, Refusal, Region, Use};
+use engine::{Points, Solid};
+use geom::Bounds;
+use shape::Curve;
+
+/// The solid that sheets close, whichever way each of them faces: wherever one ends another has to begin along the same curve.
+pub fn sewn(sheets: &[Parts]) -> Made<Body> {
+    let bounds = sheets.iter().fold(Bounds::EMPTY, |b, s| (0..s.faces.len()).fold(b, |b, f| b.join(&border(s, f).bounds())));
+    let tol = Tol::of(bounds.diagonal(), bounds.reach());
+    let mut points = Points::new(tol.merge);
+    let mut out = Parts::new();
+    for s in sheets {
+        let shared: Vec<Use> = s
+            .edges
+            .iter()
+            .map(|e| {
+                let ends = e.ends.map(|v| points.add(s.vertices[v]));
+                let found = (0..out.edges.len()).find_map(|k| same(e, ends, &out.edges[k], tol).map(|along| Use { edge: k, along }));
+                found.unwrap_or_else(|| Use { edge: out.edge(e.curve.clone(), e.range, ends), along: true })
+            })
+            .collect();
+        for f in &s.faces {
+            let on = |u: &Use| Use { edge: shared[u.edge].edge, along: shared[u.edge].along == u.along };
+            out.face(f.surface.clone(), f.flip, f.loops.iter().map(|l| l.iter().map(on).collect()).collect());
+        }
+    }
+    out.vertices = points.all.clone();
+    let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); out.edges.len()];
+    for (i, f) in out.faces.iter().enumerate() {
+        for u in f.loops.iter().flatten() {
+            users[u.edge].push((i, u.along));
+        }
+    }
+    if let Some(e) = users.iter().position(|u| u.len() != 2) {
+        let at = brep::place(out.edges[e].mid_point());
+        return Err(Refusal::Invalid(format!("{} sheets meet along the edge at {at}, not 2", users[e].len())));
+    }
+    let mut turned: Vec<Option<bool>> = vec![None; out.faces.len()];
+    let mut todo = vec![0];
+    turned[0] = Some(false);
+    while let Some(i) = todo.pop() {
+        for u in out.faces[i].loops.iter().flatten() {
+            let [a, b] = [users[u.edge][0], users[u.edge][1]];
+            let (j, agree) = (if a.0 == i { b.0 } else { a.0 }, a.1 != b.1);
+            let want = turned[i].map(|t| t == agree);
+            match turned[j] {
+                None => {
+                    turned[j] = want;
+                    todo.push(j);
+                }
+                have if have != want => return invalid("the sheets close to something with one side"),
+                _ => {}
+            }
+        }
+    }
+    let Some(turned) = turned.into_iter().collect::<Option<Vec<bool>>>() else {
+        return invalid("the sheets do not hang together");
+    };
+    for (f, t) in out.faces.iter_mut().zip(turned) {
+        if t {
+            f.flip = !f.flip;
+            f.loops = f.loops.iter().map(|l| l.iter().rev().map(|u| Use { edge: u.edge, along: !u.along }).collect()).collect();
+        }
+    }
+    let body = out.body()?;
+    match Solid::new(&body, tol).bounded() {
+        Some(true) => Ok(body),
+        Some(false) => Ok(body.reversed()),
+        None => Err(Refusal::Failed("which side of the sheets is inside could not be told".to_string())),
+    }
+}
+
+fn border(s: &Parts, face: usize) -> Region {
+    let f: &Face = &s.faces[face];
+    let path = |u: &Use| brep::Path { curve: s.edges[u.edge].curve.clone(), range: s.edges[u.edge].range, along: u.along };
+    Region::new(&f.surface, f.flip, f.loops.iter().map(|l| l.iter().map(path).collect()).collect())
+}
+
+/// Whether two edges are one, and if so whether they go the same way.
+fn same(e: &Edge, ends: [usize; 2], o: &Edge, tol: Tol) -> Option<bool> {
+    if ends != o.ends && ends != [o.ends[1], o.ends[0]] {
+        return None;
+    }
+    let onto = |t: Real| o.curve.nearest(e.curve.point(t), o.range[0], o.range[1]);
+    let off = |t: Real| o.curve.point(onto(t)).dist(e.curve.point(t));
+    if !Rule::new().within(e.range, [-INFINITY, tol.merge], tol.fit, &off) {
+        return None;
+    }
+    let t = HALF * (e.range[0] + e.range[1]);
+    Some(e.curve.tangent(t).dot(o.curve.tangent(onto(t))) > 0.0)
+}

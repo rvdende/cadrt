@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use brep::Path;
+use geom::{v2, v3, Frame, V3};
+use make::{rectangle, Wire};
+use measure::{area, mass};
+use nurbs::{fit, lift};
+use numeric::{Elementary, ONE, Real, Tol, TWO, TAU, ZERO};
+use shape::Curve;
+use sheet::{guided, End};
+
+fn helix(r: Real, height: Real, start: Real, turns: Real) -> Path {
+    let wind = turns * TAU;
+    let way = |v: V3| [v.x, v.y, v.z, ZERO];
+    let at = |t: Real| {
+        let (s, c) = (start + wind * t).sin_cos();
+        let (out, round) = (v3(c, s, 0.0), v3(-s, c, 0.0));
+        [lift(out * r + V3::Z * (height * t), 1.0), way(round * (r * wind) + V3::Z * height), way(-out * (r * wind * wind))]
+    };
+    Path { curve: Curve::spline(fit(&[ZERO, ONE], Tol::of(height + r, height + r).fit, &at)), range: [ZERO, ONE], along: true }
+}
+
+#[test]
+fn twisted_blade() {
+    let (x, y, high, turns) = (Real::new(20.0), Real::new(0.2), Real::new(60.0), ONE);
+    let blade = |z: Real| Wire::on(&Frame::WORLD.at(V3::Z * z), vec![rectangle(v2(-x, -y), v2(x, y))]).unwrap();
+    let guides: Vec<Path> = [(x, y), (-x, y), (-x, -y), (x, -y)].iter().map(|&(a, b)| helix(x.hypot(y), high, b.atan2(a), turns)).collect();
+    let b = guided(&blade(ZERO), &End::Section(blade(high)), &guides).unwrap();
+    let volume = x * y * high * 4.0;
+    let got = mass(&b);
+    assert!((got.volume - volume).abs() <= volume * 1e-9, "volume {}", got.volume);
+    let w = turns * TAU / high;
+    let wall = |h: Real| {
+        let long = |t: Real| (ONE + w * w * h * h * t * t).sqrt();
+        numeric::quad::gauss(64).iter().fold(ZERO, |a, &(t, k)| a + long(t) * k) * h * high * 2.0
+    };
+    let want = (wall(x) + wall(y)) * TWO + x * y * 8.0;
+    assert!((got.area - want).abs() <= want * 1e-9, "area {}", got.area);
+}

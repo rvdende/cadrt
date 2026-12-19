@@ -15,7 +15,7 @@ pub use path::{along, Law, Step, Way};
 pub use primitive::{ball, block, cone, cylinder, torus};
 pub use profile::{arc, area, circle, elliptic, line, polygon, rectangle, spline, Wire};
 pub use screw::Screw;
-pub use sweep::{between, extrude, extrude_sheet, flat, helical, loft, meridian, pyramid, revolve, revolve_sheet, screw, sheet, spun, trail, Motion};
+pub use sweep::{between, extrude, extrude_sheet, flat, helical, loft, meridian, pyramid, revolve, revolve_sheet, screw, sheet, spun, toward, trail, Motion};
 pub use tube::{Leg, Tube};
 
 pub use brep::{Made, Refusal};

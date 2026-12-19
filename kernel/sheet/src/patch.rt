@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{ONE, Real, Tol, ZERO};
+use crate::invalid;
+use brep::{Made, Parts, Path, Use};
+use geom::{Bounds, V3};
+use make::{between, toward, Wire};
+use nurbs::{drop, fit_surface, interpolate_surface, lift, BCurve, BSurface};
+use shape::{Curve, Surface};
+
+/// The flat sheet inside the loops of a region.
+pub fn flat(w: &Wire) -> Parts {
+    let mut b = Parts::new();
+    let mut faces: Vec<Vec<Vec<Use>>> = vec![Vec::new(); w.loops.len()];
+    for (i, l) in w.loops.iter().enumerate() {
+        let at: Vec<usize> = l.iter().map(|p| b.vertex(p.from())).collect();
+        let run = l.iter().enumerate().map(|(j, p)| b.path(p, at[j], at[(j + 1) % l.len()])).collect();
+        faces[w.outer[i]].push(run);
+    }
+    for loops in faces.into_iter().filter(|l| !l.is_empty()) {
+        b.face(Surface::Plane(w.frame), false, loops);
+    }
+    b
+}
+
+/// A whole surface, with the border that it has where it neither closes nor comes to a point.
+pub fn whole(s: &Surface) -> Parts {
+    let mut b = Parts::new();
+    make::cover(&mut b, s, &Bounds::EMPTY);
+    b
+}
+
+/// The sheet across four curves that close a loop, each from where the last one ends, any of them but two that follow each
+/// other no more than a point: the lines between each opposite two, added, less what both make of the corners (Coons, "Surfaces
+/// for computer-aided design of space forms", MIT 1967). Where two opposite sides are straight those are the lines between the
+/// other two.
+pub fn patch(sides: &[Option<Path>; 4], tol: Tol) -> Made<Parts> {
+    let ends: Vec<Option<[V3; 2]>> = sides.iter().map(|s| s.as_ref().map(|p| [p.from(), p.to()])).collect();
+    let corner = |k: usize| ends[k].map(|e| e[0]).or(ends[(k + 3) % 4].map(|e| e[1]));
+    let Some(at) = (0..4).map(corner).collect::<Option<Vec<V3>>>() else {
+        return invalid("two sides of a patch that follow each other are points");
+    };
+    if (0..4).any(|k| ends[k].map_or(at[k], |e| e[1]).dist(at[(k + 1) % 4]) > tol.merge) {
+        return invalid("the sides of a patch do not close");
+    }
+    let surface = across(sides, &at, tol);
+    let mut b = Parts::new();
+    let mut corners: Vec<usize> = Vec::new();
+    for k in 0..4 {
+        let v = if k > 0 && sides[k - 1].is_none() { corners[k - 1] } else { b.vertex(at[k]) };
+        corners.push(v);
+    }
+    if sides[3].is_none() {
+        corners[3] = corners[0];
+    }
+    let run: Vec<Use> = (0..4).filter_map(|k| sides[k].as_ref().map(|p| b.path(p, corners[k], corners[(k + 1) % 4]))).collect();
+    // A patch leaves a corner between its two sides there, so their ways tell which way it faces. Where they are most apart
+    // that is clearest.
+    let here: Vec<&Path> = sides.iter().flatten().collect();
+    let leans = |k: usize| {
+        let (p, q) = (here[(k + here.len() - 1) % here.len()], here[k]);
+        let way = |p: &Path, t: usize| p.heading(p.range[if p.along { t } else { 1 - t }]).unit();
+        (q.from(), way(q, 0).cross(-way(p, 1)))
+    };
+    let (x, n) = (1..here.len()).map(leans).fold(leans(0), |a, b| if b.1.norm2() > a.1.norm2() { b } else { a });
+    let flip = surface.normal(surface.invert(x, None)).dot(n) < 0.0;
+    b.face(surface, flip, vec![run]);
+    Ok(b)
+}
+
+fn across(sides: &[Option<Path>; 4], at: &[V3], tol: Tol) -> Surface {
+    let straight = |k: usize| sides[k].as_ref().map_or(true, |p| p.curve.is_line());
+    for k in 0..2 {
+        if straight(k) && straight(k + 2) {
+            let (p, q) = (&sides[k + 1], &sides[(k + 3) % 4]);
+            match (p, q) {
+                (Some(p), Some(q)) => return between(p, &q.reversed(), tol.merge),
+                (Some(p), None) => return toward(p, at[(k + 3) % 4], tol.merge),
+                (None, Some(q)) => return toward(q, at[k + 1], tol.merge),
+                (None, None) => {}
+            }
+        }
+    }
+    let run = |k: usize, back: bool| {
+        let c = sides[k].as_ref().map_or_else(|| BCurve::line(at[k], at[k]), |p| {
+            let c = p.curve.to_spline(p.range[0], p.range[1]);
+            if p.along { c } else { c.reversed() }
+        });
+        if back { c.reversed() } else { c }
+    };
+    let [low, high] = run(0, false).alike(&run(2, true));
+    let [left, right] = run(3, true).alike(&run(1, false));
+    let point = |c: &BCurve, t: Real| c.point(t);
+    let f = |u: Real, v: Real| {
+        let (a, b) = (ONE - u, ONE - v);
+        let one = point(&low, u) * b + point(&high, u) * v + point(&left, v) * a + point(&right, v) * u;
+        lift(one - (at[0] * a + at[1] * u) * b - (at[3] * a + at[2] * u) * v, 1.0)
+    };
+    let plain = [&low, &high, &left, &right].iter().all(|c| c.points.iter().all(|h| h[3] == c.points[0][3]));
+    let degree = [low.degree, left.degree];
+    let knots = [low.knots.clone(), left.knots.clone()];
+    // Polynomial sides make a polynomial patch on their knots, which its values there tell exactly.
+    let s: BSurface = if plain { interpolate_surface(degree, knots, &f) } else { fit_surface(degree, knots, [false, false], tol.fit, &f) };
+    match make::flat(&s.points.iter().map(|&h| drop(h)).collect::<Vec<V3>>(), tol.fit) {
+        Some(f) => Surface::Plane(f),
+        None => Surface::spline(s),
+    }
+}
+
+/// The sheet that fills a closed loop of curves: flat where the loop is, and otherwise across its four sides.
+pub fn fill(l: &[Path]) -> Made<Parts> {
+    let bounds = l.iter().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds()));
+    let tol = Tol::of(bounds.diagonal(), bounds.reach());
+    if l.is_empty() || (0..l.len()).any(|i| l[i].to().dist(l[(i + 1) % l.len()].from()) > tol.merge) {
+        return invalid("the curves to fill do not close");
+    }
+    let net = |p: &Path| p.curve.to_spline(p.range[0], p.range[1]).points.iter().map(|&h| drop(h)).collect::<Vec<V3>>();
+    if let Some(f) = make::flat(&l.iter().flat_map(net).collect::<Vec<V3>>(), tol.fit) {
+        let f = if make::area(&[l.to_vec()], f.z) < 0.0 { f.flipped() } else { f };
+        return Ok(flat(&Wire { frame: f, loops: vec![l.to_vec()], outer: vec![0] }));
+    }
+    match l {
+        [a, b, c, d] => patch(&[a, b, c, d].map(|p| Some(p.clone())), tol),
+        _ => Err(brep::Refusal::Unsupported("a loop to fill that is not flat and has no four sides".to_string())),
+    }
+}

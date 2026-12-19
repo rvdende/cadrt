@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Sheets: patches, flat pieces and whole surfaces with their borders, and the solids that they close.
+
+#![targets("x86_64-linux")]
+
+mod loft;
+mod patch;
+mod sewn;
+
+pub use loft::{guided, End};
+pub use patch::{fill, flat, patch, whole};
+pub use sewn::sewn;
+
+use brep::{Made, Refusal};
+
+fn invalid<T>(why: &str) -> Made<T> {
+    Err(Refusal::Invalid(why.to_string()))
+}

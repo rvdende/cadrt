@@ -51,6 +51,10 @@ impl Edge {
         self.curve.point(t)
     }
 
+    pub fn mid_point(&self) -> V3 {
+        self.at(self.mid())
+    }
+
     pub fn mid(&self) -> Real {
         HALF * (self.range[0] + self.range[1])
     }

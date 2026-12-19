@@ -13,4 +13,6 @@ mod path;
 #[cfg(test)]
 mod shape;
 #[cfg(test)]
+mod sheet;
+#[cfg(test)]
 mod swept;
