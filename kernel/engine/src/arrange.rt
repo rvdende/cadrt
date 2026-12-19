@@ -4,7 +4,7 @@ use crate::points::Points;
 use crate::sweep::pairs;
 use brep::{Parts, Path, Region, Side};
 use geom::{Bounds, V3};
-use meet::{hits, sections, Field, Search};
+use meet::{hits, sections, Field, Hits, Search};
 use shape::Curve;
 use std::collections::{BTreeSet, HashMap};
 
@@ -169,15 +169,10 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
                 }
                 let wall = Field::Wall { curve: &lines[d].curve, range: lines[d].range, on: &regions[f].surface };
                 let l = &lines[e];
-                let mut found: Vec<V3> = hits(&l.curve, l.range, &wall, &lines[d].bounds, s)
-                    .at
-                    .into_iter()
-                    .map(|t| l.curve.point(t))
-                    .filter(|&x| wall.off(x) <= merge)
-                    .collect();
-                for &v in lines[d].ends.iter().chain(&l.ends) {
-                    found.push(points.all[v]);
-                }
+                let ends: Vec<V3> = lines[d].ends.iter().chain(&l.ends).map(|&v| points.all[v]).collect();
+                let h = hits(&l.curve, l.range, &wall, &lines[d].bounds, s);
+                let mut found = settled(l, &h, &ends, &|x| wall.off(x) <= merge, merge);
+                found.extend(ends);
                 for x in found {
                     let near = |l: &Line| l.curve.point(l.curve.nearest(x, l.range[0], l.range[1])).dist(x) <= merge;
                     if near(&lines[e]) && near(&lines[d]) {
@@ -304,20 +299,23 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
     Arrangement { points: points.all, pieces, faces: faces.into_iter().map(|f| f.0).collect(), boxes, lost }
 }
 
-/// Where a curve meets a face. Where it touches it for a stretch, a corner drawn in that stretch is the place, if it is on both.
 fn strike(l: &Line, r: &Region, within: &Bounds, places: &[V3], s: &Search) -> (Vec<V3>, bool) {
-    let merge = s.tol.merge;
     let h = hits(&l.curve, l.range, &Field::of(&r.surface), within, s);
+    (settled(l, &h, places, &|x| meets(r, x, s.tol.merge), s.tol.merge), !h.along.is_empty())
+}
+
+/// Where a curve meets what `on` tells of. Where it touches that for a stretch, a corner drawn in the stretch is the place.
+fn settled(l: &Line, h: &Hits, places: &[V3], on: &dyn Fn(V3) -> bool, merge: Real) -> Vec<V3> {
     let place = |(&t, over): (&Real, &[Real; 2])| {
         let x = l.curve.point(t);
-        let on = |p: V3| l.curve.point(l.curve.nearest(p, over[0], over[1])).dist(p) <= merge && meets(r, p, merge);
         let part = l.curve.bounds(over[0], over[1]);
         if part.diagonal() <= merge {
             return x;
         }
-        places.iter().copied().filter(|&p| part.grow(merge).has(p) && on(p)).min_by(|p, q| p.dist(x).total_cmp(&q.dist(x))).unwrap_or(x)
+        let here = |p: V3| part.grow(merge).has(p) && l.curve.point(l.curve.nearest(p, over[0], over[1])).dist(p) <= merge && on(p);
+        places.iter().copied().filter(|&p| here(p)).min_by(|p, q| p.dist(x).total_cmp(&q.dist(x))).unwrap_or(x)
     };
-    (h.at.iter().zip(&h.over).map(place).filter(|&x| meets(r, x, merge)).collect(), !h.along.is_empty())
+    h.at.iter().zip(&h.over).map(place).filter(|&x| on(x)).collect()
 }
 
 fn meets(r: &Region, x: V3, merge: Real) -> bool {
