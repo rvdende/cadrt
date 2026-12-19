@@ -94,8 +94,17 @@ fn bend(near: &Near, e: usize) -> Made<Real> {
         return Ok(ZERO);
     }
     let edge = &near.parts.edges[e];
-    let size = near.bounds.diagonal();
-    let turn = |t: Real| -near.out(u[1].0, edge.curve.point(t)).dot(near.into(u[0].0, e, u[0].1, t)) * size;
+    // A face that is out of place by a length turns by that over the radius that it bends with.
+    let turn = |t: Real| {
+        let p = edge.curve.point(t);
+        let way = near.into(u[0].0, e, u[0].1, t);
+        let bends = u.iter().map(|x| {
+            let s = &near.parts.faces[x.0].surface;
+            s.bend(s.invert(p, None), way).abs()
+        });
+        let tight = bends.fold(ONE / near.bounds.diagonal(), Real::max);
+        -near.out(u[1].0, p).dot(way) / tight
+    };
     let merge = near.tol.merge;
     let above = near.within(edge.range, [-merge, INFINITY], &turn);
     let below = near.within(edge.range, [-INFINITY, merge], &turn);

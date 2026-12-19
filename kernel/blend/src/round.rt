@@ -118,9 +118,21 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing) -> Made<Vec<P
         draw(&near, up > 0.0, &mut d)?;
         let a = arrange(&d.candidates(), &Search::new(near.tol));
         let ways = roll.ways(&a, &d);
+        let at = |w: &(usize, Vec<Origin>), e: usize| creases.near.users[e].iter().all(|u| w.1.contains(&Origin::Face(u.0)));
+        let all = chosen.iter().all(|&e| ways.iter().any(|w| at(w, e)));
+        // The ball goes where it can from the edges: ways that it cannot come to from there are others'.
+        let (mut ways, mut rest): (Vec<_>, Vec<_>) = ways.into_iter().partition(|w| !all || chosen.iter().any(|&e| at(w, e)));
+        loop {
+            let ends: std::collections::BTreeSet<usize> = ways.iter().flat_map(|w| a.pieces[w.0].ends).collect();
+            let (on, off): (Vec<_>, Vec<_>) = rest.into_iter().partition(|w: &(usize, Vec<Origin>)| a.pieces[w.0].ends.iter().any(|v| ends.contains(v)));
+            rest = off;
+            if on.is_empty() {
+                break;
+            }
+            ways.extend(on);
+        }
+        ways.sort_by_key(|w| w.0);
         let reach: Vec<Bounds> = ways.iter().map(|w| a.pieces[w.0].bounds().grow(r + near.tol.merge)).collect();
-        let rolls = |e: &usize| ways.iter().any(|w| creases.near.users[*e].iter().all(|u| w.1.contains(&Origin::Face(u.0))));
-        let all = chosen.iter().all(rolls);
         let wanted = |f: usize| reach.iter().any(|b| b.meets(&near.regions[f].bounds())) || !all && smooth(f).iter().any(|&g| kept[g]);
         let more: Vec<usize> = (0..kept.len()).filter(|&f| heeded[f] && !kept[f] && wanted(f)).collect();
         if more.is_empty() {
