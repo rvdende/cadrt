@@ -121,6 +121,15 @@ impl Sheet {
                     };
                 }
             }
+            // At a pole no step along its row moves the point, so one that went all the way there could not turn about it.
+            for way in 0..2 {
+                let (x, dx) = if way == 0 { (q.x, step.x) } else { (q.y, step.y) };
+                let end = if dx > 0.0 { 1 } else { 0 };
+                let left = (self.s.range(way)[end] - x).abs();
+                if self.poles[way][end].is_some() && dx.abs() > HALF * left {
+                    step = step * (HALF * left / dx.abs());
+                }
+            }
             let mut next = self.into_range(q + step);
             let mut ahead = self.s.patch(next.x, next.y, 2);
             let mut there = ahead.p.dist(p);
