@@ -412,11 +412,35 @@ impl Region {
             }
             if !found.is_empty() {
                 found.sort_by(|a, b| b.0.total_cmp(&a.0));
+                found[0] = self.deeper(found[0]);
                 return found.into_iter().map(|f| f.1).collect();
             }
         }
         // All of it is thinner than the rows are apart. Beside an edge there is some of it, however near the next one is.
-        self.lines.iter().filter(|s| s.path.is_some()).find_map(|s| self.flank(*s, &|x, _| self.side(x) == Side::In)).map_or(Vec::new(), |x| vec![self.params(x)])
+        self.lines.iter().filter(|s| s.path.is_some()).find_map(|s| self.flank(*s, &|x, _| self.side(x) == Side::In)).map_or(Vec::new(), |x| {
+            let q = self.params(x);
+            let d = self.nearest_edge(self.surface.point(q)).map_or(INFINITY, |e| e.0);
+            vec![self.deeper((d, q)).1]
+        })
+    }
+
+    /// A point of the region as far again from its nearest edge, and so on while that is farther from every edge and nearer
+    /// to one than the edges are drawn: where a region is that thin, what lies between them as drawn may all be at one.
+    fn deeper(&self, from: (Real, V2)) -> (Real, V2) {
+        let mut best = from;
+        let drawn = self.bounds().diagonal() * DRAWN;
+        while best.0 < drawn {
+            let p = self.surface.point(best.1);
+            let Some((d, [i, j], t)) = self.nearest_edge(p) else { return best };
+            let x = p + (p - self.loops[i][j].curve.point(t));
+            let q = self.surface.invert(x, Some(best.1));
+            let there = self.nearest_edge(self.surface.point(q)).map_or(ZERO, |e| e.0);
+            if !(there > d) || self.side(self.chart.of(q)) != Side::In {
+                return best;
+            }
+            best = (there, q);
+        }
+        best
     }
 
     /// A point to the left of a step of an edge, the farthest of those tried that is found good with the one opposite. The
