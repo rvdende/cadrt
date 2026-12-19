@@ -5,10 +5,11 @@
 #![targets("x86_64-linux")]
 
 mod pass;
-mod screw;
+mod rounded;
 mod walls;
 
-pub use screw::Screw;
+pub use make::Screw;
+pub use rounded::rounded;
 
 use brep::{Body, Made, Parts};
 use geom::{Affine, Bounds};

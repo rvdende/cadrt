@@ -9,6 +9,8 @@ mod engine;
 #[cfg(test)]
 mod make;
 #[cfg(test)]
+mod path;
+#[cfg(test)]
 mod shape;
 #[cfg(test)]
 mod swept;

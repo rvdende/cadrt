@@ -3,16 +3,20 @@
 #![targets("x86_64-linux")]
 
 mod cover;
+mod path;
 mod primitive;
 mod profile;
+mod screw;
 mod sweep;
 mod tube;
 
 pub use cover::{cover, room};
+pub use path::{along, Law, Step, Way};
 pub use primitive::{ball, block, cone, cylinder, torus};
 pub use profile::{arc, area, circle, elliptic, line, polygon, rectangle, spline, Wire};
-pub use sweep::{between, carried, extrude, extrude_sheet, flat, helical, loft, meridian, pyramid, revolve, revolve_sheet, screw, sheet, spun, trail, Known, Motion};
-pub use tube::Tube;
+pub use screw::Screw;
+pub use sweep::{between, extrude, extrude_sheet, flat, helical, loft, meridian, pyramid, revolve, revolve_sheet, screw, sheet, spun, trail, Motion};
+pub use tube::{Leg, Tube};
 
 pub use brep::{Made, Refusal};
 

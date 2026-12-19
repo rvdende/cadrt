@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::tol::noise;
 use numeric::{Elementary, ONE, Real, Tol, TWO, ZERO};
-use crate::{invalid, tube::outward, tube::starts, Made, Tube, Wire};
+use crate::{along, invalid, tube::outward, tube::starts, Leg, Law, Made, Screw, Step, Tube, Wire};
 use brep::{Body, Parts, Path, Use};
 use geom::{Affine, Frame, V3};
 use nurbs::{lift, skin_fit, BSurface, Section, H};
 use shape::{revolved, Curve, Surface, TURN};
 
 pub type Motion<'a> = dyn Fn(Real) -> [Affine; 3] + 'a;
-
-pub type Known<'a> = dyn Fn(&Path) -> Option<Surface> + 'a;
 
 pub fn extrude(w: &Wire, by: V3) -> Made<Body> {
     slide(w, by)?.body()
@@ -68,9 +66,7 @@ fn ruled(w: &Wire, top: &Wire) -> Tube {
     let rails = w.posts().into_iter().zip(&top.loops).map(up).collect();
     Tube {
         first: w.loops.clone(),
-        last: Some(top.loops.clone()),
-        rails,
-        sides,
+        legs: vec![Leg { rails, sides, last: Some(top.loops.clone()) }],
         caps: [Surface::Plane(w.frame), Surface::Plane(top.frame)],
         outer: w.outer.clone(),
     }
@@ -271,7 +267,7 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
     let cap = Surface::Plane(Frame::toward(w.frame.o, f.y, f.x));
     let capped = Surface::Plane(Frame::toward(end.frame.o, turn.vector(f.y), turn.vector(f.x)));
     let last = if round { None } else { Some(end.loops) };
-    Ok(Tube { first: w.loops, last, rails, sides, caps: [cap, capped], outer: w.outer })
+    Ok(Tube { first: w.loops, legs: vec![Leg { rails, sides, last }], caps: [cap, capped], outer: w.outer })
 }
 
 /// What a curve is, going only by how far it is from the axis of `f` and how high, where that is a line or an arc. The curve
@@ -346,42 +342,6 @@ pub fn spun(p: &Path, f: &Frame, angle: Real, fine: Tol) -> Option<Surface> {
     }
 }
 
-pub fn carried(w: &Wire, breaks: &[Real], motion: &Motion, known: &Known, tol: Real) -> Made<Body> {
-    let (start, end) = (breaks[0], breaks[breaks.len() - 1]);
-    let speed = motion(start);
-    let first = speed[0];
-    let onward = |m: &[Affine; 3]| {
-        let z = m[0].normal(w.frame.z);
-        w.side(&|p| (m[1].vector(p) + m[1].t).dot(z) * (end - start), -tol)
-    };
-    let up = onward(&speed);
-    if up.is_none() || onward(&motion(end)) != up {
-        return invalid("the profile does not keep moving out of its plane to one side");
-    }
-    let w = if up == Some(true) { w.clone() } else { Wire { frame: w.frame.flipped(), ..w.reversed() } };
-    let mut rails = Vec::new();
-    let mut sides = Vec::new();
-    for l in &w.loops {
-        let mut r = Vec::new();
-        let mut s = Vec::new();
-        for p in l {
-            r.push(Some((trail(p.from(), breaks, motion, tol), [start, end])));
-            let side = known(p).unwrap_or_else(|| sheet(p, breaks, motion, tol));
-            let x = p.middle();
-            let flip = outward(&p.moved(&first), &side, speed[1].vector(x) + speed[1].t);
-            s.push(Some((side, flip)));
-        }
-        rails.push(r);
-        sides.push(s);
-    }
-    if let Some(open) = torn(&sides, &w.posts()) {
-        return carried(&w.halved(&open), breaks, motion, known, tol);
-    }
-    let (low, high) = (w.moved(&first), w.moved(&motion(end)[0]));
-    let caps = [Surface::Plane(low.frame), Surface::Plane(high.frame)];
-    Tube { first: low.loops, last: Some(high.loops), rails, sides, caps, outer: w.outer }.body()
-}
-
 /// The way of a point that is carried.
 pub fn trail(p: V3, breaks: &[Real], motion: &Motion, tol: Real) -> Curve {
     Curve::spline(nurbs::fit(breaks, tol, &|t| carry(&motion(t), lift(p, 1.0))))
@@ -401,11 +361,15 @@ pub fn sheet(p: &Path, breaks: &[Real], motion: &Motion, tol: Real) -> Surface {
         }
         rows
     };
-    Surface::spline(skin_fit(c.degree, &c.knots, breaks, tol, &net))
+    let s = skin_fit(c.degree, &c.knots, breaks, tol, &net);
+    match flat(&s.points.iter().map(|&h| nurbs::drop(h)).collect::<Vec<V3>>(), tol) {
+        Some(f) => Surface::Plane(f),
+        None => Surface::spline(s),
+    }
 }
 
 /// The closed curves whose side does not close smoothly. Such a side needs two rails, so its curve has to be cut.
-fn torn(sides: &[Vec<Option<(Surface, bool)>>], posts: &[Vec<V3>]) -> Option<Vec<bool>> {
+pub fn torn(sides: &[Vec<Option<(Surface, bool)>>], posts: &[Vec<V3>]) -> Option<Vec<bool>> {
     let open = |s: &Option<(Surface, bool)>| s.as_ref().is_some_and(|s| s.0.periods().iter().all(|p| p.is_none()));
     let out: Vec<bool> = sides.iter().zip(posts).map(|(l, p)| p.len() == 1 && open(&l[0])).collect();
     if out.contains(&true) { Some(out) } else { None }
@@ -444,18 +408,5 @@ pub fn screw(w: &Wire, axis: &Frame, rise: Real, angle: Real) -> Made<Body> {
     if rise.abs() * angle <= w.tol().merge {
         return revolve(w, axis, angle);
     }
-    let motion = helical(*axis, rise);
-    let b = w.bounds();
-    let off = |p: V3| (p - axis.o).cross(axis.z).norm();
-    let far = b.corners().iter().map(|&p| off(p)).fold(ZERO, Real::max);
-    let size = (TWO * far).hypot(rise.abs() * angle + b.diagonal());
-    let tol = numeric::Tol::of(size, b.reach() + size).fit;
-    if w.loops.iter().flatten().any(|p| off(p.from()) <= tol && off(p.middle()) <= tol && off(p.to()) <= tol) {
-        return invalid("an edge of the profile lies on the axis");
-    }
-    let known = |p: &Path| {
-        let along = p.curve.is_line() && (p.to() - p.from()).cross(axis.z).norm() <= tol;
-        if along { Some(Surface::Cylinder { f: *axis, r: off(p.from()) }) } else { None }
-    };
-    carried(w, &[0.0, angle], &motion, &known, tol)
+    along(w, &[Step::Screw(Screw::helix(axis, angle, rise * angle), w.frame.o)], &Law::PLAIN)
 }

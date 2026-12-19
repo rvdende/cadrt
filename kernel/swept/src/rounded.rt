@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, Real, TWO};
+use brep::{Body, Made, Path};
+use geom::{Affine, Frame, V3};
+use make::{Law, Step, Way, Wire};
+
+/// What a region passes through that is carried along a way, and turned about each corner from one heading to the next.
+pub fn rounded(w: &Wire, way: &[Step]) -> Made<Body> {
+    let laid = Way::new(w, way, &Law::PLAIN, false)?;
+    let mut parts = Vec::new();
+    let mut from = 0;
+    for &(k, o, [a, b]) in &laid.corners {
+        parts.push(laid.body(from..k + 1)?);
+        from = k + 1;
+        let z = a.cross(b);
+        let side = b.cross(z).unit();
+        let angle = z.norm().atan2(a.dot(b));
+        // The section that sets out again is turned back, each side of the axis on its own.
+        let next = laid.section(k + 1);
+        for out in [side, -side] {
+            if let Some(part) = half(&next, o, out, b)? {
+                let axis = Frame::on(o, -z.unit());
+                parts.push(make::revolve(&part, &axis, angle)?);
+            }
+        }
+    }
+    if from < laid.stretches() {
+        parts.push(laid.body(from..laid.stretches())?);
+    }
+    let all: Vec<&Body> = parts.iter().collect();
+    engine::join(&all)
+}
+
+/// The part of a region on the side of a line in its plane, through `o`, that `out` points to.
+fn half(w: &Wire, o: V3, out: V3, up: V3) -> Made<Option<Wire>> {
+    let around = w.bounds();
+    let far = TWO * (around.diagonal() + around.middle().dist(o));
+    let tol = w.tol().merge;
+    let reach = |k: Real| w.side(&|p| (p - o).dot(out) * k, -tol);
+    match reach(1.0) {
+        Some(true) => return Ok(Some(w.clone())),
+        Some(false) => return Ok(None),
+        None => {}
+    }
+    let slab = make::extrude(w, up * far)?;
+    let f = Frame::toward(o, up, out);
+    let room = make::block(&f.at(f.point(0.0, -far, -far)), [far, far * TWO, far * TWO])?;
+    let kept = engine::common(&[&slab, &room])?;
+    let floor = Affine::from(&f);
+    let mut loops = Vec::new();
+    for k in 0..kept.faces().len() {
+        let border = kept.paths(k);
+        let flat = |p: &Path| [p.from(), p.middle(), p.to()].iter().all(|&x| (x - o).dot(up).abs() <= tol);
+        if border.iter().flatten().all(flat) {
+            loops.extend(border.iter().map(|l| l.iter().map(|p| p.moved(&floor)).collect()));
+        }
+    }
+    Ok(Some(Wire::on(&f, loops)?))
+}

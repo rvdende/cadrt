@@ -6,12 +6,18 @@ use geom::V3;
 use shape::{Curve, Surface};
 
 #[derive(Drop)]
-pub struct Tube {
-    pub first: Vec<Vec<Path>>,
-    pub last: Option<Vec<Vec<Path>>>,
+pub struct Leg {
     pub rails: Vec<Vec<Option<(Curve, [Real; 2])>>>,
     /// With each side, whether its normal points into the solid.
     pub sides: Vec<Vec<Option<(Surface, bool)>>>,
+    /// Where it ends, if not where the first leg starts.
+    pub last: Option<Vec<Vec<Path>>>,
+}
+
+#[derive(Drop)]
+pub struct Tube {
+    pub first: Vec<Vec<Path>>,
+    pub legs: Vec<Leg>,
     pub caps: [Surface; 2],
     pub outer: Vec<usize>,
 }
@@ -26,73 +32,79 @@ impl Tube {
 
     /// Draws the sides, and gives back the loops of the two ends.
     fn draw(&self, b: &mut Parts) -> [Vec<Vec<Vec<Use>>>; 2] {
-        let round = self.last.is_none();
+        let closed = self.legs[self.legs.len() - 1].last.is_none();
+        let round = closed && self.legs.len() == 1;
         let mut cap: [Vec<Vec<Vec<Use>>>; 2] = [vec![Vec::new(); self.first.len()], vec![Vec::new(); self.first.len()]];
         for (i, l) in self.first.iter().enumerate() {
             let n = l.len();
-            let m = self.rails[i].len();
-            let low: Vec<usize> = starts(l, m).into_iter().map(|p| b.vertex(p)).collect();
-            let high: Vec<usize> = match &self.last {
-                None => low.clone(),
-                Some(last) => {
-                    let ends = starts(&last[i], m);
-                    let place = |j: usize| if self.rails[i][j].is_none() { None } else { Some(ends[j]) };
-                    (0..m).map(|j| place(j).map_or(low[j], |p| b.vertex(p))).collect()
-                }
-            };
-            let ring = m == 1 && self.sides[i][0].as_ref().is_some_and(|(s, _)| s.periods().iter().any(|p| p.is_some()));
-            let rails: Vec<Option<usize>> = (0..m)
-                .map(|j| match &self.rails[i][j] {
-                    Some((c, r)) if !(ring && !round) => Some(b.edge(c.clone(), *r, [low[j], high[j]])),
-                    _ => None,
-                })
-                .collect();
-            let mut bottoms = Vec::new();
-            let mut tops = Vec::new();
-            for (j, p) in l.iter().enumerate() {
-                let k = (j + 1) % m;
-                if round {
-                    if let Some((s, flip)) = &self.sides[i][j] {
-                        let mut loops = Vec::new();
-                        if let Some(e) = rails[k] {
-                            loops.push(vec![Use { edge: e, along: true }]);
+            let m = self.legs[0].rails[i].len();
+            let start: Vec<usize> = starts(l, m).into_iter().map(|p| b.vertex(p)).collect();
+            let foot: Vec<Use> =
+                if round { Vec::new() } else { l.iter().enumerate().map(|(j, p)| b.path(p, start[j], start[(j + 1) % m])).collect() };
+            let (mut low, mut bottoms) = (start.clone(), foot.clone());
+            for leg in &self.legs {
+                let (rails, sides) = (&leg.rails[i], &leg.sides[i]);
+                let high: Vec<usize> = match &leg.last {
+                    None => start.clone(),
+                    Some(last) => {
+                        let ends = starts(&last[i], m);
+                        (0..m).map(|j| if rails[j].is_none() { low[j] } else { b.vertex(ends[j]) }).collect()
+                    }
+                };
+                let ring = m == 1 && sides[0].as_ref().is_some_and(|(s, _)| s.periods().iter().any(|p| p.is_some()));
+                let rails: Vec<Option<usize>> = (0..m)
+                    .map(|j| match &rails[j] {
+                        Some((c, r)) if !(ring && !round) => Some(b.edge(c.clone(), *r, [low[j], high[j]])),
+                        _ => None,
+                    })
+                    .collect();
+                let mut tops = Vec::with_capacity(n);
+                for j in 0..n {
+                    let k = (j + 1) % m;
+                    if round {
+                        if let Some((s, flip)) = &sides[j] {
+                            let mut loops = Vec::new();
+                            if let Some(e) = rails[k] {
+                                loops.push(vec![Use { edge: e, along: true }]);
+                            }
+                            if let Some(e) = rails[j] {
+                                loops.push(vec![Use { edge: e, along: false }]);
+                            }
+                            b.face(s.clone(), *flip, loops);
                         }
-                        if let Some(e) = rails[j] {
-                            loops.push(vec![Use { edge: e, along: false }]);
+                        continue;
+                    }
+                    let bottom = bottoms[j];
+                    let top = match &leg.last {
+                        _ if sides[j].is_none() => bottom,
+                        None => foot[j],
+                        Some(last) => b.path(&last[i][j], high[j], high[k]),
+                    };
+                    tops.push(top);
+                    if let Some((s, flip)) = &sides[j] {
+                        let back = Use { along: !top.along, ..top };
+                        let mut loops = vec![vec![bottom]];
+                        if ring {
+                            loops.push(vec![back]);
+                        } else {
+                            if let Some(e) = rails[k] {
+                                loops[0].push(Use { edge: e, along: true });
+                            }
+                            loops[0].push(back);
+                            if let Some(e) = rails[j] {
+                                loops[0].push(Use { edge: e, along: false });
+                            }
                         }
                         b.face(s.clone(), *flip, loops);
                     }
-                    continue;
                 }
-                let bottom = b.path(p, low[j], low[k]);
-                let still = self.sides[i][j].is_none();
-                let top = match &self.last {
-                    Some(last) if !still => b.path(&last[i][j], high[j], high[k]),
-                    _ => bottom,
-                };
-                bottoms.push(bottom);
-                tops.push(top);
-                if let Some((s, flip)) = &self.sides[i][j] {
-                    let back = Use { along: !top.along, ..top };
-                    let mut loops = vec![vec![bottom]];
-                    if ring {
-                        loops.push(vec![back]);
-                    } else {
-                        if let Some(e) = rails[k] {
-                            loops[0].push(Use { edge: e, along: true });
-                        }
-                        loops[0].push(back);
-                        if let Some(e) = rails[j] {
-                            loops[0].push(Use { edge: e, along: false });
-                        }
-                    }
-                    b.face(s.clone(), *flip, loops);
-                }
+                low = high;
+                bottoms = tops;
             }
-            if !round {
-                let back: Vec<Use> = bottoms.iter().rev().map(|u| Use { edge: u.edge, along: !u.along }).collect();
+            if !closed {
+                let back: Vec<Use> = foot.iter().rev().map(|u| Use { edge: u.edge, along: !u.along }).collect();
                 cap[0][self.outer[i]].push(back);
-                cap[1][self.outer[i]].push(tops);
+                cap[1][self.outer[i]].push(bottoms);
             }
         }
         cap
@@ -101,7 +113,7 @@ impl Tube {
     pub fn body(self) -> Made<Body> {
         let mut b = Parts::new();
         let [first, last] = self.draw(&mut b);
-        if self.last.is_some() {
+        if self.legs[self.legs.len() - 1].last.is_some() {
             let [low, high] = self.caps;
             for (f, l) in first.into_iter().zip(last).filter(|x| !x.0.is_empty()) {
                 b.face(low.clone(), true, f);

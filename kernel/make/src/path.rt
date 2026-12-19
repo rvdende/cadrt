@@ -1,0 +1,493 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::cheb::{pieces, smooth, Piece, Rule};
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, Tol, TWO, ZERO};
+use crate::sweep::torn;
+use crate::{between, invalid, sheet, trail, tube::outward, Leg, Made, Screw, Tube, Wire};
+use brep::{Body, Path};
+use geom::{Affine, Bounds, Frame, V3};
+use shape::{Curve, Surface};
+
+/// A stretch of the way that a section goes.
+#[derive(Clone, Drop)]
+pub enum Step {
+    Along(Path),
+    /// A motion, and the point that it carries along the way.
+    Screw(Screw, V3),
+}
+
+/// What becomes of a section on its way, in proportion to how far it has gone: it turns about the way by `twist` in all, and
+/// ends `scale` times as large.
+#[derive(Clone, Copy)]
+pub struct Law {
+    pub twist: Real,
+    pub scale: Real,
+}
+
+impl Law {
+    pub const PLAIN: Law = Law { twist: ZERO, scale: ONE };
+
+    fn plain(&self) -> bool {
+        self.twist == 0.0 && self.scale == 1.0
+    }
+}
+
+impl Step {
+    fn curve(&self, tol: Tol) -> Option<Path> {
+        match self {
+            Step::Along(p) => Some(p.clone()),
+            Step::Screw(m, from) => m.trail(*from, tol).map(|(curve, range)| Path { curve, range, along: true }),
+        }
+    }
+
+    fn room(&self, far: Real) -> Bounds {
+        match self {
+            Step::Along(p) => p.bounds().grow(far),
+            Step::Screw(m, from) => m.room(&Bounds::of(&[*from]).grow(far)),
+        }
+    }
+
+    /// The stretches of it that a fit can follow: a spline is cut where its curvature jumps.
+    fn parts(&self) -> Vec<Step> {
+        let Step::Along(p) = self else { return vec![self.clone()] };
+        let Curve::Spline(c) = &p.curve else { return vec![self.clone()] };
+        let sharp = |t: &Real| c.knots.iter().filter(|k| **k == *t).count() + 1 >= c.degree;
+        let mut cuts = vec![p.range[0]];
+        cuts.extend(p.breaks().into_iter().filter(|t| *t > p.range[0] && *t < p.range[1] && sharp(t)));
+        cuts.push(p.range[1]);
+        let mut out: Vec<Step> = cuts
+            .windows(2)
+            .map(|w| Step::Along(Path { curve: Curve::spline(c.between(w[0], w[1])), range: [w[0], w[1]], along: p.along }))
+            .collect();
+        if !p.along {
+            out.reverse();
+        }
+        out
+    }
+}
+
+/// What carries a section along one stretch, with the maps of the section to where it starts and where it ends.
+#[derive(Drop)]
+enum Go {
+    /// Straight, by `by`, cut off aslant or made larger at its ends.
+    Line { ends: [Affine; 2], by: V3, even: bool },
+    Screw(Screw),
+    Track(Track),
+}
+
+/// A curve with the frame that goes along it without turning about it.
+#[derive(Drop)]
+struct Track {
+    path: Path,
+    /// Each with where it starts, the way that its frames are drawn from, and the turn up to there.
+    spans: Vec<(Real, V3, Affine)>,
+    /// How far the frame without a turn has turned about the curve against the frames drawn.
+    angle: Vec<Piece>,
+    long: Vec<Piece>,
+    before: Real,
+    whole: Real,
+    law: Law,
+}
+
+fn value(pieces: &[Piece], t: Real) -> Real {
+    let k = pieces.partition_point(|p| p.range[1] < t).min(pieces.len() - 1);
+    pieces[k].value(t)
+}
+
+fn rates(path: &Path, t: Real) -> [V3; 3] {
+    let j = path.curve.jet(t, 3);
+    if path.along { [j[1], j[2], j[3]] } else { [-j[1], j[2], -j[3]] }
+}
+
+impl Track {
+    /// The range is that of `along`: a path that goes against its curve is followed from its end.
+    fn place(&self, u: Real) -> Real {
+        place(&self.path, u)
+    }
+
+    fn new(path: &Path, law: Law, before: Real, whole: Real, fit: Real) -> Option<Track> {
+        let rule = Rule::new();
+        let range = path.range;
+        let ahead = |u: Real| rates(path, place(path, u))[0].unit();
+        let mut todo: Vec<[Real; 2]> = turned(path).windows(2).map(|w| [w[0], w[1]]).rev().collect();
+        let mut spans: Vec<(Real, V3, Affine)> = Vec::new();
+        let mut cuts = vec![range[0]];
+        let mut ways = Vec::new();
+        while let Some([a, b]) = todo.pop() {
+            let mid = HALF * (a + b);
+            let t = ahead(mid);
+            // Off the curve's heading by a third of a right angle or more all along, so that a frame can be drawn from it.
+            if !rule.within([a, b], [HALF, INFINITY], numeric::tol::PART, &|u| ahead(u).dot(t)) {
+                if b - a <= (range[1] - range[0]) * numeric::tol::PART {
+                    return None;
+                }
+                todo.push([mid, b]);
+                todo.push([a, mid]);
+                continue;
+            }
+            let bend = t.cross(rates(path, place(path, mid))[1]);
+            let way = match path.curve.plane() {
+                Some(f) => f.z,
+                None if bend.norm() > 0.0 => bend.unit(),
+                None => Frame::on(V3::ZERO, t).x,
+            };
+            ways.push(way);
+            cuts.push(b);
+        }
+        let way = |u: Real| ways[cuts[1..].partition_point(|b| *b < u).min(ways.len() - 1)];
+        let spin = |u: Real| {
+            let [c, d, _] = rates(path, place(path, u));
+            let v = c.norm();
+            let (t, a) = (c / v, way(u));
+            let turn = t.cross(d) / v;
+            -a.dot(t) * a.dot(turn) / a.cross(t).norm2()
+        };
+        let size = path.bounds().diagonal();
+        let angle = Piece::sums(&pieces(&rule, &cuts, fit / size, &|_, _| false, &|u| smooth(spin(u))));
+        let long = Piece::sums(&pieces(&rule, &cuts, fit, &|_, _| false, &|u| smooth(rates(path, place(path, u))[0].norm())));
+        let mut out = Track { path: path.clone(), spans: Vec::new(), angle, long, before, whole, law };
+        let mut turn = Affine::IDENTITY;
+        for (k, &w) in ways.iter().enumerate() {
+            spans.push((cuts[k], w, turn));
+            turn = out.within(&spans[k], cuts[k], cuts[k + 1]);
+        }
+        out.spans = spans;
+        Some(out)
+    }
+
+    /// The turn from the start, for a place in a span that begins at `from`.
+    fn within(&self, span: &(Real, V3, Affine), from: Real, u: Real) -> Affine {
+        let frame = |u: Real| {
+            let t = rates(&self.path, self.place(u))[0];
+            Frame::toward(V3::ZERO, t, span.1.cross(t))
+        };
+        let f = frame(u);
+        let about = Affine::turn(V3::ZERO, f.z, value(&self.angle, u) - value(&self.angle, from));
+        about.after(&Affine::onto(&f)).after(&Affine::from(&frame(from))).after(&span.2)
+    }
+
+    fn breaks(&self) -> Vec<Real> {
+        let mut out: Vec<Real> = self.spans.iter().map(|s| s.0).chain(turned(&self.path)).collect();
+        out.sort_by(|a, b| a.total_cmp(b));
+        out.dedup();
+        out
+    }
+
+    /// Where the section is, and how fast it goes there, over the path's own range.
+    fn motion(&self, u: Real) -> [Affine; 3] {
+        let k = self.spans.partition_point(|s| s.0 <= u).max(1) - 1;
+        let still = self.within(&self.spans[k], self.spans[k].0, u);
+        let x = self.path.curve.point(self.place(u));
+        let [c1, c2, c3] = rates(&self.path, self.place(u));
+        let v = c1.norm();
+        let t = c1 / v;
+        let dv = t.dot(c2);
+        let dt = (c2 - t * dv) / v;
+        let ddv = t.dot(c3) + v * dt.norm2();
+        let ddt = (c3 - dt * (TWO * dv) - t * ddv) / v;
+        let part = (self.before + value(&self.long, u)) / self.whole;
+        let (twist, grow) = (self.law.twist / self.whole, (self.law.scale - ONE) / self.whole);
+        let here = [ONE + grow * self.whole * part, grow * v, grow * dv];
+        let was = ONE + grow * self.before;
+        let turn = Affine::turn(V3::ZERO, t, self.law.twist * part - twist * self.before).after(&still);
+        let w = t.cross(dt) + t * (twist * v);
+        let dw = t.cross(ddt) + t * (twist * dv) + dt * (twist * v);
+        let o = self.path.from();
+        let columns = |f: &dyn Fn(V3) -> V3, x: V3| {
+            let m = Affine { x: f(turn.x), y: f(turn.y), z: f(turn.z), t: V3::ZERO };
+            Affine { t: x - m.vector(o), ..m }
+        };
+        let [k0, k1, k2] = here.map(|k| k / was);
+        [
+            columns(&|q| q * k0, x),
+            columns(&|q| q * k1 + w.cross(q) * k0, c1),
+            columns(&|q| q * k2 + w.cross(q) * (TWO * k1) + (dw.cross(q) + w.cross(w.cross(q))) * k0, c2),
+        ]
+    }
+}
+
+fn place(path: &Path, u: Real) -> Real {
+    if path.along { u } else { path.range[0] + path.range[1] - u }
+}
+
+fn turned(path: &Path) -> Vec<Real> {
+    let mut out: Vec<Real> = path.breaks().into_iter().map(|t| place(path, t)).collect();
+    if !path.along {
+        out.reverse();
+    }
+    out
+}
+
+impl Go {
+    fn ends(&self) -> [Affine; 2] {
+        match self {
+            Go::Line { ends, .. } => *ends,
+            Go::Screw(m) => [Affine::IDENTITY, m.at(1.0)],
+            Go::Track(m) => m.path.range.map(|u| m.motion(u)[0]),
+        }
+    }
+
+    fn rail(&self, p: V3, tol: Tol) -> Option<(Curve, [Real; 2])> {
+        match self {
+            Go::Line { ends, .. } => Some(Curve::segment(ends[0].point(p), ends[1].point(p))),
+            Go::Screw(m) => m.trail(p, tol),
+            Go::Track(m) => Some((trail(p, &m.breaks(), &|u| m.motion(u), tol.fit), m.path.range)),
+        }
+    }
+
+    fn side(&self, p: &Path, tol: Tol) -> Option<Surface> {
+        match self {
+            Go::Line { ends, by, even } => {
+                // What a section sweeps that keeps its size goes on past its ends, unless it is a spline.
+                let plain = if *even { Some(between(p, &p.moved(&Affine::shift(*by)), tol.merge)) } else { None };
+                match plain {
+                    Some(s) if !matches!(s, Surface::Spline(_)) => Some(s),
+                    _ => Some(between(&p.moved(&ends[0]), &p.moved(&ends[1]), tol.merge)),
+                }
+            }
+            Go::Screw(m) => {
+                let stays = m.rise == 0.0 && [p.from(), p.middle(), p.to()].iter().all(|&x| m.trail(x, tol).is_none());
+                if stays { None } else { Some(m.sheet(p, tol)) }
+            }
+            Go::Track(m) => Some(sheet(p, &m.breaks(), &|u| m.motion(u), tol.fit)),
+        }
+    }
+
+    /// Which way the curve of a section sets out.
+    fn onward(&self, x: V3) -> V3 {
+        match self {
+            Go::Line { by, .. } => *by,
+            Go::Screw(m) => m.twist().at(x),
+            Go::Track(m) => {
+                let d = m.motion(m.path.range[0])[1];
+                d.point(x)
+            }
+        }
+    }
+
+    /// Whether every point of the section goes on to the side that its plane shows, all the way.
+    fn unfolds(&self, w: &Wire, tol: Tol) -> bool {
+        let rule = Rule::new();
+        let least = |go: &dyn Fn(V3) -> Real| {
+            w.loops.iter().flatten().fold(INFINITY, |m, p| m.min(rule.extent(p.range, tol.fit, &|t| go(p.curve.point(t)))[0]))
+        };
+        match self {
+            Go::Line { ends, by, .. } => {
+                let d = by.unit();
+                d.dot(w.frame.z) > 0.0 && least(&|x| (ends[1].point(x) - ends[0].point(x)).dot(d)) > tol.merge
+            }
+            Go::Screw(m) => {
+                let far = if m.angle == 0.0 { m.rise } else { m.angle };
+                let go = m.twist();
+                let spins = |p: &Path| [p.from(), p.middle(), p.to()].iter().all(|&x| go.at(x).dist(m.axis.z * m.rise) <= tol.merge);
+                let wound = m.angle > 0.0 && m.rise != 0.0 && w.loops.iter().flatten().any(spins);
+                !wound && far > 0.0 && w.side(&|x| go.at(x).dot(w.frame.z), -tol.merge) == Some(true)
+            }
+            Go::Track(m) => {
+                let long = m.path.range[1] - m.path.range[0];
+                let slowest = |u: Real| {
+                    let [a, d, _] = m.motion(u);
+                    let z = a.normal(w.frame.z).unit();
+                    least(&|x| d.point(x).dot(z)) * long
+                };
+                m.breaks().windows(2).all(|r| rule.within([r[0], r[1]], [-tol.merge, INFINITY], tol.merge, &slowest))
+            }
+        }
+    }
+}
+
+/// The projection along `d` to the plane through `o` square to `n`.
+fn shear(o: V3, d: V3, n: V3) -> Affine {
+    let k = d.dot(n);
+    let column = |e: V3| e - d * (e.dot(n) / k);
+    Affine { x: column(V3::X), y: column(V3::Y), z: column(V3::Z), t: d * (o.dot(n) / k) }
+}
+
+/// The least turn about `o` that takes one heading to another.
+fn swing(o: V3, a: V3, b: V3) -> Affine {
+    let z = a.cross(b);
+    if z.norm() == 0.0 { Affine::IDENTITY } else { Affine::turn(o, z.unit(), z.norm().atan2(a.dot(b))) }
+}
+
+/// What a region passes through that is carried along a way, keeping its angle to it, and turning no more than the way does
+/// but for what the law says. Where the way has a corner between two straight stretches they are cut off in the plane that
+/// halves it.
+pub fn along(w: &Wire, way: &[Step], law: &Law) -> Made<Body> {
+    let way = Way::new(w, way, law, true)?;
+    way.body(0..way.goes.len())
+}
+
+/// A section laid out along a way.
+#[derive(Drop)]
+pub struct Way {
+    section: Wire,
+    goes: Vec<Go>,
+    /// Where each stretch takes the section from.
+    places: Vec<Affine>,
+    /// After which stretches the way has a corner, with where it is and the heading before and after it.
+    pub corners: Vec<(usize, V3, [V3; 2])>,
+    closed: bool,
+    tol: Tol,
+}
+
+impl Way {
+    /// Where corners are not mitred the stretches end square to the way.
+    pub fn new(w: &Wire, way: &[Step], law: &Law, mitred: bool) -> Made<Way> {
+        layout(w, way, law, mitred)
+    }
+
+    pub fn stretches(&self) -> usize {
+        self.goes.len()
+    }
+
+    pub fn section(&self, k: usize) -> Wire {
+        self.section.moved(&self.places[k])
+    }
+
+    pub fn body(&self, part: std::ops::Range<usize>) -> Made<Body> {
+        let closed = self.closed && part.len() == self.goes.len();
+        chained(&self.section, &self.goes[part.clone()], &self.places[part], closed, self.tol)
+    }
+}
+
+fn layout(w: &Wire, way: &[Step], law: &Law, mitred: bool) -> Made<Way> {
+    let mut way: Vec<Step> = way.iter().flat_map(|s| s.parts()).collect();
+    let rough = w.tol();
+    let Some(o) = way.first().and_then(|s| s.curve(rough)).map(|p| p.from()) else {
+        return invalid("the way goes nowhere");
+    };
+    let far = w.bounds().corners().iter().map(|c| c.dist(o)).fold(ZERO, Real::max) * law.scale.max(1.0);
+    let room = way.iter().fold(Bounds::EMPTY, |b, s| b.join(&s.room(far)));
+    let tol = Tol::of(room.diagonal(), room.reach());
+    if let [Step::Along(p)] = &way[..] {
+        let turns = matches!(p.curve, Curve::Circle { .. }) && law.plain();
+        if !turns && p.from().dist(p.to()) <= tol.merge {
+            let mid = HALF * (p.range[0] + p.range[1]);
+            let mut halves: Vec<Step> =
+                [[p.range[0], mid], [mid, p.range[1]]].iter().map(|&range| Step::Along(Path { range, ..p.clone() })).collect();
+            if !p.along {
+                halves.reverse();
+            }
+            way = halves;
+        }
+    }
+    let mut curves = Vec::new();
+    for s in &way {
+        match s.curve(tol) {
+            Some(p) => curves.push(p),
+            None => return invalid("the way turns about itself"),
+        }
+    }
+    let n = way.len();
+    let rule = Rule::new();
+    let long: Vec<Real> = curves
+        .iter()
+        .map(|p| {
+            let all = Piece::sums(&pieces(&rule, &p.breaks(), tol.fit, &|_, _| false, &|t| smooth(p.curve.jet(t, 1)[1].norm())));
+            value(&all, p.range[1])
+        })
+        .collect();
+    let whole = long.iter().copied().fold(ZERO, |a, b| a + b);
+    let heads: Vec<[V3; 2]> = curves
+        .iter()
+        .map(|p| if p.along { [p.heading(p.range[0]), p.heading(p.range[1])] } else { [p.heading(p.range[1]), p.heading(p.range[0])] })
+        .collect();
+    if curves.windows(2).any(|p| p[0].to().dist(p[1].from()) > tol.merge) {
+        return invalid("the stretches of the way do not meet");
+    }
+    let closed = curves[n - 1].to().dist(o) <= tol.merge;
+    let bent = |k: usize| {
+        let (a, b) = (heads[k][1], heads[(k + 1) % n][0]);
+        (k + 1 < n || closed) && (a - b).norm() * far > tol.merge
+    };
+    let corner = |k: usize| mitred && bent(k);
+    let cut = |k: usize| shear(curves[k].to(), heads[k][1], heads[k][1] + heads[(k + 1) % n][0]);
+    for k in (0..n).filter(|&k| bent(k)) {
+        let next = (k + 1) % n;
+        if mitred && !(law.plain() && curves[k].curve.is_line() && curves[next].curve.is_line()) {
+            return Err(brep::Refusal::Unsupported("a corner of the way that is not between two straight stretches".to_string()));
+        }
+        if (heads[k][1] + heads[next][0]).norm() * far <= tol.merge {
+            return invalid("the way turns right back");
+        }
+    }
+    let mut goes = Vec::new();
+    let mut places = vec![Affine::IDENTITY];
+    let mut before = ZERO;
+    for k in 0..n {
+        let p = &curves[k];
+        let is = match &p.curve {
+            Curve::Circle { f, .. } if p.along => Some(*f),
+            Curve::Circle { f, .. } => Some(f.flipped()),
+            _ => None,
+        };
+        let go = match (&way[k], is) {
+            (Step::Screw(m, _), _) if law.plain() => Go::Screw(*m),
+            (_, Some(f)) if law.plain() => Go::Screw(Screw::turn(&f, p.range[1] - p.range[0])),
+            _ if p.curve.is_line() && law.twist == 0.0 => {
+                let by = p.to() - p.from();
+                let size = |s: Real| ONE + (law.scale - ONE) * s / whole;
+                let grown = Affine::scale(p.from(), size(before + long[k]) / size(before));
+                let last = (k + n - 1) % n;
+                let start = if corner(last) { shear(p.from(), heads[k][0], heads[last][1] + heads[k][0]) } else { Affine::IDENTITY };
+                let end = if corner(k) { cut(k) } else { Affine::shift(by).after(&grown) };
+                Go::Line { ends: [start, end], by, even: law.scale == 1.0 }
+            }
+            _ => match Track::new(p, *law, before, whole, tol.fit) {
+                Some(t) => Go::Track(t),
+                None => return invalid("the way stops or turns back"),
+            },
+        };
+        let end = match &go {
+            Go::Line { by, .. } if corner(k) => Affine::shift(*by),
+            _ => go.ends()[1],
+        };
+        let turn = if bent(k) { swing(p.to(), heads[k][1], heads[(k + 1) % n][0]) } else { Affine::IDENTITY };
+        places.push(turn.after(&end).after(&places[k]));
+        before = before + long[k];
+        goes.push(go);
+    }
+    let back = &places[n];
+    if closed {
+        let off = w.bounds().corners().iter().map(|&c| back.point(c).dist(c)).fold(ZERO, Real::max);
+        if off > tol.merge {
+            return invalid("the section does not come back as it left");
+        }
+    }
+    let section = if goes[0].onward(w.frame.o).dot(w.frame.z) > 0.0 { w.clone() } else { w.turned() };
+    let corners = (0..n).filter(|&k| bent(k)).map(|k| (k, curves[k].to(), [heads[k][1], heads[(k + 1) % n][0]])).collect();
+    Ok(Way { section, goes, places, corners, closed: closed && (mitred || !bent(n - 1)), tol })
+}
+
+fn chained(w: &Wire, goes: &[Go], places: &[Affine], closed: bool, tol: Tol) -> Made<Body> {
+    let mut legs = Vec::new();
+    let mut first = None;
+    let mut last = w.clone();
+    let posts = w.posts();
+    for (k, go) in goes.iter().enumerate() {
+        let here = w.moved(&places[k]);
+        if !go.unfolds(&here, tol) {
+            return invalid("the section does not keep going on to one side of its plane");
+        }
+        let [start, end] = go.ends();
+        if first.is_none() {
+            first = Some(here.moved(&start));
+        }
+        let side = |p: &Path| {
+            go.side(p, tol).map(|s| {
+                let flip = outward(&p.moved(&start), &s, go.onward(p.middle()));
+                (s, flip)
+            })
+        };
+        let sides: Vec<Vec<_>> = here.loops.iter().map(|l| l.iter().map(side).collect()).collect();
+        if let Some(open) = torn(&sides, &posts) {
+            return chained(&w.halved(&open), goes, places, closed, tol);
+        }
+        let rails = posts.iter().map(|l| l.iter().map(|&x| go.rail(places[k].point(x), tol)).collect()).collect();
+        last = here.moved(&end);
+        let ends = if closed && k + 1 == goes.len() { None } else { Some(last.loops.clone()) };
+        legs.push(Leg { rails, sides, last: ends });
+    }
+    let first = first.unwrap_or(last.clone());
+    let caps = [Surface::Plane(first.frame), Surface::Plane(last.frame)];
+    Tube { first: first.loops, legs, caps, outer: w.outer.clone() }.body()
+}

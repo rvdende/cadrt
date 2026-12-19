@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use make::*;
+use brep::{Body, Made, Path};
+use geom::{v2, v3, Affine, Frame, V3};
+use measure::mass;
+use nurbs::{lift, BCurve};
+use numeric::{Elementary, ONE, PI, Real, TWO, ZERO};
+use shape::{Curve, TURN};
+
+fn skew() -> Frame {
+    Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 0.0, 1.0), v3(1.0, 1.0, 0.0))
+}
+
+fn holds(b: Made<Body>, volume: Real) {
+    let got = mass(&b.unwrap()).volume;
+    assert!((got - volume).abs() <= volume * 1e-8, "{got} not {volume}");
+}
+
+fn placed(p: Vec<Path>) -> Vec<Step> {
+    let m = Affine::onto(&skew());
+    p.iter().map(|p| Step::Along(p.moved(&m))).collect()
+}
+
+/// A region drawn square to where a way starts.
+fn across(way: &[Step], l: Vec<Path>) -> Wire {
+    let Step::Along(p) = &way[0] else { panic!() };
+    let t = if p.along { p.range[0] } else { p.range[1] };
+    Wire::on(&Frame::toward(p.from(), p.heading(t), skew().z), vec![l]).unwrap()
+}
+
+fn box_of(h: Real) -> Vec<Path> {
+    rectangle(v2(-h, -h), v2(h, h))
+}
+
+fn spline(points: &[V3]) -> Path {
+    let n = points.len();
+    let mut knots = vec![ZERO; n];
+    knots.extend(vec![ONE; n]);
+    let c = BCurve { degree: n - 1, knots, points: points.iter().map(|&p| lift(p, 1.0)).collect() };
+    Path { curve: Curve::spline(c), range: [ZERO, ONE], along: true }
+}
+
+fn plain(way: &[Step], l: Vec<Path>) -> Made<Body> {
+    along(&across(way, l), way, &Law::PLAIN)
+}
+
+#[test]
+fn round_a_frame() {
+    let way = placed(rectangle(v2(0.0, 0.0), v2(10.0, 6.0)));
+    holds(plain(&way, box_of(1.0)), 128.0);
+    holds(plain(&way, circle(v2(0.0, 0.0), 1.0)), PI * 32.0);
+    let halfway = [line(v2(5.0, 0.0), v2(10.0, 0.0)), line(v2(10.0, 0.0), v2(10.0, 6.0)), line(v2(10.0, 6.0), v2(0.0, 6.0))];
+    let rest = [line(v2(0.0, 6.0), v2(0.0, 0.0)), line(v2(0.0, 0.0), v2(5.0, 0.0))];
+    holds(plain(&placed(halfway.iter().chain(&rest).cloned().collect()), box_of(1.0)), 128.0);
+}
+
+#[test]
+fn round_a_curve() {
+    let oval = elliptic(v2(0.0, 0.0), 5.0, 3.0, 0.0, TURN);
+    let long = oval.curve.length(0.0, TURN);
+    holds(plain(&placed(vec![oval.clone()]), circle(v2(0.0, 0.0), 1.0)), PI * long);
+    holds(plain(&placed(vec![oval.reversed()]), box_of(0.5)), long);
+}
+
+#[test]
+fn off_the_plane() {
+    let p = spline(&[v3(0.0, 0.0, 0.0), v3(8.0, 0.0, 3.0), v3(8.0, 9.0, -3.0), v3(0.0, 9.0, 8.0)]);
+    let long = p.curve.length(0.0, 1.0);
+    for p in [p.clone(), p.reversed()] {
+        let way = placed(vec![p]);
+        holds(plain(&way, box_of(0.5)), long);
+        holds(along(&across(&way, box_of(0.5)), &way, &Law { twist: TURN, scale: ONE }), long);
+        holds(along(&across(&way, box_of(0.5)), &way, &Law { twist: ONE, scale: TWO }), long * 7.0 / 3.0);
+    }
+}
+
+#[test]
+fn smooth_joints() {
+    let way = placed(vec![line(v2(0.0, 0.0), v2(5.0, 0.0)), arc(v2(5.0, 4.0), 4.0, -PI / 2.0, PI / 2.0), line(v2(9.0, 4.0), v2(9.0, 10.0))]);
+    holds(plain(&way, box_of(1.0)), (PI * 2.0 + 11.0) * 4.0);
+    let grown = along(&across(&way, box_of(1.0)), &way, &Law { twist: ZERO, scale: TWO });
+    holds(grown, (PI * 2.0 + 11.0) * 4.0 * 7.0 / 3.0);
+}
+
+#[test]
+fn rounded_corners() {
+    let corner = v2(10.0, 0.0);
+    let way = placed(vec![line(v2(0.0, 0.0), corner), line(corner, v2(10.0, 8.0))]);
+    let turned = |l: Vec<Path>| swept::rounded(&across(&way, l), &way);
+    holds(turned(box_of(1.0)), PI / 2.0 + 70.0);
+}
+
+#[test]
+fn folds() {
+    let tight = placed(vec![spline(&[v3(0.0, 0.0, 0.0), v3(4.0, 0.0, 0.0), v3(4.0, 1.0, 0.0), v3(0.0, 1.0, 0.0)])]);
+    assert!(plain(&tight, box_of(1.0)).is_err());
+    let short = placed(vec![line(v2(0.0, 0.0), v2(5.0, 0.0)), line(v2(5.0, 0.0), v2(5.0, 1.0)), line(v2(5.0, 1.0), v2(0.0, 1.0))]);
+    assert!(plain(&short, box_of(1.0)).is_err());
+    let back = placed(vec![line(v2(0.0, 0.0), v2(5.0, 0.0)), line(v2(5.0, 0.0), v2(1.0, 0.0))]);
+    assert!(plain(&back, box_of(1.0)).is_err());
+    assert!(plain(&placed(vec![arc(v2(0.0, 0.0), 1.0, 0.0, 1.0)]), box_of(2.0)).is_err());
+}

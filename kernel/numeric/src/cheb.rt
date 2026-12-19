@@ -136,6 +136,21 @@ impl Piece {
         self.range[0] + (self.range[1] - self.range[0]) * t
     }
 
+    /// The integral of functions on ranges that follow each other, from where the first starts.
+    pub fn sums(pieces: &[Piece]) -> Vec<Piece> {
+        let mut sum = ZERO;
+        let add = |p: &Piece| {
+            let step = (p.range[1] - p.range[0]) / real(p.c.len());
+            let mut c = vec![sum];
+            for x in &p.c {
+                sum = sum + *x * step;
+                c.push(sum);
+            }
+            Piece { range: p.range, c }
+        };
+        pieces.iter().map(add).collect()
+    }
+
     pub fn value(&self, x: Real) -> Real {
         roots::value(&self.c, (x - self.range[0]) / (self.range[1] - self.range[0]))
     }

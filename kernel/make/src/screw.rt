@@ -3,7 +3,7 @@ use numeric::cheb::{contacts, pieces, smooth, Rule};
 use numeric::{Elementary, HALF, ONE, Real, TWO, ZERO};
 use brep::Path;
 use geom::{Affine, Bounds, Frame, Twist, V3};
-use make::{helical, meridian, sheet, spun, trail};
+use crate::{between, helical, meridian, sheet, spun, trail};
 use numeric::tol::noise;
 use numeric::Tol;
 use shape::{revolved, Curve, Surface, TURN};
@@ -163,7 +163,7 @@ impl Screw {
     /// The surface that a curve sweeps.
     pub fn sheet(&self, p: &Path, tol: Tol) -> Surface {
         if self.angle == 0.0 {
-            return make::between(p, &p.moved(&self.at(1.0)), tol.merge);
+            return between(p, &p.moved(&self.at(1.0)), tol.merge);
         }
         let rule = Rule::new();
         let keeps = |f: &dyn Fn(V3) -> Real| {
