@@ -1,0 +1,23 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_binary(
+    name = "serve",
+    proved = False,
+    deps = ["//kernel/" + c for c in [
+        "numeric",
+        "geom",
+        "nurbs",
+        "shape",
+        "brep",
+        "make",
+        "measure",
+        "meet",
+        "engine",
+        "skin",
+        "edit",
+        "blend",
+        "step",
+    ]] + ["@rattle//library/std"],
+)

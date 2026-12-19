@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![targets("x86_64-linux")]
+
+use std::io::Write;
+use blend::{Bevel, Width};
+use brep::{Body, Refusal};
+use geom::{v2, v3, Affine, Frame, V3};
+use make::{arc, elliptic, line, Wire};
+use numeric::{plain, Real, ZERO};
+use shape::{Curve, Surface};
+
+const NOUGHT: Frame = Frame { o: V3::ZERO, x: V3::ZERO, y: V3::ZERO, z: V3::ZERO };
+
+#[derive(Drop)]
+enum No {
+    Bad(String),
+    Kernel(Refusal),
+}
+
+impl From<Refusal> for No {
+    fn from(r: Refusal) -> No {
+        No::Kernel(r)
+    }
+}
+
+fn bad(why: String) -> No {
+    No::Bad(why)
+}
+
+#[derive(Drop)]
+struct Words {
+    all: Vec<String>,
+    at: usize,
+}
+
+impl Words {
+    fn word(&mut self) -> Result<String, No> {
+        let Some(w) = self.all.get(self.at).cloned() else {
+            return Err(bad("the request ends too soon".to_string()));
+        };
+        self.at += 1;
+        Ok(w)
+    }
+
+    fn real(&mut self) -> Result<Real, No> {
+        let w = self.word()?;
+        match u64::from_str_radix(&w, 16) {
+            Ok(bits) => Ok(Real::new(f64::from_bits(bits))),
+            Err(_) => Err(bad(format!("{w} is not the bits of a real"))),
+        }
+    }
+
+    fn int(&mut self) -> Result<usize, No> {
+        let w = self.word()?;
+        match w.parse::<usize>() {
+            Ok(n) => Ok(n),
+            Err(_) => Err(bad(format!("{w} is not a count"))),
+        }
+    }
+
+    fn flag(&mut self) -> Result<bool, No> {
+        match self.int()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            n => Err(bad(format!("{n} is neither 0 nor 1"))),
+        }
+    }
+
+    fn ints(&mut self) -> Result<Vec<usize>, No> {
+        let n = self.int()?;
+        let mut all = Vec::new();
+        for _ in 0..n {
+            all.push(self.int()?);
+        }
+        Ok(all)
+    }
+
+    fn vector(&mut self) -> Result<V3, No> {
+        let x = self.real()?;
+        let y = self.real()?;
+        let z = self.real()?;
+        Ok(v3(x, y, z))
+    }
+
+    fn frame(&mut self) -> Result<Frame, No> {
+        let o = self.vector()?;
+        let z = self.vector()?;
+        let x = self.vector()?;
+        Ok(Frame::toward(o, z, x))
+    }
+
+    fn affine(&mut self) -> Result<Affine, No> {
+        let x = self.vector()?;
+        let y = self.vector()?;
+        let z = self.vector()?;
+        let t = self.vector()?;
+        Ok(Affine { x, y, z, t })
+    }
+
+    fn wire(&mut self) -> Result<Wire, No> {
+        let frame = self.frame()?;
+        let mut loops = Vec::new();
+        for _ in 0..self.int()? {
+            let mut pieces = Vec::new();
+            for _ in 0..self.int()? {
+                let kind = self.word()?;
+                pieces.push(match kind.as_str() {
+                    "L" => {
+                        let (x0, y0, x1, y1) = (self.real()?, self.real()?, self.real()?, self.real()?);
+                        line(v2(x0, y0), v2(x1, y1))
+                    }
+                    "A" => {
+                        let (cx, cy, r) = (self.real()?, self.real()?, self.real()?);
+                        let (start, sweep) = (self.real()?, self.real()?);
+                        arc(v2(cx, cy), r, start, sweep)
+                    }
+                    "E" => {
+                        let (cx, cy, a, b) = (self.real()?, self.real()?, self.real()?, self.real()?);
+                        let (start, sweep) = (self.real()?, self.real()?);
+                        elliptic(v2(cx, cy), a, b, start, sweep)
+                    }
+                    _ => return Err(bad(format!("{kind} is not a piece of a wire"))),
+                });
+            }
+            loops.push(pieces);
+        }
+        Ok(Wire::on(&frame, loops)?)
+    }
+
+    fn end(&self) -> Result<(), No> {
+        if self.at == self.all.len() {
+            Ok(())
+        } else {
+            Err(bad("the request has more words than it takes".to_string()))
+        }
+    }
+}
+
+fn hex(x: Real) -> String {
+    format!("{:x}", plain(x).to_bits())
+}
+
+fn reals(xs: &[Real]) -> String {
+    let mut s = String::new();
+    for (i, &x) in xs.iter().enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        s.push_str(&hex(x));
+    }
+    s
+}
+
+fn lines(rows: Vec<String>) -> String {
+    let mut s = format!("ok {}\n", rows.len());
+    for r in rows {
+        s.push_str(&r);
+        s.push('\n');
+    }
+    s
+}
+
+fn one_line(why: &str) -> String {
+    why.replace('\n', " ")
+}
+
+#[derive(Drop)]
+struct Server {
+    bodies: Vec<Option<Body>>,
+}
+
+impl Server {
+    fn body(&self, i: usize) -> Result<&Body, No> {
+        match self.bodies.get(i) {
+            Some(Some(b)) => Ok(b),
+            _ => Err(bad(format!("there is no body {i}"))),
+        }
+    }
+
+    fn many(&self, ids: &[usize]) -> Result<Vec<&Body>, No> {
+        let mut all = Vec::new();
+        for &i in ids {
+            all.push(self.body(i)?);
+        }
+        Ok(all)
+    }
+
+    fn answer(&mut self, line: &str) -> String {
+        let mut w = Words { all: line.split(' ').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect(), at: 0 };
+        match self.run(&mut w) {
+            Ok(reply) => reply,
+            Err(No::Bad(why)) => format!("no bad {}\n", one_line(&why)),
+            Err(No::Kernel(Refusal::Unsupported(why))) => format!("no unsupported {}\n", one_line(&why)),
+            Err(No::Kernel(Refusal::Invalid(why))) => format!("no invalid {}\n", one_line(&why)),
+            Err(No::Kernel(Refusal::Failed(why))) => format!("no failed {}\n", one_line(&why)),
+        }
+    }
+
+    fn run(&mut self, w: &mut Words) -> Result<String, No> {
+        let op = w.word()?;
+        let made = match op.as_str() {
+            "hello" => {
+                w.end()?;
+                return Ok("ok cadrt 1\n".to_string());
+            }
+            "block" => {
+                let f = w.frame()?;
+                let size = [w.real()?, w.real()?, w.real()?];
+                make::block(&f, size)?
+            }
+            "cylinder" => {
+                let f = w.frame()?;
+                let (r, h) = (w.real()?, w.real()?);
+                make::cylinder(&f, r, h)?
+            }
+            "cone" => {
+                let f = w.frame()?;
+                let (r0, r1, h) = (w.real()?, w.real()?, w.real()?);
+                make::cone(&f, r0, r1, h)?
+            }
+            "ball" => {
+                let f = w.frame()?;
+                let r = w.real()?;
+                make::ball(&f, r)?
+            }
+            "torus" => {
+                let f = w.frame()?;
+                let (major, minor) = (w.real()?, w.real()?);
+                make::torus(&f, major, minor)?
+            }
+            "extrude" => {
+                let p = w.wire()?;
+                let by = w.vector()?;
+                make::extrude(&p, by)?
+            }
+            "revolve" => {
+                let p = w.wire()?;
+                let axis = w.frame()?;
+                let angle = w.real()?;
+                make::revolve(&p, &axis, angle)?
+            }
+            "screw" => {
+                let p = w.wire()?;
+                let axis = w.frame()?;
+                let (rise, angle) = (w.real()?, w.real()?);
+                make::screw(&p, &axis, rise, angle)?
+            }
+            "loft" => {
+                let (a, b) = (w.wire()?, w.wire()?);
+                make::loft(&a, &b)?
+            }
+            "pyramid" => {
+                let p = w.wire()?;
+                let tip = w.vector()?;
+                make::pyramid(&p, tip)?
+            }
+            "join" => {
+                let ids = w.ints()?;
+                engine::join(&self.many(&ids)?)?
+            }
+            "common" => {
+                let ids = w.ints()?;
+                engine::common(&self.many(&ids)?)?
+            }
+            "cut" => {
+                let b = w.int()?;
+                let ids = w.ints()?;
+                engine::cut(self.body(b)?, &self.many(&ids)?)?
+            }
+            "moved" => {
+                let b = w.int()?;
+                let m = w.affine()?;
+                self.body(b)?.moved(&m)
+            }
+            "fillet" => {
+                let b = w.int()?;
+                let r = w.real()?;
+                let edges = w.ints()?;
+                blend::fillet(self.body(b)?, &edges, r)?
+            }
+            "chamfer" => {
+                let b = w.int()?;
+                let flat = w.flag()?;
+                let mut bevels = Vec::new();
+                for _ in 0..w.int()? {
+                    let (edge, first) = (w.int()?, w.int()?);
+                    let (w0, w1, v0, v1) = (w.real()?, w.real()?, w.real()?, w.real()?);
+                    bevels.push(Bevel { edge, first, width: [Width::Both(w0, w1), Width::Both(v0, v1)] });
+                }
+                blend::chamfer(self.body(b)?, &bevels, flat)?
+            }
+            "shell" => {
+                let b = w.int()?;
+                let t = w.real()?;
+                let (outward, sharp) = (w.flag()?, w.flag()?);
+                let open = w.ints()?;
+                skin::shell(self.body(b)?, &open, t, outward, sharp)?
+            }
+            "grow" => {
+                let b = w.int()?;
+                let t = w.real()?;
+                let sharp = w.flag()?;
+                skin::grow(self.body(b)?, t, sharp)?
+            }
+            "shrink" => {
+                let b = w.int()?;
+                let t = w.real()?;
+                let sharp = w.flag()?;
+                skin::shrink(self.body(b)?, t, sharp)?
+            }
+            "delete" => {
+                let b = w.int()?;
+                let faces = w.ints()?;
+                edit::delete(self.body(b)?, &faces)?
+            }
+            "move" => {
+                let b = w.int()?;
+                let m = w.affine()?;
+                let faces = w.ints()?;
+                edit::move_faces(self.body(b)?, &faces, &m)?
+            }
+            "draft" => {
+                let b = w.int()?;
+                let angle = w.real()?;
+                let (pull, neutral) = (w.vector()?, w.vector()?);
+                let faces = w.ints()?;
+                edit::draft(self.body(b)?, &faces, angle, pull, neutral)?
+            }
+            "mass" => {
+                let b = w.int()?;
+                w.end()?;
+                let m = measure::mass(self.body(b)?);
+                let c = m.centroid;
+                let i = m.inertia;
+                return Ok(format!(
+                    "ok {}\n",
+                    reals(&[
+                        m.area, m.volume, c.x, c.y, c.z, i[0][0], i[0][1], i[0][2], i[1][0], i[1][1], i[1][2], i[2][0],
+                        i[2][1], i[2][2],
+                    ])
+                ));
+            }
+            "bounds" => {
+                let b = w.int()?;
+                w.end()?;
+                let x = self.body(b)?.bounds();
+                return Ok(format!("ok {}\n", reals(&[x.lo.x, x.lo.y, x.lo.z, x.hi.x, x.hi.y, x.hi.z])));
+            }
+            "faces" => {
+                let b = w.int()?;
+                w.end()?;
+                let body = self.body(b)?;
+                let mut rows = Vec::new();
+                for (i, face) in body.faces().iter().enumerate() {
+                    let region = body.region(i);
+                    let x = region.bounds();
+                    let (kind, f, size) = match &face.surface {
+                        Surface::Plane(f) => ("plane", if face.flip { f.flipped() } else { *f }, ZERO),
+                        Surface::Cylinder { f, r } => ("cylinder", *f, *r),
+                        Surface::Cone { f, .. } => ("cone", *f, ZERO),
+                        Surface::Sphere { f, r } => ("sphere", *f, *r),
+                        Surface::Torus { f, major, .. } => ("torus", *f, *major),
+                        Surface::Spline(_) => ("spline", NOUGHT, ZERO),
+                    };
+                    rows.push(format!(
+                        "{kind} {}",
+                        reals(&[
+                            measure::area(&region), x.lo.x, x.lo.y, x.lo.z, x.hi.x, x.hi.y, x.hi.z, f.o.x, f.o.y, f.o.z,
+                            f.z.x, f.z.y, f.z.z, f.x.x, f.x.y, f.x.z, size,
+                        ])
+                    ));
+                }
+                return Ok(lines(rows));
+            }
+            "edges" => {
+                let b = w.int()?;
+                w.end()?;
+                let body = self.body(b)?;
+                let mut sides: Vec<Vec<usize>> = vec![Vec::new(); body.edges().len()];
+                for (i, face) in body.faces().iter().enumerate() {
+                    for l in &face.loops {
+                        for u in l {
+                            sides[u.edge].push(i);
+                        }
+                    }
+                }
+                let mut rows = Vec::new();
+                for (i, e) in body.edges().iter().enumerate() {
+                    let kind = match &e.curve {
+                        Curve::Line { .. } => "line",
+                        Curve::Circle { .. } => "circle",
+                        Curve::Ellipse { .. } => "ellipse",
+                        Curve::Spline(_) => "spline",
+                    };
+                    let (a, m, z) = (e.at(e.range[0]), e.at(e.mid()), e.at(e.range[1]));
+                    let s = &sides[i];
+                    let (f0, f1) = match s.len() {
+                        0 => return Err(No::Kernel(Refusal::Failed(format!("edge {i} is on no face")))),
+                        1 => (s[0], s[0]),
+                        _ => (s[0], s[1]),
+                    };
+                    rows.push(format!("{kind} {} {f0} {f1}", reals(&[a.x, a.y, a.z, m.x, m.y, m.z, z.x, z.y, z.z])));
+                }
+                return Ok(lines(rows));
+            }
+            "step" => {
+                let b = w.int()?;
+                let name = w.word()?;
+                w.end()?;
+                let text = step::write(self.body(b)?, &name)?;
+                return Ok(lines(text.split('\n').filter(|l| !l.is_empty()).map(|l| l.to_string()).collect()));
+            }
+            "free" => {
+                let b = w.int()?;
+                w.end()?;
+                self.body(b)?;
+                self.bodies[b] = None;
+                return Ok("ok\n".to_string());
+            }
+            _ => return Err(No::Kernel(Refusal::Unsupported(format!("the request {op}")))),
+        };
+        w.end()?;
+        self.bodies.push(Some(made));
+        Ok(format!("ok {}\n", self.bodies.len() - 1))
+    }
+}
+
+fn main() {
+    let input = std::io::stdin();
+    let mut server = Server { bodies: Vec::new() };
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match input.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let reply = server.answer(line.trim_end());
+        let mut out = std::io::stdout();
+        if out.write_all(reply.as_bytes()).is_err() || out.flush().is_err() {
+            return;
+        }
+    }
+}
