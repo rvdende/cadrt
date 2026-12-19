@@ -87,6 +87,26 @@ fn halves_through_the_axis() {
     holds(revolve(&on(&m, lens), &f, PI), volume(&lemon) / 2.0);
 }
 
+/// A torus that touches itself at its middle, where both its poles are one point.
+#[test]
+fn parts_of_a_torus_that_touches_itself() {
+    let f = skew();
+    let b = torus(&f, 1.5, 1.5).unwrap();
+    let whole = TWO * PI * PI * Real::new(1.5).powi(3);
+    holds(Ok(b.clone()), whole);
+    let (up, x, y) = (half(f.o, f.z, 20.0), half(f.o, f.x, 20.0), half(f.o, f.y, 20.0));
+    holds(common(&[&b, &up]), whole / 2.0);
+    holds(common(&[&b, &half(f.o, -f.z, 20.0)]), whole / 2.0);
+    holds(common(&[&b, &x]), whole / 2.0);
+    holds(common(&[&b, &up, &x]), whole / 4.0);
+    holds(common(&[&b, &up, &x, &y]), whole / 8.0);
+    // Within a cylinder over the tube's middle only what is nearer to the axis is left.
+    let core = cylinder(&f, 1.5, 3.0).unwrap();
+    let inner = PI * Real::new(1.5).powi(3) * (PI / 2.0 - TWO / 3.0);
+    holds(common(&[&b, &core]), inner);
+    holds(common(&[&b, &core, &x, &y]), inner / 4.0);
+}
+
 #[test]
 fn oblique_cone_through_its_tip() {
     let f = skew();

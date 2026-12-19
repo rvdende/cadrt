@@ -267,7 +267,9 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         };
         self.arcs.extend(arcs);
         let mid = HALF * (range[0] + range[1]);
-        let x = way(0, mid);
+        // Not at a contact: one on the axis the ball swings about is a pole, where the surface has no one normal.
+        let half = HALF * sweep(mid);
+        let x = way(0, mid) * half.cos() + c.tangent(mid).cross(way(0, mid)) * half.sin();
         let flip = surface.normal(surface.invert(c.point(mid) + x * r, None)).dot(x) < 0.0;
         out.face(surface, flip, loops);
         for (k, o) in touched.into_iter().enumerate() {

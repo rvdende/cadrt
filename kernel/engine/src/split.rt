@@ -9,17 +9,18 @@ use std::collections::HashMap;
 /// The loops that runs make on a surface, each turning at every vertex as far to the left as it can, so that nothing is
 /// to the left of a loop but one region. `flip` says that left is as seen from below the surface.
 pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Run>>> {
-    let mut out: HashMap<usize, Vec<(Real, usize)>> = HashMap::new();
+    let mut out: HashMap<(usize, bool), Vec<(Real, usize)>> = HashMap::new();
     let (reach, ends) = reach(runs, pieces);
     let heading = |r: Run, end: usize| {
         let v = r.end(pieces, end);
         let p = &pieces[r.piece];
         let from = if r.along == (end == 0) { 0 } else { 1 };
-        let a = surface.heading(points[v], beside(p, from, ends[&(r.piece, from)], reach[&v]));
-        if flip { -a } else { a }
+        let (a, high) = surface.heading(points[v], beside(p, from, ends[&(r.piece, from)], reach[&v]));
+        (if flip { -a } else { a }, (v, high))
     };
     for (i, &r) in runs.iter().enumerate() {
-        out.entry(r.end(pieces, 0)).or_default().push((heading(r, 0), i));
+        let (a, at) = heading(r, 0);
+        out.entry(at).or_default().push((a, i));
     }
     let mut used = vec![false; runs.len()];
     let mut loops = Vec::new();
@@ -35,13 +36,12 @@ pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], poin
             }
             used[i] = true;
             ring.push(runs[i]);
-            let v = runs[i].end(pieces, 1);
-            let back = heading(runs[i], 1);
+            let (back, at) = heading(runs[i], 1);
             let turn = |a: Real, j: usize| {
                 let t = shape::wrap(back - a, 0.0);
                 if runs[j] == runs[i].back() { shape::TURN } else { t }
             };
-            let next = out.get(&v).and_then(|l| {
+            let next = out.get(&at).and_then(|l| {
                 l.iter().filter(|w| !used[w.1] || w.1 == start).min_by(|a, b| turn(a.0, a.1).total_cmp(&turn(b.0, b.1)))
             });
             match next {

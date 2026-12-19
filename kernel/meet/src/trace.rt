@@ -177,16 +177,21 @@ impl<'a> Pair<'a> {
     /// or without a tip, and the curve goes along those that the other surface's normal is square to.
     fn pointed(&self, p: V3) -> Option<Vec<V3>> {
         for (s, other) in [(self.a, &self.fb), (self.b, &self.fa)] {
-            let Some(pole) = s.singular(p, self.s.tol.merge) else { continue };
+            let poles = s.singular(p, self.s.tol.merge);
+            if poles.is_empty() {
+                continue;
+            }
             let m = other.foot(p)?.2;
-            let slope = |t: Real| cheb::smooth(s.ray(pole, t).dot(m));
-            let breaks = s.fan(pole);
-            let pieces = cheb::pieces(&self.s.rule, &breaks, numeric::tol::noise(1.0), &|_, _| false, &slope);
             let mut out: Vec<V3> = Vec::new();
-            for k in cheb::contacts(&pieces, numeric::tol::noise(1.0)) {
-                let d = s.ray(pole, k.at);
-                if !out.iter().any(|o| o.dist(d) <= PART) {
-                    out.push(d);
+            for pole in poles {
+                let slope = |t: Real| cheb::smooth(s.ray(pole, t).dot(m));
+                let breaks = s.fan(pole);
+                let pieces = cheb::pieces(&self.s.rule, &breaks, numeric::tol::noise(1.0), &|_, _| false, &slope);
+                for k in cheb::contacts(&pieces, numeric::tol::noise(1.0)) {
+                    let d = s.ray(pole, k.at);
+                    if !out.iter().any(|o| o.dist(d) <= PART) {
+                        out.push(d);
+                    }
                 }
             }
             return Some(out);

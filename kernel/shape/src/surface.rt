@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, INFINITY, ONE, PART, PI, Real, TWO, ZERO, real};
-use crate::sheet::{revolved, Sheet};
+use crate::sheet::{nearest_pole, revolved, Pole, Sheet};
 use crate::{near, wrap, Curve, TURN};
 use geom::{v2, Affine, Bounds, Frame, V2, V3};
 use nurbs::{BSurface, Patch};
@@ -183,19 +183,19 @@ impl Surface {
         }
     }
 
-    pub fn singular(&self, p: V3, close: Real) -> Option<(usize, Real, bool)> {
-        if matches!(self, Surface::Sphere { .. }) { None } else { self.pole(p, close) }
+    pub fn singular(&self, p: V3, close: Real) -> Vec<Pole> {
+        if matches!(self, Surface::Sphere { .. }) { Vec::new() } else { self.poles_at(p, close) }
     }
 
     /// The direction in which a line leaves a pole.
-    pub fn ray(&self, pole: (usize, Real, bool), t: Real) -> V3 {
+    pub fn ray(&self, pole: Pole, t: Real) -> V3 {
         let (way, x, high) = pole;
         let d = if way == 0 { self.patch(x, t, 1).u } else { self.patch(t, x, 1).v };
         if high { -d.unit() } else { d.unit() }
     }
 
     /// The parameters of the lines that leave a pole, parted where those may turn a corner.
-    pub fn fan(&self, pole: (usize, Real, bool)) -> Vec<Real> {
+    pub fn fan(&self, pole: Pole) -> Vec<Real> {
         match self {
             Surface::Spline(s) => s.s.breaks(1 - pole.0),
             _ => vec![ZERO, TURN],
@@ -255,19 +255,25 @@ impl Surface {
         }
     }
 
-    /// The pole within `close` of a point: the parameter that is fixed there, its value, and whether that is its upper end.
-    pub fn pole(&self, p: V3, close: Real) -> Option<(usize, Real, bool)> {
+    /// The poles within `close` of a point.
+    pub fn poles_at(&self, p: V3, close: Real) -> Vec<Pole> {
         if let Surface::Spline(s) = self {
-            return s.pole(p, close);
+            return s.poles_at(p, close);
         }
         let ends = self.poles();
         let at = |k: usize| ends[k].filter(|&v| self.point(v2(0.0, v)).dist(p) <= close).map(|v| (1, v, k == 1));
-        at(0).or(at(1))
+        [at(0), at(1)].into_iter().flatten().collect()
+    }
+
+    /// The one of them on the side of which `beside` is.
+    pub fn pole(&self, p: V3, close: Real, beside: V2) -> Option<Pole> {
+        nearest_pole(self.poles_at(p, close), beside)
     }
 
     /// The other parameter of the line that leaves a pole along `d`, near `guess`. There all its lines meet, each with a
-    /// direction of its own, so that Newton's method on the direction finds it to rounding.
-    pub fn leaving(&self, pole: (usize, Real, bool), d: V3, guess: Real) -> Real {
+    /// direction of its own, so that Newton's method on the direction finds it to rounding. Where they all leave one way, as
+    /// where a torus touches itself, they part by how they bend: `bend` is how what leaves along `d` does.
+    pub fn leaving(&self, pole: Pole, d: V3, bend: V3, guess: Real) -> Real {
         let (way, x, high) = pole;
         let d = if high { -d } else { d };
         let mut t = guess;
@@ -278,6 +284,10 @@ impl Surface {
             let long = line.norm();
             let e = line / long;
             let turn = (j.uv - e * e.dot(j.uv)) / long;
+            if turn.norm() <= PART {
+                let q = self.invert(j.p + bend, None);
+                return [q.x, q.y][1 - way];
+            }
             let step = (d - e).dot(turn) / turn.norm2();
             if !(step.abs() < last) {
                 return t;
@@ -287,10 +297,14 @@ impl Surface {
         }
     }
 
-    pub fn heading(&self, at: V3, beside: V3) -> Real {
+    /// The angle at which `beside` is seen from a point of the surface, and whether from an upper pole: where both poles are
+    /// one point, what is at one of them does not meet there what is at the other.
+    pub fn heading(&self, at: V3, beside: V3) -> (Real, bool) {
         let periods = self.periods();
-        if let Some((way, _, high)) = self.pole(at, PART * at.dist(beside)) {
+        let poles = self.poles_at(at, PART * at.dist(beside));
+        if !poles.is_empty() {
             let q = self.invert(beside, None);
+            let Some((way, _, high)) = nearest_pole(poles, q) else { return (ZERO, false) };
             let turn = 1 - way;
             let angle = match (self, periods[turn]) {
                 (Surface::Spline(s), None) => {
@@ -299,7 +313,7 @@ impl Surface {
                 }
                 (_, p) => [q.x, q.y][turn] * TURN / p.unwrap_or(TURN),
             };
-            return if high == (way == 1) { angle } else { -angle };
+            return (if high == (way == 1) { angle } else { -angle }, high);
         }
         let q = self.invert(at, None);
         let r = self.invert(beside, Some(q));
@@ -310,7 +324,7 @@ impl Surface {
                 *x -= (*x / p).round() * p;
             }
         }
-        (d.y * j.v.norm()).atan2(d.x * j.u.norm())
+        ((d.y * j.v.norm()).atan2(d.x * j.u.norm()), false)
     }
 
     pub fn is_plane(&self) -> bool {
