@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! What a solid measures.
+
+#![targets("x86_64-linux")]
+
+mod mass;
+
+pub use mass::{area, mass, Mass};

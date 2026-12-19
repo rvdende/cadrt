@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "shape",
+    proved = False,
+    deps = [
+        "//kernel/numeric",
+        "//kernel/geom",
+        "//kernel/nurbs",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "shape_test",
+    size = "small",
+    crate = ":shape",
+    proved = False,
+)

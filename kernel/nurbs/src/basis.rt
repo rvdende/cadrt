@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Knots and basis functions.
+
+use numeric::{ONE, Real, ZERO, real};
+
+/// The highest degree that can be evaluated, the highest that exchange files are known to hold (25) and some more.
+pub const DEGREE: usize = 31;
+/// Room for the functions of the degrees in common use. What is tabled has to be cleared first, which for the highest
+/// degree takes longer than the sums do.
+pub const COMMON: usize = 8;
+pub const ANY: usize = DEGREE + 1;
+
+/// The last span that begins at or before `x`, among those of some length.
+pub fn span(knots: &[Real], degree: usize, x: Real) -> usize {
+    let (mut lo, mut hi) = (degree, knots.len() - degree - 1);
+    if x >= knots[hi] {
+        // The end of the last span belongs to it.
+        while hi > degree + 1 && knots[hi - 1] >= knots[hi] {
+            hi -= 1;
+        }
+        return hi - 1;
+    }
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        if x < knots[mid] {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    lo
+}
+
+/// The `degree + 1` basis functions that are not nought in the span, and their derivatives up to `order`.
+///
+/// `N` is more than the degree.
+pub fn basis<const N: usize>(knots: &[Real], degree: usize, span: usize, x: Real, order: usize) -> [[Real; N]; 4] {
+    let mut out = [[ZERO; N]; 4];
+    let p = degree;
+    // The functions of each degree up to p, the triangular table of The NURBS Book's A2.2.
+    let mut n = [ZERO; N];
+    // Reaching back and on from x, by knots.
+    let mut left = [ZERO; N];
+    let mut right = [ZERO; N];
+    n[0] = ONE;
+    let low = p.saturating_sub(order);
+    if low == 0 {
+        out[p.min(3)][0] = ONE;
+    }
+    for j in 1..p + 1 {
+        left[j] = x - knots[span + 1 - j];
+        right[j] = knots[span + j] - x;
+        let mut saved = ZERO;
+        for r in 0..j {
+            let t = n[r] / (right[r + 1] + left[j - r]);
+            n[r] = saved + right[r + 1] * t;
+            saved = left[j - r] * t;
+        }
+        n[j] = saved;
+        // The k-th derivative of degree p is k differences of the functions of degree p - k.
+        if j >= low && p - j <= order {
+            for r in 0..j + 1 {
+                out[p - j][r] = n[r];
+            }
+        }
+    }
+    for k in 1..order.min(p) + 1 {
+        for q in p - k + 1..p + 1 {
+            // From degree q - 1 to the derivative of the functions of degree q.
+            let mut last = ZERO;
+            for r in 0..q + 1 {
+                let here = if r < q {
+                    let width = knots[span + 1 + r] - knots[span + 1 + r - q];
+                    out[k][r] / width
+                } else {
+                    ZERO
+                };
+                out[k][r] = real(q) * (last - here);
+                last = here;
+            }
+        }
+    }
+    if order > p {
+        for row in out.iter_mut().take(order + 1).skip(p + 1) {
+            *row = [ZERO; N];
+        }
+    }
+    out
+}
+
+/// The knots' distinct values within the curve's range, rising.
+pub fn breaks(knots: &[Real], degree: usize) -> Vec<Real> {
+    let mut out = vec![knots[degree]];
+    for &k in &knots[degree + 1..knots.len() - degree] {
+        if k > out[out.len() - 1] {
+            out.push(k);
+        }
+    }
+    out
+}
+
+pub fn multiplicity(knots: &[Real], x: Real) -> usize {
+    knots.iter().filter(|&&k| k == x).count()
+}
+
+/// The averages of `degree` knots in a row, where interpolation is best placed.
+pub fn greville(knots: &[Real], degree: usize) -> Vec<Real> {
+    let n = knots.len() - degree - 1;
+    let (lo, hi) = (knots[degree], knots[n]);
+    let mean = |i: usize| (knots[i + 1..i + degree + 1].iter().fold(ZERO, |a, b| a + b) / real(degree)).max(lo).min(hi);
+    (0..n).map(mean).collect()
+}
+
+/// Knots for `breaks` with `inner` copies of each one inside, clamped at the ends.
+pub fn clamped(breaks: &[Real], degree: usize, inner: usize) -> Vec<Real> {
+    let last = breaks.len() - 1;
+    let mut out = Vec::new();
+    for (i, &b) in breaks.iter().enumerate() {
+        let copies = if i == 0 || i == last { degree + 1 } else { inner };
+        for _ in 0..copies {
+            out.push(b);
+        }
+    }
+    out
+}

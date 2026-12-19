@@ -1,0 +1,27 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "numeric",
+    # These still have open goals: indices in bounds, and sums of indices that don't overflow.
+    unproved = [
+        "cheb",
+        "roots",
+        "solve",
+    ],
+    unproved_tests = [
+        "cheb-tests",
+        "quad-tests",
+        "roots-tests",
+        "solve-tests",
+    ],
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "numeric_test",
+    size = "small",
+    crate = ":numeric",
+    proved = False,
+)

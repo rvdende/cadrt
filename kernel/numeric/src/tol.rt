@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The one place where the kernel's tolerances are made.
+
+use crate::real::{EPSILON, Real, TWO};
+
+/// Half the distance from 1 to the next number: the relative error of one rounding.
+pub const ROUND: Real = EPSILON / 2.0;
+
+/// The length below which two points are one, as a part of the model's size.
+///
+/// Where two surfaces touch, a rounding of `2⁻⁵²` in their distance moves their crossing by its root, `2⁻²⁶`, and a
+/// Newton step on points so placed leaves the square of a relative error of that size, far below. What limits us is
+/// what comes in: positions computed by others in double precision through a few motions, good to some 2⁻⁴⁰ of the
+/// model's size, and fitted curves. `2⁻³⁰` stands as far above those as below the finest detail that anyone means,
+/// the geometric mean of `2⁻⁴⁰` and `2⁻²⁰` (a micron in a metre).
+const MERGE: Real = 9.313225746154785e-10; // 2⁻³⁰
+
+/// The roundings a coordinate goes through from its input to a comparison: three products and three sums for each of
+/// two motions (12), an inversion and an evaluation of a surface (about as many each), and one to compare.
+const ROUNDINGS: Real = 37.0;
+
+/// A model's tolerances, all from its size and its distance from the origin.
+#[derive(Clone, Copy)]
+pub struct Tol {
+    /// Points closer than this are one point.
+    pub merge: Real,
+    /// Fitted curves and surfaces lie this near what they stand for. A crossing of two fitted surfaces and the
+    /// curve fitted to it sum a few such errors, which have to stay below `merge`.
+    pub fit: Real,
+}
+
+impl Tol {
+    /// The tolerances of a model whose box has this diagonal, and no coordinate above `reach` in size.
+    pub fn of(diagonal: Real, reach: Real) -> Tol {
+        let merge = (diagonal * MERGE).max(reach * ROUNDINGS * TWO * ROUND);
+        Tol { merge, fit: merge / 10.0 }
+    }
+}
+
+/// What rounding can leave of a sum of a few dozen terms as large as `scale`.
+pub fn noise(scale: Real) -> Real {
+    scale.abs() * ROUNDINGS * ROUND
+}
+
+/// `x` is nothing beside `scale`: it can come from rounding alone, in a sum of a few dozen terms of that size.
+pub fn negligible(x: Real, scale: Real) -> bool {
+    x.abs() <= noise(scale)
+}

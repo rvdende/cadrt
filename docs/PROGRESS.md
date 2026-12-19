@@ -1,12 +1,12 @@
 # Progress
 
-State on 2026-12-18. [DESIGN.md](DESIGN.md) says what the parts are for.
+State on 2026-12-19. [DESIGN.md](DESIGN.md) says what the parts are for.
 
 ## Suites
 
 | Suite | Passed | Note |
 |---|---|---|
-| brep-bench (639 cases) | 202 | All 202 that the adapter has so far. The others need fillets, chamfers, offsets, shells and sweeps. Built with `rustc`; each file measured by the bench's own reader, not yet run through its harness |
+| brep-bench (639 cases) | 202 | By the bench's own harness: 202 pass, none is wrong, 420 are refused as not built yet, 2 are missing. What is refused needs fillets, chamfers, offsets, shells and sweeps. The adapter is in Rattle too |
 | brep-conformance | not run | no adapter yet |
 
 ## Parts
@@ -23,18 +23,37 @@ State on 2026-12-18. [DESIGN.md](DESIGN.md) says what the parts are for.
 | `step` | Files written, AP214. Reading is missing |
 | offsets, shells, fillets, chamfers | Not started |
 
-## Compiled by what
+## The language
 
-The code is in Rattle's Rust dialect. The Rattle compiler is still building itself, so **so far only `rustc` has compiled
-and tested the kernel**, in a workspace outside this repository. Whether Rattle accepts it is not known yet.
+All of the kernel is plain Rattle, in `.rt` files. It began as Rust, in files that can hold no contracts, while the
+Rattle compiler was still building itself. The two versions were compared on all 202 cases: 182 of the STEP files are the
+same but for their headers, and the other 20 have as many faces, with volumes and areas alike to 1e-9.
+
+A number is a `Real` (`numeric/src/real.rt`), the library's `MaybeNan<f64>`. Its arithmetic is that of doubles, is
+specified in full, and needs no proof at each operation that the result is a number.
+
+    bazel test //kernel/...         # every crate's tests
+    bazel build //kernel/numeric    # with proofs
+    bazel run //kernel/shape:shape.dev    # what is open, once a crate's rule no longer says `proved = False`
+
+Rattle has to be checked out beside this repository, with its compiler built (`../rattle/rattle/build/rattle`).
 
 ## Proved
 
-Nothing yet. There are no contracts or specifications in the repository so far. What is to be proved is in the design.
+No undefined behaviour, which in plain Rattle includes every index in bounds and no overflow of an integer:
+
+- `geom`, all of it. Its one contract so far: `V3::at` requires an index below 3.
+- `numeric`, but for `cheb`, `roots` and `solve`, whose bounds of indices are open.
+
+The other nine crates say `proved = False`. **An unproved crate is less safe than the Rust was:** plain Rattle leaves
+bounds and overflows to the proof and checks nothing at run time, where Rust would have stopped with an error.
+
+**Nothing is proved yet of what a function returns.** That an interval encloses the real result, the boundary's
+invariant and the engine's rule are still to be stated and proved.
 
 ## Trusted
 
-Everything, until the first proofs land.
+What an unproved crate does, and what every function returns.
 
 ## Reviews
 
@@ -42,6 +61,7 @@ None yet.
 
 ## Next
 
-1. Build the crates with Rattle, then contracts: the boundary's invariant, the engine's rule, interval arithmetic.
+1. Contracts: interval arithmetic encloses the real result, then the boundary's invariant and the engine's rule. Open goals of
+   safety, crate by crate, from `numeric` up.
 2. Fillets and chamfers, offsets and shells, sweeps along paths, on the engine.
 3. The conformance adapter.

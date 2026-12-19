@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, HALF, ONE, PI, Real, TWO};
+use crate::{delete, draft, move_faces, push};
+use geom::{v3, Affine, Frame, V3};
+use measure::mass;
+
+fn near(a: Real, b: Real) {
+    assert!((a - b).abs() <= Real::new(1e-12) * b.abs(), "{a} {b}");
+}
+
+#[test]
+fn blocks() {
+    let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
+    let b = make::block(&f, [4.0, 3.0, 2.0]).unwrap();
+    let top = b.face_at(f.point(2.0, 1.5, 2.0)).unwrap();
+    near(mass(&move_faces(&b, &[top], &Affine::shift(f.z)).unwrap()).volume, 36.0);
+    near(mass(&push(&b, &[(top, -ONE)]).unwrap()).volume, 12.0);
+    let all: Vec<(usize, Real)> = (0..6).map(|i| (i, HALF)).collect();
+    near(mass(&push(&b, &all).unwrap()).volume, 60.0);
+    // Four sides that meet before they reach the top: a hipped roof.
+    let sides: Vec<usize> = (0..6).filter(|&i| i != top && b.faces()[i].surface.normal(geom::v2(0.0, 0.0)).dot(f.z).abs() < 0.5).collect();
+    let roof = draft(&b, &sides, PI * 0.25, f.z, f.o).unwrap();
+    assert_eq!(roof.faces().len(), 5);
+    near(mass(&roof).volume, Real::new(1.5) * Real::new(1.5) * ONE + Real::new(4.0) / Real::new(3.0) * Real::new(1.5) * Real::new(1.5) * 1.5);
+}
+
+#[test]
+fn drilled() {
+    let b = make::block(&Frame::WORLD, [4.0, 4.0, 2.0]).unwrap();
+    let hole = make::cylinder(&Frame::WORLD.at(v3(2.0, 2.0, -1.0)), 1.0, 4.0).unwrap();
+    let d = engine::cut(&b, &[&hole]).unwrap();
+    let wall = d.face_at(v3(3.0, 2.0, 1.0)).unwrap();
+    near(mass(&delete(&d, &[wall]).unwrap()).volume, 32.0);
+    near(mass(&push(&d, &[(wall, -HALF)]).unwrap()).volume, Real::new(32.0) - Real::new(4.5) * PI);
+    // An end moved back across the hole.
+    let end = d.face_at(v3(4.0, 0.5, 1.0)).unwrap();
+    near(mass(&move_faces(&d, &[end], &Affine::shift(v3(-2.0, 0.0, 0.0))).unwrap()).volume, Real::new(16.0) - PI);
+}
+
+#[test]
+fn ring() {
+    let t = make::torus(&Frame::WORLD, 10.0, 4.0).unwrap();
+    let b = make::block(&Frame::WORLD.at(v3(-20.0, -20.0, 0.0)), [40.0, 40.0, 10.0]).unwrap();
+    let h = engine::common(&[&t, &b]).unwrap();
+    let flat = h.face_at(v3(10.0, 0.0, 0.0)).unwrap();
+    let m = move_faces(&h, &[flat], &Affine::shift(v3(0.0, 0.0, -2.0))).unwrap();
+    // Twice pi times the ring's radius, times the part of the tube's circle of radius 4 above a chord 2 below its middle.
+    let part = Real::new(16.0) * (PI - (HALF).acos()) + TWO * Real::new(12.0).sqrt();
+    near(mass(&m).volume, Real::new(20.0) * PI * part);
+}

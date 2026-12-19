@@ -1,0 +1,28 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "edit",
+    proved = False,
+    test_deps = [
+        "//kernel/measure",
+    ],
+    deps = [
+        "//kernel/numeric",
+        "//kernel/geom",
+        "//kernel/shape",
+        "//kernel/brep",
+        "//kernel/meet",
+        "//kernel/engine",
+        "//kernel/make",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "edit_test",
+    size = "small",
+    crate = ":edit",
+    proved = False,
+)
