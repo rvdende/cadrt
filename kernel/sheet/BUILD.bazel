@@ -13,6 +13,7 @@ rattle_library(
         "//kernel/brep",
         "//kernel/engine",
         "//kernel/make",
+        "//kernel/meet",
         "@rattle//library/std",
     ],
 )

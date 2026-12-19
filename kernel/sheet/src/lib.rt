@@ -7,10 +7,12 @@
 mod loft;
 mod patch;
 mod sewn;
+mod until;
 
 pub use loft::{guided, End};
 pub use patch::{fill, flat, patch, whole};
 pub use sewn::sewn;
+pub use until::{up_to, Stop, Toward};
 
 use brep::{Made, Refusal};
 

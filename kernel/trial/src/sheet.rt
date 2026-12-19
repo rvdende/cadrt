@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use brep::Path;
+use brep::{Body, Made, Path};
+use engine::join;
+use crate::engine::{holds, skew};
 use geom::{v2, v3, Frame, V3};
-use make::{rectangle, Wire};
+use make::{ball, block, rectangle, Wire};
 use measure::{area, mass};
 use nurbs::{fit, lift};
 use numeric::{Elementary, ONE, Real, Tol, TWO, TAU, ZERO};
 use shape::Curve;
-use sheet::{guided, End};
+use sheet::{guided, up_to, End, Stop, Toward};
 
 fn helix(r: Real, height: Real, start: Real, turns: Real) -> Path {
     let wind = turns * TAU;
@@ -35,4 +37,49 @@ fn twisted_blade() {
     };
     let want = (wall(x) + wall(y)) * TWO + x * y * 8.0;
     assert!((got.area - want).abs() <= want * 1e-9, "area {}", got.area);
+}
+
+fn boxed(f: &Frame, lo: [Real; 3], size: [Real; 3]) -> Body {
+    block(&f.at(f.point(lo[0], lo[1], lo[2])), size).unwrap()
+}
+
+fn down(f: &Frame, l: Vec<Path>, high: Real, onto: &[&Body]) -> Made<Body> {
+    let w = Wire::on(&f.at(f.point(0.0, 0.0, high)), vec![l])?;
+    up_to(&w, &Toward::Along(-f.z), &Stop::Next(onto))
+}
+
+#[test]
+fn down_onto() {
+    let f = skew();
+    let square = || rectangle(v2(-1.0, -1.0), v2(1.0, 1.0));
+    let (low, high) = (boxed(&f, [-2.0, -2.0, -1.0], [4.0, 4.0, 1.0]), boxed(&f, [0.0, -2.0, -1.0], [2.0, 4.0, 2.0]));
+    let step = join(&[&low, &high]).unwrap();
+    holds(down(&f, square(), 3.0, &[&step]), 10.0);
+    holds(down(&f, square(), 3.0, &[&low, &high]), 10.0);
+    let flush = boxed(&f, [-1.0, -1.0, -1.0], [2.0, 2.0, 1.0]);
+    holds(down(&f, square(), 3.0, &[&flush]), 12.0);
+    let beside = boxed(&f, [1.0, -1.0, 1.0], [1.0, 2.0, 1.0]);
+    holds(down(&f, square(), 3.0, &[&flush, &beside]), 12.0);
+    assert!(down(&f, square(), 3.0, &[&high]).is_err());
+    let shelf = boxed(&f, [0.0, -2.0, 1.0], [2.0, 4.0, 1.0]);
+    // What a shelf shades would need a wall under its edge, which is not drawn.
+    assert!(down(&f, square(), 3.0, &[&low, &shelf]).is_err());
+    let bead = ball(&f.at(f.point(0.0, 0.0, 1.0)), 0.5).unwrap();
+    let under = down(&f, square(), 3.0, &[&low, &bead]);
+    // The ball's half and what it shades, to the plane below.
+    let shaded = TAU / 8.0 * (ONE + Real::new(0.5) * TWO / 3.0);
+    assert!(under.map_or(true, |b| (mass(&b).volume - (Real::new(12.0) - shaded)).abs() < 1e-9));
+}
+
+#[test]
+fn round_to() {
+    let f = skew();
+    let side = Frame { o: f.o, x: f.x, y: f.z, z: -f.y };
+    let w = Wire::on(&side, vec![rectangle(v2(1.0, 0.0), v2(2.0, 1.0))]).unwrap();
+    for turn in [ONE, TWO, Real::new(4.0), Real::new(6.0)] {
+        let (s, c) = turn.sin_cos();
+        let g = Frame::toward(f.o, f.z, f.x * c + f.y * s);
+        let stop = boxed(&g, [0.5, 0.0, -1.0], [3.0, 0.1, 3.0]);
+        holds(up_to(&w, &Toward::About(f), &Stop::Next(&[&stop])), turn * 1.5);
+    }
 }

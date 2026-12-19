@@ -2,14 +2,14 @@
 use numeric::cheb::Rule;
 use numeric::{HALF, INFINITY, Real, Tol};
 use crate::invalid;
-use brep::{Body, Edge, Face, Made, Parts, Refusal, Region, Use};
+use brep::{Body, Edge, Made, Parts, Refusal, Use};
 use engine::{Points, Solid};
 use geom::Bounds;
 use shape::Curve;
 
 /// The solid that sheets close, whichever way each of them faces: wherever one ends another has to begin along the same curve.
 pub fn sewn(sheets: &[Parts]) -> Made<Body> {
-    let bounds = sheets.iter().fold(Bounds::EMPTY, |b, s| (0..s.faces.len()).fold(b, |b, f| b.join(&border(s, f).bounds())));
+    let bounds = sheets.iter().fold(Bounds::EMPTY, |b, s| (0..s.faces.len()).fold(b, |b, f| b.join(&s.region(f).bounds())));
     let tol = Tol::of(bounds.diagonal(), bounds.reach());
     let mut points = Points::new(tol.merge);
     let mut out = Parts::new();
@@ -72,12 +72,6 @@ pub fn sewn(sheets: &[Parts]) -> Made<Body> {
         Some(false) => Ok(body.reversed()),
         None => Err(Refusal::Failed("which side of the sheets is inside could not be told".to_string())),
     }
-}
-
-fn border(s: &Parts, face: usize) -> Region {
-    let f: &Face = &s.faces[face];
-    let path = |u: &Use| brep::Path { curve: s.edges[u.edge].curve.clone(), range: s.edges[u.edge].range, along: u.along };
-    Region::new(&f.surface, f.flip, f.loops.iter().map(|l| l.iter().map(path).collect()).collect())
 }
 
 /// Whether two edges are one, and if so whether they go the same way.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::Real;
-use crate::{Body, Edge, Face, Fault, Path, Use};
+use crate::{Body, Edge, Face, Fault, Path, Region, Use};
 use geom::V3;
 use shape::{Curve, Surface};
 
@@ -33,6 +33,23 @@ impl Parts {
 
     pub fn face(&mut self, surface: Surface, flip: bool, loops: Vec<Vec<Use>>) {
         self.faces.push(Face { surface, flip, loops });
+    }
+
+    pub fn add(&mut self, p: &Parts) {
+        let (nv, ne) = (self.vertices.len(), self.edges.len());
+        self.vertices.extend(p.vertices.iter().copied());
+        self.edges.extend(p.edges.iter().map(|e| Edge { ends: e.ends.map(|v| v + nv), ..e.clone() }));
+        let shift = |l: &Vec<Use>| l.iter().map(|u| Use { edge: u.edge + ne, ..*u }).collect();
+        self.faces.extend(p.faces.iter().map(|f| Face { loops: f.loops.iter().map(shift).collect(), ..f.clone() }));
+    }
+
+    pub fn region(&self, face: usize) -> Region {
+        let f = &self.faces[face];
+        let path = |u: &Use| {
+            let e = &self.edges[u.edge];
+            Path { curve: e.curve.clone(), range: e.range, along: u.along }
+        };
+        Region::new(&f.surface, f.flip, f.loops.iter().map(|l| l.iter().map(path).collect()).collect())
     }
 
     pub fn body(self) -> Result<Body, Fault> {

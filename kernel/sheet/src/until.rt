@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{HALF, Real, Tol, ZERO};
+use crate::{flat, invalid};
+use brep::{Body, Made, Parts, Refusal, Region, Side};
+use engine::{build, join, Candidates};
+use geom::{Bounds, Frame, V3};
+use make::{Screw, Wire};
+use meet::{hits, Field, Search};
+use shape::{Curve, TURN};
+
+/// What a region goes up to.
+#[derive(Drop)]
+pub enum Stop<'a> {
+    /// The next face of these solids.
+    Next(&'a [&'a Body]),
+    /// The surface of a face of a solid, run on past the face.
+    Face(&'a Body, usize),
+}
+
+/// Which way a region goes.
+#[derive(Drop)]
+pub enum Toward {
+    Along(V3),
+    About(Frame),
+}
+
+pub fn up_to(w: &Wire, toward: &Toward, stop: &Stop) -> Made<Body> {
+    let bounds = w.bounds();
+    let mut sheet = Parts::new();
+    match stop {
+        Stop::Next(bodies) => {
+            let b = join(bodies)?;
+            sheet.add(&b.parts(&(0..b.faces().len()).collect::<Vec<usize>>()));
+        }
+        Stop::Face(b, i) => {
+            let Some(f) = b.faces().get(*i) else { return invalid("no such face") };
+            make::cover(&mut sheet, &f.surface, &make::room(&bounds.join(&b.bounds())));
+        }
+    }
+    let far = (0..sheet.faces.len()).fold(bounds, |b, i| b.join(&sheet.region(i).bounds())).diagonal();
+    let way = match toward {
+        Toward::Along(d) => Screw::slide(d.unit() * far),
+        Toward::About(axis) => Screw::turn(axis, TURN),
+    };
+    until(w, &way, &sheet)
+}
+
+/// What a region sweeps until it meets a sheet. `way` has to go past it.
+///
+/// A point is in it where the way back from there meets the region before it meets the sheet.
+fn until(w: &Wire, way: &Screw, stop: &Parts) -> Made<Body> {
+    let long = if way.angle == 0.0 {
+        make::extrude(w, way.axis.z * way.rise)
+    } else if way.rise == 0.0 {
+        make::revolve(w, &way.axis, way.angle)
+    } else {
+        make::screw(w, &way.axis, way.rise, way.angle)
+    }?;
+    let start = flat(w);
+    let walls = long.parts(&(0..long.faces().len()).collect::<Vec<usize>>());
+    let mut parts = Parts::new();
+    let mut group = Vec::new();
+    for (i, p) in [&start, &walls, stop].iter().enumerate() {
+        parts.add(p);
+        group.resize(parts.faces.len(), i);
+    }
+    let regions: Vec<Region> = (0..parts.faces.len()).map(|i| parts.region(i)).collect();
+    let bounds = regions.iter().fold(Bounds::EMPTY, |b, r| b.join(&r.bounds()));
+    let tol = Tol::of(bounds.diagonal(), bounds.reach());
+    let s = Search::new(tol);
+    let boxes: Vec<Bounds> = regions.iter().map(|r| r.bounds().grow(tol.merge)).collect();
+    let back = Screw::helix(&way.axis, -way.angle, -way.rise);
+    // The first meeting along a curve: how far on, and with what, if that is clear.
+    let first = |c: &Curve, range: [Real; 2], counts: &dyn Fn(usize) -> bool| {
+        let mut found: Option<(Real, Option<usize>)> = None;
+        for i in (0..regions.len()).filter(|&i| counts(group[i])) {
+            let r = &regions[i];
+            let h = hits(c, range, &Field::of(&r.surface), &boxes[i], &s);
+            let sure = h.along.is_empty();
+            for t in h.at.into_iter().chain(h.along.iter().map(|a| a[0])) {
+                let far = c.length(range[0], t);
+                let x = c.point(t);
+                let edge = r.nearest_edge(x).is_some_and(|e| e.0 <= tol.merge);
+                if far <= tol.merge || !edge && r.has(x) != Side::In {
+                    continue;
+                }
+                // Where the sheet is on the region itself it stops nothing yet.
+                let (near, level) = found.map_or((true, false), |f| (far < f.0 - tol.merge, far <= f.0 + tol.merge));
+                if near || level && group[i] == 0 {
+                    found = Some((far, if edge || !sure { None } else { Some(group[i]) }));
+                }
+            }
+        }
+        found
+    };
+    let inside = |p: V3, n: V3| {
+        let ahead = Curve::Line { o: p, d: n };
+        let mut off = first(&ahead, [ZERO, bounds.diagonal()], &|_| true).map_or(bounds.diagonal(), |f| f.0) * HALF;
+        while off > tol.merge {
+            let Some((c, range)) = back.trail(p + n * off, tol) else {
+                off *= HALF;
+                continue;
+            };
+            match first(&c, range, &|g| g != 1) {
+                None => return Some(false),
+                Some((_, Some(g))) => return Some(g == 0),
+                Some((_, None)) => off *= HALF,
+            }
+        }
+        None
+    };
+    let body = build(&Candidates::new(&parts, &group), tol, &|p, n| Some([inside(p, n)?, inside(p, -n)?]))?;
+    if body.is_empty() {
+        return invalid("a region that stops where it starts");
+    }
+    // A wall would be missing where the sheet turns away from the way. Where it leaves nowhere but at the sheet, and enters nowhere but at the region, all the ways from there are whole.
+    let twist = way.twist();
+    let rate = bounds.corners().iter().map(|&p| twist.at(p).norm()).fold(ZERO, Real::max);
+    for i in 0..body.faces().len() {
+        let r = body.region(i);
+        let p = r.surface.point(r.inner());
+        let on = |g: usize| (0..regions.len()).any(|k| group[k] == g && regions[k].surface.off(p, None) <= tol.merge && regions[k].has(p) == Side::In);
+        let goes = body.faces()[i].normal(p).dot(twist.at(p)) / rate;
+        let turns = || meet::slips(&r, &twist, rate, &mut Vec::new(), &s).arcs.iter().any(|a| r.has(a.curve.point(HALF * (a.range[0] + a.range[1]))) == Side::In);
+        if !on(0) && goes.abs() * bounds.diagonal() > tol.merge && (goes < 0.0 || !on(2) || turns()) {
+            return Err(Refusal::Unsupported(format!("a region that does not all meet what it goes up to, or passes it by, about {}", brep::place(p))));
+        }
+    }
+    Ok(body)
+}

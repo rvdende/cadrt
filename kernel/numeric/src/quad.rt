@@ -30,7 +30,7 @@ pub fn gauss(n: usize) -> Vec<(Real, Real)> {
 pub fn tail(rule: &[(Real, Real)]) -> Vec<[Real; 2]> {
     let n = rule.len();
     let term = |k: usize, x: Real, w: Real| if k == 0 { w } else { legendre(k, x).0 * w * (TWO * real(k) + 1.0) };
-    rule.iter().map(|&(x, w)| [n.saturating_sub(2), n - 1].map(|k| term(k, TWO * x - 1.0, w))).collect()
+    rule.iter().map(|&(x, w)| [n.saturating_sub(2), n.saturating_sub(1)].map(|k| term(k, TWO * x - 1.0, w))).collect()
 }
 
 fn legendre(n: usize, x: Real) -> (Real, Real) {
