@@ -19,6 +19,8 @@ pub struct Walls {
     pub lies: Vec<[usize; 2]>,
     kin: Vec<usize>,
     pub search: Search,
+    /// Of the faces drawn, the first on each surface that is drawn whole.
+    pub still: Vec<usize>,
 }
 
 /// A curve on the body that parts what goes ahead of it from what trails, and the body's faces it is on. It sweeps a wall
@@ -50,7 +52,7 @@ impl Drawn {
 
 impl Walls {
     pub fn new(parts: Parts, tol: Tol) -> Walls {
-        Walls { parts, group: Vec::new(), touch: Vec::new(), same: Vec::new(), lies: Vec::new(), kin: Vec::new(), search: Search::new(tol) }
+        Walls { parts, group: Vec::new(), touch: Vec::new(), same: Vec::new(), lies: Vec::new(), kin: Vec::new(), search: Search::new(tol), still: Vec::new() }
     }
 
     pub fn build(&self, oracle: &Oracle) -> Made<Body> {
