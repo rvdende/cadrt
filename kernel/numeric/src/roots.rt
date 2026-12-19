@@ -27,7 +27,7 @@ pub fn quadratic(a: Real, b: Real, c: Real) -> Vec<Real> {
 /// until there is at most one change, and then close in on it.
 pub fn bernstein(c: &[Real], flat: Real) -> Vec<Real> {
     let mut found: Vec<Real> = Vec::new();
-    if c.iter().all(|x| x.abs() <= flat) {
+    if c.iter().all(|x| x.abs() <= flat) || !c.iter().all(|x| x.is_finite()) {
         return found;
     }
     let mut todo = vec![(c.to_vec(), ZERO, ONE)];
@@ -36,6 +36,15 @@ pub fn bernstein(c: &[Real], flat: Real) -> Vec<Real> {
             continue;
         }
         let (first, last) = (c[0], c[c.len() - 1]);
+        // A root at an end is taken out: `t Bᵢ` is `(i + 1) / n` of the next polynomial one degree up, and so from the other.
+        if (first == 0.0 || last == 0.0) && c.len() > 1 {
+            found.push(if first == 0.0 { lo } else { hi });
+            let n = c.len() - 1;
+            let (skip, up) = if first == 0.0 { (1, true) } else { (0, false) };
+            let part = |(i, &x): (usize, &Real)| x * real(n) / real(if up { i + 1 } else { n - i });
+            todo.push((c.iter().skip(skip).take(n).enumerate().map(part).collect(), lo, hi));
+            continue;
+        }
         let mid = HALF * (lo + hi);
         if changes(&c) == 1 && first * last < 0.0 {
             let t = between(&|t| value(&c, t), 0.0, 1.0);
@@ -45,7 +54,7 @@ pub fn bernstein(c: &[Real], flat: Real) -> Vec<Real> {
         if changes(&c) == 0 && first != 0.0 && last != 0.0 && c.iter().any(|x| x.abs() > flat) && !touches(&c, flat) {
             continue;
         }
-        if hi - lo <= EPSILON.sqrt() {
+        if hi - lo <= EPSILON.sqrt() || c.iter().all(|x| x.abs() <= flat) {
             // Roots closer than the root of the rounding cannot be told from a touch.
             found.push(mid);
             continue;
@@ -178,6 +187,13 @@ pub fn between(f: &dyn Fn(Real) -> Real, lo: Real, hi: Real) -> Real {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roots_at_an_end_are_exact() {
+        assert_eq!(bernstein(&[0.0, -1.0, 0.0, 3.0, 0.0], 0.0)[0], ZERO);
+        assert_eq!(bernstein(&[0.0, 1.0], 0.0), vec![ZERO]);
+        assert_eq!(bernstein(&[1.0, 0.0], 0.0), vec![ONE]);
+    }
 
     #[test]
     fn quadratics() {

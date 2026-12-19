@@ -56,7 +56,9 @@ impl Field<'_> {
                 return d;
             }
         }
-        self.foot(p).map_or(ZERO / ZERO, |f| f.0)
+        let Field::Surface(s @ Surface::Spline(sheet), _) = self else { return self.foot(p).map_or(ZERO / ZERO, |f| f.0) };
+        // Past a sheet's border it runs on as the plane that touches it there.
+        self.foot(p).map_or_else(|| { let q = sheet.nearest(p).0; (p - s.point(q)).dot(s.normal(q)) }, |f| f.0)
     }
 
     pub fn slope(&self, p: V3, d: V3) -> Real {

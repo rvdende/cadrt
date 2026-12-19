@@ -35,6 +35,10 @@ pub fn drawn_turn() -> Real {
     TWO * (ONE - DRAWN).acos()
 }
 
+/// The fits that a crossing's error is made of, two surfaces and the curve fitted to their crossing, each counted more than
+/// threefold as the crossing is at an angle. A fit can be no finer than the roundings of the points it is held against.
+const FITS: Real = 10.0;
+
 #[derive(Clone, Copy)]
 pub struct Tol {
     pub merge: Real,
@@ -45,8 +49,8 @@ pub struct Tol {
 
 impl Tol {
     pub fn of(diagonal: Real, reach: Real) -> Tol {
-        let merge = (diagonal * MERGE).max(reach * ROUNDINGS * TWO * ROUND);
-        Tol { merge, fit: merge / 10.0 }
+        let merge = (diagonal * MERGE).max(noise(reach) * FITS);
+        Tol { merge, fit: merge / FITS }
     }
 }
 

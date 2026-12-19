@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO};
+use brep::{Made, Refusal};
+use geom::V3;
+use skin::Near;
+
+/// The edges that are blended, and how the faces meet at each edge.
+#[derive(Drop)]
+pub struct Creases<'a, 'b> {
+    pub near: &'b Near<'a>,
+    pub chosen: Vec<bool>,
+    /// Above nought where an edge stands out, below where it is an inside corner, and nought where its faces run on.
+    pub bend: Vec<Real>,
+}
+
+impl<'a, 'b> Creases<'a, 'b> {
+    pub fn new(near: &'b Near<'a>, edges: &[usize]) -> Made<Creases<'a, 'b>> {
+        let n = near.parts.edges.len();
+        let bend: Vec<Real> = (0..n).map(|e| bend(near, e)).collect::<Made<Vec<Real>>>()?;
+        let mut chosen = vec![false; n];
+        let mut left: Vec<usize> = edges.to_vec();
+        while let Some(e) = left.pop() {
+            if chosen[e] || bend[e] == 0.0 {
+                continue;
+            }
+            chosen[e] = true;
+            for k in 0..2 {
+                left.extend(onward(near, &bend, e, k));
+            }
+        }
+        Ok(Creases { near, chosen, bend })
+    }
+
+    pub fn faces_at(&self, v: usize) -> Vec<usize> {
+        let near = self.near;
+        let mut out: Vec<usize> = near.meeting[v].iter().flat_map(|&e| near.users[e].iter().map(|u| u.0)).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The edge among those between two faces, bent as `up` has it, that is nearest to a point.
+    pub fn between(&self, f: usize, g: usize, up: Real, p: V3) -> Option<usize> {
+        let near = self.near;
+        let shared = |e: &usize| {
+            let u = &near.users[*e];
+            self.bend[*e] * up > 0.0 && u.len() == 2 && (u[0].0 == f && u[1].0 == g || u[0].0 == g && u[1].0 == f)
+        };
+        (0..self.bend.len()).filter(shared).min_by(|a, b| far(near, *a, p).total_cmp(&far(near, *b, p)))
+    }
+
+    /// Whether two faces meet, where they are nearest to `p`, at an edge bent as `up` has it that is left sharp.
+    pub fn sharp(&self, f: usize, g: usize, up: Real, p: V3) -> bool {
+        self.between(f, g, up, p).is_some_and(|e| !self.chosen[e])
+    }
+}
+
+pub fn far(near: &Near, e: usize, p: V3) -> Real {
+    let edge = &near.parts.edges[e];
+    edge.curve.point(edge.curve.nearest(p, edge.range[0], edge.range[1])).dist(p)
+}
+
+/// The way along an edge from its end `k`.
+pub fn away(near: &Near, e: usize, k: usize) -> V3 {
+    let edge = &near.parts.edges[e];
+    edge.curve.tangent(edge.range[k]) * if k == 0 { ONE } else { -ONE }
+}
+
+/// How an edge is bent all along: a blend has its ball on one side of both faces, so an edge where they change over has none.
+fn bend(near: &Near, e: usize) -> Made<Real> {
+    let u = &near.users[e];
+    if u.len() != 2 {
+        return Ok(ZERO);
+    }
+    let edge = &near.parts.edges[e];
+    let size = near.bounds.diagonal();
+    let turn = |t: Real| -near.out(u[1].0, edge.curve.point(t)).dot(near.into(u[0].0, e, u[0].1, t)) * size;
+    let merge = near.tol.merge;
+    let above = near.within(edge.range, [-merge, INFINITY], &turn);
+    let below = near.within(edge.range, [-INFINITY, merge], &turn);
+    match (above, below) {
+        (true, false) => Ok(ONE),
+        (false, true) => Ok(-ONE),
+        (false, false) => Err(Refusal::Unsupported("an edge that stands out on one stretch and is an inside corner on another".to_string())),
+        (true, true) => {
+            let t = HALF * (edge.range[0] + edge.range[1]);
+            let p = edge.curve.point(t);
+            if near.out(u[0].0, p).dot(near.out(u[1].0, p)) > 0.0 {
+                return Ok(ZERO);
+            }
+            // At a knife's edge the faces leave the same way, and which one bends off more tells where the solid is.
+            let way = near.into(u[0].0, e, u[0].1, t);
+            let [a, b] = [0, 1].map(|k| {
+                let s = &near.parts.faces[u[k].0].surface;
+                let q = s.invert(p, None);
+                s.normal(q) * -s.bend(q, way)
+            });
+            Ok(if (a - b).dot(near.out(u[1].0, p)) < 0.0 { ONE } else { -ONE })
+        }
+    }
+}
+
+/// The edges on which an edge runs on smoothly past its end `k`, bent the same way.
+fn onward(near: &Near, bend: &[Real], e: usize, k: usize) -> Vec<usize> {
+    let v = near.parts.edges[e].ends[k];
+    let back = away(near, e, k);
+    let size = near.bounds.diagonal();
+    let mut out = Vec::new();
+    for &o in &near.meeting[v] {
+        for j in 0..2 {
+            let on = near.parts.edges[o].ends[j] == v && (o != e || j != k);
+            if on && bend[o] * bend[e] > 0.0 && (away(near, o, j) + back).norm() * size <= near.tol.merge {
+                out.push(o);
+            }
+        }
+    }
+    out
+}

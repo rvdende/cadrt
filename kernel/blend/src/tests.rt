@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, PI, Real};
+use crate::fillet;
+use brep::{Body, Made, Refusal};
+use geom::{v3, Frame};
+use measure::mass;
+
+fn near(b: Made<Body>, volume: Real, faces: usize) {
+    let b = match b {
+        Ok(b) => b,
+        Err(Refusal::Unsupported(why) | Refusal::Invalid(why) | Refusal::Failed(why)) => {
+            eprintln!("{why}");
+            panic!("refused")
+        }
+    };
+    let v = mass(&b).volume;
+    assert!((v - volume).abs() <= Real::new(1e-9) * volume, "{v} {volume} with {} faces", b.faces().len());
+    assert_eq!(b.faces().len(), faces);
+}
+
+#[test]
+fn one_edge() {
+    let b = make::block(&Frame::WORLD, [10.0, 10.0, 10.0]).unwrap();
+    let e = b.edge_at(v3(10.0, 10.0, 5.0)).unwrap();
+    near(fillet(&b, &[e], 2.0), Real::new(1000.0) - (Real::new(4.0) - PI) * 10.0, 7);
+}
+
+#[test]
+fn every_edge() {
+    let b = make::block(&Frame::WORLD, [10.0, 10.0, 10.0]).unwrap();
+    let all: Vec<usize> = (0..b.edges().len()).collect();
+    near(fillet(&b, &all, 1.0), Real::new(512.0) + 384.0 + PI * 24.0 + PI * 4.0 / 3.0, 26);
+}
+
+#[test]
+fn rim() {
+    let b = make::cylinder(&Frame::WORLD, 5.0, 10.0).unwrap();
+    let e = b.edge_at(v3(5.0, 0.0, 10.0)).unwrap();
+    // Pappus: the corner's square less a quarter disc, turned about the axis.
+    let lost = PI * (Real::new(9.0) - Real::new(2.0) / 3.0 - PI * 2.0);
+    near(fillet(&b, &[e], 1.0), PI * 250.0 - lost, 4);
+}

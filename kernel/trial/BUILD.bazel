@@ -1,0 +1,28 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "trial",
+    proved = False,
+    deps = ["//kernel/" + c for c in [
+        "numeric",
+        "geom",
+        "nurbs",
+        "shape",
+        "brep",
+        "make",
+        "measure",
+        "meet",
+        "engine",
+        "skin",
+        "edit",
+        "blend",
+        "step",
+    ]] + ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "trial_test",
+    size = "small",
+    crate = ":trial",
+    proved = False,
+)

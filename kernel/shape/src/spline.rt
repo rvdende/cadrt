@@ -22,7 +22,7 @@ pub fn foot(c: &BCurve, p: V3, guess: Real) -> Real {
         }
         let next = (t - slope / bend).max(a).min(b);
         let step = (next - t).abs();
-        if step >= last || step <= EPSILON * (b - a) {
+        if !(step < last && step > EPSILON * (b - a)) {
             return if step < last { next } else { t };
         }
         last = step;
@@ -119,11 +119,8 @@ pub fn sample(c: &BCurve, a: Real, b: Real, sag: Real) -> Vec<Real> {
         while let Some((t, q)) = ahead.pop() {
             let mid = HALF * (from + t);
             let m = c.point(mid);
-            let flat = |s: Real| {
-                let x = c.point(from + (t - from) * s);
-                off(x, p, q) <= sag
-            };
-            if t - from <= EPSILON.sqrt() * (b - a) || off(m, p, q) <= sag && flat(0.25) && flat(0.75) {
+            let flat = || c.between(from, t).points.iter().all(|&h| off(nurbs::drop(h), p, q) <= sag);
+            if t - from <= EPSILON.sqrt() * (b - a) || off(m, p, q) <= sag && flat() {
                 out.push(t);
                 from = t;
                 p = q;

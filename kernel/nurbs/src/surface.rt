@@ -106,7 +106,12 @@ impl BSurface {
         [of(0, u), of(1, v)]
     }
 
+    /// A box that holds the piece: that of its control points, as the weights are positive.
     pub fn bounds(&self, u: [Real; 2], v: [Real; 2]) -> Bounds {
+        let whole = |k: usize, r: [Real; 2]| self.knots[k].contains(&r[0]) && self.knots[k].contains(&r[1]);
+        if !(whole(0, u) && whole(1, v)) {
+            return self.between(u, v).points.iter().fold(Bounds::EMPTY, |b, &h| b.with(drop(h)));
+        }
         let [[a, b], [c, d]] = self.bearing(u, v);
         let mut out = Bounds::EMPTY;
         for i in a..b {

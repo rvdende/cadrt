@@ -2,7 +2,7 @@
 use numeric::{HALF, Real};
 use crate::Made;
 use brep::{Body, Parts, Path, Use};
-use geom::{v2, V3};
+use geom::V3;
 use shape::{Curve, Surface};
 
 #[derive(Drop)]
@@ -10,7 +10,8 @@ pub struct Tube {
     pub first: Vec<Vec<Path>>,
     pub last: Option<Vec<Vec<Path>>>,
     pub rails: Vec<Vec<Option<(Curve, [Real; 2])>>>,
-    pub sides: Vec<Vec<Option<Surface>>>,
+    /// With each side, whether its normal points into the solid.
+    pub sides: Vec<Vec<Option<(Surface, bool)>>>,
     pub caps: [Surface; 2],
     pub outer: Vec<usize>,
 }
@@ -26,7 +27,6 @@ impl Tube {
     /// Draws the sides, and gives back the loops of the two ends.
     fn draw(&self, b: &mut Parts) -> [Vec<Vec<Vec<Use>>>; 2] {
         let round = self.last.is_none();
-        let ahead = self.caps[0].normal(v2(0.0, 0.0));
         let mut cap: [Vec<Vec<Vec<Use>>>; 2] = [vec![Vec::new(); self.first.len()], vec![Vec::new(); self.first.len()]];
         for (i, l) in self.first.iter().enumerate() {
             let n = l.len();
@@ -40,7 +40,7 @@ impl Tube {
                     (0..m).map(|j| place(j).map_or(low[j], |p| b.vertex(p))).collect()
                 }
             };
-            let ring = m == 1 && self.sides[i][0].as_ref().is_some_and(|s| s.periods().iter().any(|p| p.is_some()));
+            let ring = m == 1 && self.sides[i][0].as_ref().is_some_and(|(s, _)| s.periods().iter().any(|p| p.is_some()));
             let rails: Vec<Option<usize>> = (0..m)
                 .map(|j| match &self.rails[i][j] {
                     Some((c, r)) if !(ring && !round) => Some(b.edge(c.clone(), *r, [low[j], high[j]])),
@@ -52,7 +52,7 @@ impl Tube {
             for (j, p) in l.iter().enumerate() {
                 let k = (j + 1) % m;
                 if round {
-                    if let Some(s) = &self.sides[i][j] {
+                    if let Some((s, flip)) = &self.sides[i][j] {
                         let mut loops = Vec::new();
                         if let Some(e) = rails[k] {
                             loops.push(vec![Use { edge: e, along: true }]);
@@ -60,7 +60,7 @@ impl Tube {
                         if let Some(e) = rails[j] {
                             loops.push(vec![Use { edge: e, along: false }]);
                         }
-                        b.face(s.clone(), outward(p, &self.rails[i], j, s, ahead), loops);
+                        b.face(s.clone(), *flip, loops);
                     }
                     continue;
                 }
@@ -72,7 +72,7 @@ impl Tube {
                 };
                 bottoms.push(bottom);
                 tops.push(top);
-                if let Some(s) = &self.sides[i][j] {
+                if let Some((s, flip)) = &self.sides[i][j] {
                     let back = Use { along: !top.along, ..top };
                     let mut loops = vec![vec![bottom]];
                     if ring {
@@ -86,7 +86,7 @@ impl Tube {
                             loops[0].push(Use { edge: e, along: false });
                         }
                     }
-                    b.face(s.clone(), outward(p, &self.rails[i], j, s, ahead), loops);
+                    b.face(s.clone(), *flip, loops);
                 }
             }
             if !round {
@@ -121,12 +121,9 @@ pub fn starts(l: &[Path], rails: usize) -> Vec<V3> {
     out
 }
 
-fn outward(p: &Path, rails: &[Option<(Curve, [Real; 2])>], j: usize, s: &Surface, ahead: V3) -> bool {
-    let t = p.range[0] + HALF * (p.range[1] - p.range[0]);
-    let x = p.curve.point(t);
-    let k = (j + 1) % rails.len();
-    let go = |r: &Option<(Curve, [Real; 2])>| r.as_ref().map(|(c, r)| c.tangent(r[0]));
-    let on = go(&rails[j]).or(go(&rails[k])).unwrap_or(ahead);
-    let n = s.normal(s.invert(x, None));
-    n.dot(p.heading(t).cross(on)) < 0.0
+/// Whether the normal of the side that a stretch of a region's border sweeps points into the solid, where the stretch's
+/// middle sets out along `go`.
+pub fn outward(p: &Path, s: &Surface, go: V3) -> bool {
+    let x = p.middle();
+    s.normal(s.invert(x, None)).dot(p.heading(HALF * (p.range[0] + p.range[1])).cross(go)) < 0.0
 }

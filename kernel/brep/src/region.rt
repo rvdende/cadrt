@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::tol::noise;
-use numeric::{drawn_turn, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, ORDER, PI, Real, TWO, ZERO, real, whole};
+use numeric::{drawn_turn, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, ORDER, PART, PI, Real, TWO, ZERO, real, whole};
 use crate::Chart;
 use geom::{v2, Affine, Bounds, Frame, V2, V3};
 use shape::{Curve, Surface};
@@ -69,6 +69,10 @@ impl Path {
         if self.along { d } else { -d }
     }
 
+    pub fn middle(&self) -> V3 {
+        self.curve.point(HALF * (self.range[0] + self.range[1]))
+    }
+
     pub fn bounds(&self) -> Bounds {
         self.curve.bounds(self.range[0], self.range[1])
     }
@@ -95,7 +99,9 @@ impl Region {
     }
 
     fn drawn(surface: &Surface, flip: bool, loops: Vec<Vec<Path>>, chart: &dyn Fn(&Surface, &[Vec<V3>]) -> Chart) -> Region {
-        let size = loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds())).diagonal();
+        let around = loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds()));
+        let size = around.diagonal();
+        let merge = numeric::Tol::of(size, around.reach()).merge;
         let drawn: Vec<Vec<Vec<(Real, V3)>>> = loops
             .iter()
             .map(|l| {
@@ -125,7 +131,7 @@ impl Region {
                 let mut at: Vec<V2> = Vec::with_capacity(p.len());
                 let mut guess = None;
                 for &(t, x) in p {
-                    let q = out.limit(&out.loops[i][j], t, x, guess);
+                    let q = out.limit(&out.loops[i][j], t, x, guess, merge);
                     guess = Some(q);
                     at.push(out.chart.of(q));
                 }
@@ -149,16 +155,16 @@ impl Region {
         out
     }
 
-    /// The parameters of a path's point. At a pole those are the limit along the path. A step of √ε toward the path's
-    /// middle is as near as that can be had: nearer the pole, rounding turns the point by more than the path does.
-    fn limit(&self, p: &Path, t: Real, x: V3, guess: Option<V2>) -> V2 {
-        let Surface::Spline(s) = &self.chart.surface else { return self.chart.surface.invert(x, guess) };
-        if s.pole(x).is_none() {
-            return s.invert(x, guess);
-        }
+    /// The parameters of a path's point. At a pole those are the limit along the path.
+    fn limit(&self, p: &Path, t: Real, x: V3, guess: Option<V2>, merge: Real) -> V2 {
+        let s = &self.chart.surface;
+        let Some(pole) = s.pole(x, merge) else { return s.invert(x, guess) };
         let mid = HALF * (p.range[0] + p.range[1]);
-        let beside = s.invert(p.curve.point(t + (mid - t) * EPSILON.sqrt()), guess);
-        s.invert(x, Some(beside))
+        let d = p.curve.tangent(t);
+        let beside = s.invert(p.curve.point(t + (mid - t) * PART), guess);
+        let (way, at, _) = pole;
+        let turn = s.leaving(pole, if t < mid { d } else { -d }, [beside.x, beside.y][1 - way]);
+        if way == 0 { v2(at, turn) } else { v2(turn, at) }
     }
 
     fn jump(&self, ring: usize, a: V2, b: V2, out: &mut Vec<Step>) {
@@ -279,9 +285,11 @@ impl Region {
         Some([self.step(s.ring, path, [s.t[0], mid], s.a, m), self.step(s.ring, path, [mid, s.t[1]], m, s.b)])
     }
 
-    /// Whether a loop runs round what it encloses with that on its left.
-    pub fn runs_left(&self, ring: usize) -> bool {
-        let mut steps: Vec<Step> = self.lines.iter().filter(|s| s.ring == ring).copied().collect();
+    /// Whether a loop runs round what it encloses with that on its left. `slit` tells which of its paths it also runs
+    /// back along: they enclose nothing, and no halving would show that.
+    pub fn runs_left(&self, ring: usize, slit: &dyn Fn(usize) -> bool) -> bool {
+        let counts = |s: &&Step| s.ring == ring && !s.path.is_some_and(|p| slit(p));
+        let mut steps: Vec<Step> = self.lines.iter().filter(counts).copied().collect();
         let Some(o) = steps.first().map(|s| s.a) else { return false };
         loop {
             let sum: Real = steps.iter().map(|s| HALF * (s.a - o).cross(s.b - o)).fold(ZERO, |a, b| a + b);
@@ -479,6 +487,11 @@ impl Region {
             }
         }
         (out[0], out[1])
+    }
+
+    /// Whether the region holds the pole that its chart's rings lie about.
+    pub fn centred(&self) -> bool {
+        self.chart.middle() && self.side(v2(0.0, 0.0)) != Side::Out
     }
 
     fn poles(&self) -> [bool; 2] {

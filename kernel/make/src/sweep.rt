@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::cheb::Rule;
 use numeric::tol::noise;
-use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO};
-use crate::{invalid, tube::starts, Made, Tube, Wire};
+use numeric::{Elementary, ONE, Real, TWO, ZERO};
+use crate::{invalid, tube::outward, tube::starts, Made, Tube, Wire};
 use brep::{Body, Parts, Path, Use};
 use geom::{Affine, Frame, V3};
 use nurbs::{lift, skin_fit, BSurface, Section, H};
@@ -30,20 +29,38 @@ fn slide(w: &Wire, by: V3) -> Made<Tube> {
     Ok(ruled(&w, &w.moved(&Affine::shift(by))))
 }
 
+/// The straight lines between two sections, each of which lies wholly to one side of the other's plane.
 pub fn loft(first: &Wire, last: &Wire) -> Made<Body> {
-    let matched = first.loops.len() == last.loops.len()
+    let matched = first.outer == last.outer
+        && first.loops.len() == last.loops.len()
         && first.loops.iter().zip(&last.loops).all(|(a, b)| a.len() == b.len());
     if !matched {
         return invalid("the two sections do not have the same parts");
     }
-    ruled(first, last).body()
+    let side = |w: &Wire, f: &Frame| w.side(&|p| f.local(p).z, w.tol().merge);
+    let (Some(up), Some(down)) = (side(last, &first.frame), side(first, &last.frame)) else {
+        return invalid("a section's plane meets the other section");
+    };
+    let first = if up { first.clone() } else { first.turned() };
+    let last = if down { last.turned() } else { last.clone() };
+    ruled(&first, &last).body()
 }
 
 fn ruled(w: &Wire, top: &Wire) -> Tube {
     let tol = w.tol().merge;
-    let each = |f: &dyn Fn(&Path, &Path) -> Option<Surface>| -> Vec<Vec<Option<Surface>>> {
-        w.loops.iter().zip(&top.loops).map(|(a, b)| a.iter().zip(b).map(|(p, q)| f(p, q)).collect()).collect()
-    };
+    let mut sides = Vec::new();
+    for (l, m) in w.loops.iter().zip(&top.loops) {
+        let mut row = Vec::new();
+        for (p, q) in l.iter().zip(m) {
+            let s = between(p, q, tol);
+            let flip = outward(p, &s, q.middle() - p.middle());
+            row.push(Some((s, flip)));
+        }
+        sides.push(row);
+    }
+    if let Some(open) = torn(&sides, &w.posts()) {
+        return ruled(&w.halved(&open), &top.halved(&open));
+    }
     let up = |(low, l): (Vec<V3>, &Vec<Path>)| {
         let high = starts(l, low.len());
         low.into_iter().zip(high).map(|(p, q)| Some(Curve::segment(p, q))).collect()
@@ -53,7 +70,7 @@ fn ruled(w: &Wire, top: &Wire) -> Tube {
         first: w.loops.clone(),
         last: Some(top.loops.clone()),
         rails,
-        sides: each(&|p, q| Some(between(p, q, tol))),
+        sides,
         caps: [Surface::Plane(w.frame), Surface::Plane(top.frame)],
         outer: w.outer.clone(),
     }
@@ -65,6 +82,20 @@ pub fn pyramid(w: &Wire, tip: V3) -> Made<Body> {
     let up = (tip - w.frame.o).dot(w.frame.z);
     if up.abs() <= tol {
         return invalid("a point in the region's own plane");
+    }
+    let w = if up < 0.0 { w.turned() } else { w.clone() };
+    let mut sides = Vec::new();
+    for l in &w.loops {
+        let mut row = Vec::new();
+        for p in l {
+            let s = toward(p, tip, tol);
+            let flip = outward(p, &s, tip - p.middle());
+            row.push(Some((s, flip)));
+        }
+        sides.push(row);
+    }
+    if let Some(open) = torn(&sides, &w.posts()) {
+        return pyramid(&w.halved(&open), tip);
     }
     let mut b = Parts::new();
     let top = b.vertex(tip);
@@ -84,32 +115,20 @@ pub fn pyramid(w: &Wire, tip: V3) -> Made<Body> {
             let k = (j + 1) % l.len();
             let low = b.path(p, low[j], low[k]);
             back.push(Use { along: !low.along, ..low });
-            let s = toward(p, tip, tol);
-            let mid = p.curve.point(HALF * (p.range[0] + p.range[1]));
-            let x = mid.lerp(tip, HALF);
-            let out = p.heading(HALF * (p.range[0] + p.range[1])).cross(tip - mid) * up.signum();
-            let flip = s.normal(s.invert(x, None)).dot(out) < 0.0;
             let loops = if l.len() == 1 {
                 vec![vec![low]]
             } else {
                 vec![vec![low, Use { edge: rails[k], along: true }, Use { edge: rails[j], along: false }]]
             };
-            let loops = if up > 0.0 {
-                loops
-            } else {
-                loops.into_iter().map(|l| l.into_iter().rev().map(|u| Use { along: !u.along, ..u }).collect()).collect()
-            };
-            b.face(s, flip, loops);
+            if let Some((s, flip)) = sides[i][j].clone() {
+                b.face(s, flip, loops);
+            }
         }
-        if up > 0.0 {
-            back.reverse();
-        } else {
-            back = back.into_iter().map(|u| Use { along: !u.along, ..u }).collect();
-        }
+        back.reverse();
         caps[w.outer[i]].push(back);
     }
     for loops in caps.into_iter().filter(|l| !l.is_empty()) {
-        b.face(Surface::Plane(w.frame), up > 0.0, loops);
+        b.face(Surface::Plane(w.frame), true, loops);
     }
     Ok(b.body()?)
 }
@@ -143,7 +162,8 @@ pub fn between(p: &Path, q: &Path, tol: Real) -> Surface {
         }
         (Curve::Circle { f, r }, Curve::Circle { f: g, r: s }) => {
             let up = g.o - f.o;
-            if up.cross(f.z).norm() <= tol && f.z.cross(g.z).norm() * r.max(*s) <= tol {
+            let coaxial = up.cross(f.z).norm() <= tol && f.z.cross(g.z).norm() * r.max(*s) <= tol;
+            if coaxial && together(p, q, tol) {
                 let z = if up.dot(f.z) >= 0.0 { *f } else { f.flipped() };
                 if up.norm() <= tol {
                     return Surface::Plane(*f);
@@ -157,8 +177,11 @@ pub fn between(p: &Path, q: &Path, tol: Real) -> Surface {
         }
         _ => {}
     }
-    let (x, y) = (p.curve.to_spline(p.range[0], p.range[1]), q.curve.to_spline(q.range[0], q.range[1]));
-    let [x, y] = x.alike(&y);
+    let run = |p: &Path| {
+        let c = p.curve.to_spline(p.range[0], p.range[1]);
+        if p.along { c } else { c.reversed() }
+    };
+    let [x, y] = run(p).alike(&run(q));
     let mut points = Vec::with_capacity(2 * x.points.len());
     for (h, k) in x.points.iter().zip(&y.points) {
         points.push(*h);
@@ -173,6 +196,20 @@ pub fn between(p: &Path, q: &Path, tol: Real) -> Surface {
         knots: [x.knots, vec![ZERO, ZERO, ONE, ONE]],
         points,
     })
+}
+
+/// Whether the lines between two arcs about one axis all meet it: they turn equally far, from the same direction. Where
+/// both go the whole way round it does not matter where they start.
+fn together(p: &Path, q: &Path, tol: Real) -> bool {
+    let (Curve::Circle { f, r }, Curve::Circle { f: g, r: s }) = (&p.curve, &q.curve) else {
+        return false;
+    };
+    let turn = |p: &Path, z: V3| (p.range[1] - p.range[0]) * if p.along == (z.dot(f.z) > 0.0) { ONE } else { -ONE };
+    let (a, b) = (turn(p, f.z), turn(q, g.z));
+    let far = r.max(*s);
+    let start = |x: V3, o: V3| (x - o).unit();
+    let round = TURN - a.abs() <= noise(TURN);
+    (a - b).abs() * far <= tol && (round || start(p.from(), f.o).dist(start(q.from(), g.o)) * far <= tol)
 }
 
 /// The plane that all these points lie on.
@@ -207,18 +244,13 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
     if !flat {
         return invalid("the axis is not in the profile's plane");
     }
-    let middle = w.bounds().middle() - axis.o;
-    let x = (middle - axis.z * middle.dot(axis.z)).unit();
-    let f = Frame::toward(axis.o, axis.z, x);
-    let out = |p: V3| f.local(p).x;
-    let rule = Rule::new();
-    for p in w.loops.iter().flatten() {
-        if !rule.within(p.range, [-tol, INFINITY], w.tol().fit, &|t| out(p.curve.point(t))) {
-            return invalid("the profile crosses the axis");
-        }
-    }
+    let x = axis.z.cross(w.frame.z);
+    let Some(ahead) = w.side(&|p| (p - axis.o).dot(x), -tol) else {
+        return invalid("the profile crosses the axis");
+    };
+    let f = Frame::toward(axis.o, axis.z, if ahead { x } else { -x });
     let round = angle >= TURN - noise(TURN);
-    let w = w.halved();
+    let w = w.halved(&vec![true; w.loops.len()]);
     let w = if w.frame.z.dot(f.y) < 0.0 { w.reversed() } else { w };
     let turn = Affine::turn(f.o, f.z, angle);
     let rail = |a: V3| {
@@ -226,7 +258,15 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
         if q.x <= tol { None } else { Some((Curve::Circle { f: f.at(f.point(0.0, 0.0, q.z)), r: q.x }, [ZERO, angle])) }
     };
     let rails: Vec<Vec<_>> = w.posts().into_iter().map(|l| l.into_iter().map(rail).collect()).collect();
-    let sides = w.loops.iter().map(|l| l.iter().map(|p| spun(p, &f, angle, tol)).collect()).collect();
+    let mut sides = Vec::new();
+    for l in &w.loops {
+        let side = |p: &Path| {
+            let s = spun(p, &f, angle, tol)?;
+            let flip = outward(p, &s, f.y);
+            Some((s, flip))
+        };
+        sides.push(l.iter().map(side).collect());
+    }
     let end = w.moved(&turn);
     let cap = Surface::Plane(Frame::toward(w.frame.o, f.y, f.x));
     let capped = Surface::Plane(Frame::toward(end.frame.o, turn.vector(f.y), turn.vector(f.x)));
@@ -253,16 +293,39 @@ pub fn spun(p: &Path, f: &Frame, angle: Real, tol: Real) -> Option<Surface> {
         Curve::Circle { f: g, r } => {
             let c = f.local(g.o);
             let at = f.at(f.point(0.0, 0.0, c.z));
-            Some(if c.x.abs() <= tol { Surface::Sphere { f: at, r: *r } } else { Surface::Torus { f: at, major: c.x, minor: *r } })
+            if c.x.abs() <= tol {
+                return Some(Surface::Sphere { f: at, r: *r });
+            }
+            let touches = (c.x - r).abs() <= tol;
+            Some(Surface::Torus { f: at, major: if touches { *r } else { c.x }, minor: *r })
         }
-        _ => Some(Surface::spline(revolved(&p.curve.to_spline(p.range[0], p.range[1]), f, 0.0, angle))),
+        _ => {
+            let mut c = p.curve.to_spline(p.range[0], p.range[1]);
+            let last = c.points.len() - 1;
+            for k in [0, last] {
+                let q = f.local(nurbs::drop(c.points[k]));
+                if q.x <= tol {
+                    c.points[k] = lift(f.point(0.0, 0.0, q.z), c.points[k][3]);
+                }
+            }
+            Some(Surface::spline(revolved(&c, f, 0.0, angle)))
+        }
     }
 }
 
 pub fn carried(w: &Wire, breaks: &[Real], motion: &Motion, known: &Known, tol: Real) -> Made<Body> {
     let (start, end) = (breaks[0], breaks[breaks.len() - 1]);
-    let first = motion(start)[0];
-    let w = if ahead(w, &motion(start)) < 0.0 { w.reversed() } else { w.clone() };
+    let speed = motion(start);
+    let first = speed[0];
+    let onward = |m: &[Affine; 3]| {
+        let z = m[0].normal(w.frame.z);
+        w.side(&|p| (m[1].vector(p) + m[1].t).dot(z) * (end - start), -tol)
+    };
+    let up = onward(&speed);
+    if up.is_none() || onward(&motion(end)) != up {
+        return invalid("the profile does not keep moving out of its plane to one side");
+    }
+    let w = if up == Some(true) { w.clone() } else { Wire { frame: w.frame.flipped(), ..w.reversed() } };
     let mut rails = Vec::new();
     let mut sides = Vec::new();
     for l in &w.loops {
@@ -272,10 +335,6 @@ pub fn carried(w: &Wire, breaks: &[Real], motion: &Motion, known: &Known, tol: R
             let a = p.from();
             let at = |t: Real| carry(&motion(t), lift(a, 1.0));
             r.push(Some((Curve::spline(nurbs::fit(breaks, tol, &at)), [start, end])));
-            if let Some(x) = known(p) {
-                s.push(Some(x));
-                continue;
-            }
             let c = p.curve.to_spline(p.range[0], p.range[1]);
             let net = |t: Real| -> Section {
                 let m = motion(t);
@@ -288,23 +347,27 @@ pub fn carried(w: &Wire, breaks: &[Real], motion: &Motion, known: &Known, tol: R
                 }
                 rows
             };
-            s.push(Some(Surface::spline(skin_fit(c.degree, &c.knots, breaks, tol, &net))));
+            let side = known(p).unwrap_or_else(|| Surface::spline(skin_fit(c.degree, &c.knots, breaks, tol, &net)));
+            let x = p.middle();
+            let flip = outward(&p.moved(&first), &side, speed[1].vector(x) + speed[1].t);
+            s.push(Some((side, flip)));
         }
         rails.push(r);
         sides.push(s);
     }
+    if let Some(open) = torn(&sides, &w.posts()) {
+        return carried(&w.halved(&open), breaks, motion, known, tol);
+    }
     let (low, high) = (w.moved(&first), w.moved(&motion(end)[0]));
-    let face = |x: &Wire, m: &[Affine; 3]| {
-        Surface::Plane(if ahead(&w, m) < 0.0 { x.frame.flipped() } else { x.frame })
-    };
-    let caps = [face(&low, &motion(start)), face(&high, &motion(end))];
+    let caps = [Surface::Plane(low.frame), Surface::Plane(high.frame)];
     Tube { first: low.loops, last: Some(high.loops), rails, sides, caps, outer: w.outer }.body()
 }
 
-fn ahead(w: &Wire, m: &[Affine; 3]) -> Real {
-    let z = m[0].normal(w.frame.z);
-    let speed = |p: V3| (m[1].vector(p) + m[1].t).dot(z);
-    w.loops.iter().flatten().map(|p| speed(p.from())).fold(ZERO, |a, b| if b.abs() > a.abs() { b } else { a })
+/// The closed curves whose side does not close smoothly. Such a side needs two rails, so its curve has to be cut.
+fn torn(sides: &[Vec<Option<(Surface, bool)>>], posts: &[Vec<V3>]) -> Option<Vec<bool>> {
+    let open = |s: &Option<(Surface, bool)>| s.as_ref().is_some_and(|s| s.0.periods().iter().all(|p| p.is_none()));
+    let out: Vec<bool> = sides.iter().zip(posts).map(|(l, p)| p.len() == 1 && open(&l[0])).collect();
+    if out.contains(&true) { Some(out) } else { None }
 }
 
 fn carry(m: &[Affine; 3], h: H) -> [H; 3] {
@@ -320,6 +383,9 @@ pub fn screw(w: &Wire, axis: &Frame, rise: Real, angle: Real) -> Made<Body> {
     if !(angle > 0.0) {
         return invalid("the angle is not above nought");
     }
+    if rise.abs() * angle <= w.tol().merge {
+        return revolve(w, axis, angle);
+    }
     let motion = |t: Real| {
         let turn = Affine::turn(axis.o, axis.z, t);
         let spin = |v: V3| axis.z.cross(v);
@@ -334,13 +400,16 @@ pub fn screw(w: &Wire, axis: &Frame, rise: Real, angle: Real) -> Made<Body> {
         ]
     };
     let b = w.bounds();
-    let far = b.corners().iter().map(|&p| axis.local(p)).map(|q| q.x.hypot(q.y)).fold(ZERO, Real::max);
+    let off = |p: V3| (p - axis.o).cross(axis.z).norm();
+    let far = b.corners().iter().map(|&p| off(p)).fold(ZERO, Real::max);
     let size = (TWO * far).hypot(rise.abs() * angle + b.diagonal());
     let tol = numeric::Tol::of(size, b.reach() + size).fit;
+    if w.loops.iter().flatten().any(|p| off(p.from()) <= tol && off(p.middle()) <= tol && off(p.to()) <= tol) {
+        return invalid("an edge of the profile lies on the axis");
+    }
     let known = |p: &Path| {
-        let (a, b) = (axis.local(p.from()), axis.local(p.to()));
-        let along = p.curve.is_line() && (a.x - b.x).hypot(a.y - b.y) <= tol;
-        if along { Some(Surface::Cylinder { f: *axis, r: a.x.hypot(a.y) }) } else { None }
+        let along = p.curve.is_line() && (p.to() - p.from()).cross(axis.z).norm() <= tol;
+        if along { Some(Surface::Cylinder { f: *axis, r: off(p.from()) }) } else { None }
     };
     carried(w, &[0.0, angle], &motion, &known, tol)
 }

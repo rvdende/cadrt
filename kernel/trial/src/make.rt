@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use make::*;
+use brep::{Body, Side};
+use shape::TURN;
+use geom::{v2, v3, Affine, Frame, V3};
+use measure::mass;
+use numeric::{Elementary, ONE, PI, Real, TWO};
+
+fn skew() -> Frame {
+    Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 0.0, 1.0), v3(1.0, 1.0, 0.0))
+}
+
+fn holds(b: Made<Body>, volume: Real) {
+    let got = mass(&b.unwrap()).volume;
+    assert!((got - volume).abs() <= volume * 1e-9, "{got} not {volume}");
+}
+
+fn at(z: Real) -> Frame {
+    Frame::WORLD.at(v3(0.0, 0.0, z))
+}
+
+fn on(f: &Frame, l: Vec<brep::Path>) -> Wire {
+    Wire::on(f, vec![l]).unwrap()
+}
+
+#[test]
+fn turned_about_any_axis() {
+    holds(cone(&skew(), 2.0, 1.0, 3.0), PI * 7.0);
+    let f = skew();
+    let m = Frame { o: f.o, x: f.x, y: f.z, z: -f.y };
+    let across = on(&m, rectangle(v2(-1.0, 0.0), v2(1.0, 1.0)));
+    assert!(revolve(&across, &f, TURN).is_err());
+    holds(revolve(&on(&m, rectangle(v2(-2.0, 0.0), v2(-1.0, 1.0))), &f, TURN), PI * 3.0);
+}
+
+#[test]
+fn torus_touching_its_axis() {
+    for (a, b) in [(Real::new(0.1) + 0.2, Real::new(0.3)), (ONE, ONE)] {
+        holds(torus(&skew(), a, b), TWO * PI * PI * a * b * b);
+    }
+}
+
+#[test]
+fn lofts_between_circles() {
+    let disc = |z: Real, r: Real| on(&at(z), circle(v2(0.0, 0.0), r));
+    holds(loft(&disc(0.0, 1.0), &disc(1.0, 3.0)), PI * 13.0 / 3.0);
+    holds(loft(&disc(1.0, 1.0), &disc(0.0, 3.0)), PI * 13.0 / 3.0);
+    let facing = on(&at(1.0).flipped(), circle(v2(0.0, 0.0), 3.0));
+    holds(loft(&disc(0.0, 1.0), &facing), PI * 13.0 / 3.0);
+    assert!(loft(&disc(0.0, 1.0), &disc(0.0, 3.0)).is_err());
+}
+
+#[test]
+fn lofts_that_twist() {
+    let turn = |a: Real| Frame::toward(v3(0.0, 0.0, 3.0), V3::Z, v3(a.cos(), a.sin(), 0.0));
+    let a = Real::new(0.4);
+    let square = rectangle(v2(-1.0, -1.0), v2(1.0, 1.0));
+    let other: Vec<brep::Path> = square.iter().rev().map(|p| p.reversed()).collect();
+    for x in [square.clone(), other] {
+        holds(loft(&on(&at(0.0), square.clone()), &on(&turn(a), x)), (TWO + a.cos()) * 4.0);
+    }
+    let sector = || {
+        let o = v2(0.0, 0.0);
+        vec![line(o, v2(1.0, 0.0)), arc(o, 1.0, 0.0, PI / 2.0), line(v2(0.0, 1.0), o)]
+    };
+    holds(loft(&on(&at(0.0), sector()), &on(&turn(a), sector())), PI / 4.0 * (TWO + a.cos()));
+}
+
+#[test]
+fn tip_on_either_side() {
+    for z in [TWO, -TWO] {
+        let w = on(&at(0.0), circle(v2(0.0, 0.0), 1.0));
+        holds(pyramid(&w, v3(0.0, 0.0, z)), PI * 2.0 / 3.0);
+        let w = on(&at(0.0), rectangle(v2(0.0, 0.0), v2(1.0, 1.0)));
+        holds(pyramid(&w, v3(0.0, 0.0, z)), TWO / 3.0);
+    }
+}
+
+fn teardrop() -> Vec<brep::Path> {
+    let points = [v3(0.0, 0.0, 0.0), v3(3.0, -2.0, 0.0), v3(3.0, 2.0, 0.0), v3(0.0, 0.0, 0.0)];
+    spline(&nurbs::BCurve::bezier(points.iter().map(|&p| nurbs::lift(p, 1.0)).collect()))
+}
+
+#[test]
+fn closed_curve_with_a_corner() {
+    let w = on(&skew(), teardrop());
+    let flat = area(&w.loops, w.frame.z);
+    let up = w.frame.z * 2.0;
+    let turn = Affine::shift(up);
+    for b in [extrude(&w, up), loft(&w, &w.moved(&turn)), pyramid(&w, w.frame.o + w.frame.z * 6.0)] {
+        let b = b.unwrap();
+        for i in 0..b.faces().len() {
+            let r = b.region(i);
+            assert!(r.has(r.surface.point(r.inner())) == Side::In);
+        }
+        holds(Ok(b), flat * 2.0);
+    }
+}
+
+#[test]
+fn screws() {
+    let f = skew();
+    let off = Frame { o: f.o, x: f.x, y: f.y, z: f.z };
+    let square = || rectangle(v2(1.0, -1.0), v2(3.0, 1.0));
+    holds(screw(&on(&off, square()), &f, 0.5, 2.0), 4.0);
+    let m = Frame { o: f.o, x: f.x, y: f.z, z: -f.y };
+    holds(screw(&on(&m, square()), &f, 0.5, 2.0), 16.0);
+    assert!(screw(&on(&m, rectangle(v2(-1.0, 0.0), v2(1.0, 1.0))), &f, 0.5, 2.0).is_err());
+    assert!(screw(&on(&m, rectangle(v2(0.0, 0.0), v2(1.0, 1.0))), &f, 0.5, 2.0).is_err());
+}

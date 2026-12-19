@@ -364,7 +364,8 @@ pub fn turns(
                 }
                 continue;
             }
-            if across >= along {
+            let wide = [0, 1].map(|k: usize| [u, v][k][1] - [u, v][k][0] > size[k] * PART);
+            if wide[0] && (across >= along || !wide[1]) {
                 let mid = HALF * (u[0] + u[1]);
                 todo.push([[u[0], mid], v]);
                 todo.push([[mid, u[1]], v]);

@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{ONE, Real};
+use brep::{Body, Made, Region, Side};
+use engine::Solid;
+use geom::V3;
+use shape::Surface;
+use skin::Drawing;
+
+/// The points on one side of a surface: where `up` times the height over it is above nought.
+#[derive(Clone, Drop)]
+pub struct Wall {
+    pub surface: Surface,
+    pub up: Real,
+}
+
+impl Wall {
+    fn sides(&self, p: V3, n: V3, merge: Real) -> [bool; 2] {
+        let q = self.surface.invert(p, None);
+        let m = self.surface.normal(q) * self.up;
+        beyond((p - self.surface.point(q)).dot(m), m, n, merge)
+    }
+}
+
+/// Whether the points before and behind `p`, as `n` has it, lie above a surface whose normal is `m` and which `p` is
+/// `height` above.
+fn beyond(height: Real, m: V3, n: V3, merge: Real) -> [bool; 2] {
+    if height > merge {
+        [true, true]
+    } else if height < -merge {
+        [false, false]
+    } else {
+        [m.dot(n) > 0.0, m.dot(n) < 0.0]
+    }
+}
+
+/// A piece of what a blend puts in an edge's place. It stands for the points in front of it, as its normal has it, up to
+/// the walls.
+#[derive(Drop)]
+pub struct Patch {
+    pub region: Region,
+    pub walls: Vec<Wall>,
+}
+
+impl Patch {
+    fn sides(&self, p: V3, n: V3, merge: Real) -> [bool; 2] {
+        let s = &self.region.surface;
+        let q = s.invert(p, None);
+        let x = s.point(q);
+        let m = s.normal(q) * if self.region.flip { -ONE } else { ONE };
+        let mut out = beyond((p - x).dot(m), m, n, merge);
+        if out == [false, false] || self.region.has(x) == Side::Out && !self.region.nearest_edge(x).is_some_and(|e| e.0 <= merge) {
+            return [false, false];
+        }
+        for w in &self.walls {
+            let o = w.sides(p, n, merge);
+            out = [out[0] && o[0], out[1] && o[1]];
+        }
+        out
+    }
+}
+
+/// The body less what is in front of the first patches and more what is in front of the second.
+pub fn blended(body: &Body, d: &Drawing, cuts: &[Patch], fills: &[Patch], tol: numeric::Tol) -> Made<Body> {
+    let solid = Solid::new(body, tol);
+    let any = |l: &[Patch], p: V3, n: V3| {
+        l.iter().fold([false, false], |a, x| {
+            let b = x.sides(p, n, tol.merge);
+            [a[0] || b[0], a[1] || b[1]]
+        })
+    };
+    engine::build(&d.candidates(), tol, &|p, n| {
+        let own = solid.sides(p, n);
+        let (less, more) = (any(cuts, p, n), any(fills, p, n));
+        [0, 1].map(|k| own[k] && !less[k] || more[k])
+    })
+}

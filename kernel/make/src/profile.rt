@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{HALF, ONE, Real, ZERO};
+use numeric::{HALF, INFINITY, ONE, Real, ZERO};
 use crate::{invalid, Made};
 use brep::{Path, Region, Side};
 use geom::{v2, Affine, Bounds, Frame, V2, V3};
@@ -137,17 +137,34 @@ impl Wire {
         Wire { frame: m.frame(&self.frame), loops, outer: self.outer.clone() }
     }
 
-    pub fn halved(&self) -> Wire {
+    /// Whether `f` stays above `least` all along the region's border, or below its opposite, where it is only one.
+    pub fn side(&self, f: &dyn Fn(V3) -> Real, least: Real) -> Option<bool> {
+        let rule = numeric::cheb::Rule::new();
+        let fit = self.tol().fit;
+        let keeps = |k: Real| {
+            let all = |p: &Path| rule.within(p.range, [least, INFINITY], fit, &|t| f(p.curve.point(t)) * k);
+            self.loops.iter().flatten().all(all)
+        };
+        match (keeps(ONE), keeps(-ONE)) {
+            (true, false) => Some(true),
+            (false, true) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Cuts the closed curves of the loops chosen in two.
+    pub fn halved(&self, which: &[bool]) -> Wire {
+        let tol = self.tol().merge;
         let cut = |p: &Path| -> Vec<Path> {
-            let whole = p.curve.period().is_some_and(|t| p.range[1] - p.range[0] >= t - numeric::tol::noise(t));
-            if !whole && p.from() != p.to() {
+            if p.from().dist(p.to()) > tol {
                 return vec![p.clone()];
             }
             let mid = HALF * (p.range[0] + p.range[1]);
             let (a, b) = (Path { range: [p.range[0], mid], ..p.clone() }, Path { range: [mid, p.range[1]], ..p.clone() });
             if p.along { vec![a, b] } else { vec![b, a] }
         };
-        Wire { loops: self.loops.iter().map(|l| l.iter().flat_map(cut).collect()).collect(), ..self.clone() }
+        let each = |(l, &cuts): (&Vec<Path>, &bool)| if cuts { l.iter().flat_map(cut).collect() } else { l.clone() };
+        Wire { loops: self.loops.iter().zip(which).map(each).collect(), ..self.clone() }
     }
 
 }

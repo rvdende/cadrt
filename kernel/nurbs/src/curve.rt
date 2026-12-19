@@ -28,6 +28,7 @@ impl BCurve {
 
     pub fn bezier(points: Vec<H>) -> BCurve {
         let degree = points.len() - 1;
+        assert!(degree >= 1 && degree <= DEGREE);
         BCurve { degree, knots: clamped(&[0.0, 1.0], degree, 0), points }
     }
 
@@ -79,8 +80,11 @@ impl BCurve {
         self.point(self.range()[1])
     }
 
-    /// The box of the control points that bear on `[a, b]`, which holds that stretch, as the weights are positive.
+    /// A box that holds the stretch over `[a, b]`: that of its control points, as the weights are positive.
     pub fn bounds(&self, a: Real, b: Real) -> Bounds {
+        if !(self.knots.contains(&a) && self.knots.contains(&b)) {
+            return self.between(a, b).points.iter().fold(Bounds::EMPTY, |r, &h| r.with(drop(h)));
+        }
         let first = span(&self.knots, self.degree, a) - self.degree;
         let last = span(&self.knots, self.degree, b);
         self.points[first..last + 1].iter().fold(Bounds::EMPTY, |r, &h| r.with(drop(h)))
@@ -161,12 +165,24 @@ impl BCurve {
         let last = c.breaks().len() - 1;
         let mut out = Vec::new();
         for (i, b) in c.breaks().into_iter().enumerate() {
-            let copies = if i == 0 || i == last { degree + 1 } else { multiplicity(&c.knots, b) + up };
+            let copies = if i == 0 || i == last { degree + 1 } else { (multiplicity(&c.knots, b) + up).min(degree) };
             for _ in 0..copies {
                 out.push(b);
             }
         }
         out
+    }
+
+    /// The direction the curve leaves its start in. A curve that starts with no speed leaves toward its next control point.
+    pub fn leaves(&self) -> V3 {
+        let c = self.clamp();
+        let first = drop(c.points[0]);
+        let apart = |p: &V3| !negligible(p.dist(first), p.largest().max(first.largest()));
+        c.points.iter().map(|&h| drop(h)).find(apart).map_or(V3::ZERO, |p| (p - first).unit())
+    }
+
+    pub fn arrives(&self) -> V3 {
+        -self.reversed().leaves()
     }
 
     /// Both curves over nought to one, in the higher of their degrees and on the knots of both.
@@ -204,8 +220,8 @@ impl BCurve {
         let b = self.breaks();
         let inner = &b[1..b.len() - 1];
         let jumps = |x: Real| {
-            let before = self.between(b[0], x).jet(x, 1)[1].unit();
-            let after = self.between(x, b[b.len() - 1]).jet(x, 1)[1].unit();
+            let before = self.between(b[0], x).arrives();
+            let after = self.between(x, b[b.len() - 1]).leaves();
             before.cross(after).norm() > EPSILON.sqrt() || before.dot(after) < 0.0
         };
         inner.iter().copied().filter(|&x| multiplicity(&self.knots, x) >= self.degree && jumps(x)).collect()

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{drawn_turn, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, Real, ZERO};
+use numeric::{drawn_turn, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, PI, Real, ZERO};
 use geom::{v2, Bounds, Frame, Tree, V2, V3};
 use nurbs::{BCurve, BSurface, Patch};
 
@@ -142,7 +142,7 @@ impl Sheet {
             }
             let moved = (x / size[0]).abs().max((y / size[1]).abs());
             // Near the foot each step squares the last. When steps stop falling, rounding is all that is left of them.
-            if moved <= EPSILON || moved >= last {
+            if !(moved > EPSILON && moved < last) {
                 let least = a > 0.0 && a * c - b * b > 0.0;
                 return if least && moved.min(last) <= EPSILON.sqrt() { Some(q) } else { None };
             }
@@ -166,11 +166,11 @@ impl Sheet {
         best
     }
 
-    pub fn pole(&self, p: V3) -> Option<(usize, Real)> {
+    pub fn pole(&self, p: V3, close: Real) -> Option<(usize, Real, bool)> {
         for way in 0..2 {
             for end in 0..2 {
-                if self.poles[way][end].is_some_and(|x| x.dist(p) <= self.close) {
-                    return Some((way, self.s.range(way)[end]));
+                if self.poles[way][end].is_some_and(|x| x.dist(p) <= close) {
+                    return Some((way, self.s.range(way)[end], end == 1));
                 }
             }
         }
@@ -179,7 +179,7 @@ impl Sheet {
 
     pub fn invert(&self, p: V3, guess: Option<V2>) -> V2 {
         if let Some(g) = guess {
-            if let Some((way, x)) = self.pole(p) {
+            if let Some((way, x, _)) = self.pole(p, self.close) {
                 return if way == 0 { v2(x, g.y) } else { v2(g.x, x) };
             }
             let (q, gap) = self.foot(p, g);
@@ -232,7 +232,7 @@ fn turning(s: &BSurface, way: usize, close: Real) -> Real {
         for j in 1..count {
             let leg = at(i, j) - at(i, j - 1);
             if leg.norm() > close {
-                widest = widest.max(leg.angle(chord));
+                widest = widest.max(if chord.norm() > close { leg.angle(chord) } else { PI });
             }
         }
     }

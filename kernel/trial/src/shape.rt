@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use geom::{v2, v3, Frame, V3};
+use nurbs::{lift, BCurve, BSurface};
+use numeric::{Elementary, ONE, PI, Real, TWO, ZERO, real};
+use shape::{Curve, Surface, TURN};
+
+fn bezier(p: &[V3]) -> BCurve {
+    BCurve::bezier(p.iter().map(|&p| lift(p, 1.0)).collect())
+}
+
+#[test]
+fn nearest_on_an_ellipse() {
+    let (a, b) = (Real::new(10.0), ONE);
+    let c = Curve::Ellipse { f: Frame::WORLD, a, b };
+    let dense = |p: V3, lo: Real, hi: Real| {
+        (0..20001).map(|i| c.point(lo + (hi - lo) * real(i) / 20000.0).dist(p)).fold(p.dist(c.point(lo)), |a, b| a.min(b))
+    };
+    let places = [v3(5.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), v3(-3.0, 0.2, 0.0), v3(0.0, 4.0, 0.0), v3(11.0, 0.0, 0.0), v3(8.0, -0.4, 0.0)];
+    for p in places {
+        for (lo, hi) in [(ZERO, TURN), (-PI, -ONE), (ONE, TWO), (Real::new(3.0), Real::new(6.0))] {
+            let d = c.point(c.nearest(p, lo, hi)).dist(p);
+            let want = dense(p, lo, hi);
+            assert!(d <= want + 1e-12 && d >= want - 1e-5, "{d} {want}");
+        }
+    }
+}
+
+#[test]
+fn direction_of_a_stalled_end() {
+    for k in [ONE, Real::new(1e-9), Real::new(1e6)] {
+        let p = [v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), v3(1.0, 2.0, 0.0), v3(3.0, 1.0, 0.0), v3(3.0, 1.0, 0.0)].map(|p| p * k);
+        let c = Curve::spline(bezier(&p));
+        assert!(c.tangent(0.0).dist(v3(1.0, 2.0, 0.0).unit()) < 1e-12);
+        assert!(c.tangent(1.0).dist(v3(2.0, -1.0, 0.0).unit()) < 1e-12);
+    }
+}
+
+#[test]
+fn corner_after_a_stall() {
+    let points = [v2(0.0, 0.0), v2(1.0, 0.0), v2(1.0, 0.0), v2(1.0, 0.0), v2(1.0, 1.0)];
+    let c = BCurve::new(2, [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0].map(|x| Real::new(x)).to_vec(), points.map(|p| lift(p.flat(), 1.0)).to_vec());
+    assert_eq!(c.unwrap().kinks(), [ONE]);
+}
+
+#[test]
+fn normal_where_rows_coincide() {
+    let rows = [ZERO, ZERO, ONE, TWO, TWO];
+    let points = rows.iter().flat_map(|&x| [lift(v3(x, 0.0, x * x), 1.0), lift(v3(x, 1.0, x * x), 1.0)]).collect();
+    let knots = |n: usize| (0..2 * n).map(|i| if i < n { ZERO } else { ONE }).collect::<Vec<Real>>();
+    let s = Surface::spline(BSurface { degree: [4, 1], size: [5, 2], knots: [knots(5), knots(2)], points });
+    assert!(s.normal(v2(0.0, 0.5)).dist(v3(-1.0, 0.0, 1.0).unit()) < 1e-12);
+    assert!(s.normal(v2(1.0, 0.5)).dist(v3(-3.0, 0.0, 1.0).unit()) < 1e-12);
+    let near = s.normal(v2(1e-4, 0.5));
+    assert!(near.dist(s.normal(v2(0.0, 0.5))) < 1e-3);
+}
+
+#[test]
+fn boxes_shrink_with_the_stretch() {
+    let c = bezier(&[v3(0.0, 0.0, 0.0), v3(1.0, 5.0, 0.0), v3(2.0, -5.0, 0.0), v3(3.0, 0.0, 0.0)]);
+    let b = c.bounds(0.5, 0.501);
+    assert!(b.diagonal() < 0.01 && b.grow(1e-12).has(c.point(0.5005)));
+}
+
+#[test]
+fn cone_below_its_tip() {
+    let s = Surface::cone(&Frame::WORLD, 0.0, 1.0, 1.0);
+    assert!((s.off(v3(0.0, 0.0, -2.0), None) - 2.0).abs() < 1e-15);
+    let t = Surface::cone(&Frame::WORLD, 1.0, 0.0, -2.0);
+    assert!(t.off(v3(0.5, 0.0, -1.0), None) < 1e-15);
+}
+
+#[test]
+fn curves_with_a_full_break_written_alike() {
+    let points = [ZERO, ONE, ONE, TWO].map(|x| lift(v3(x, 0.0, 0.0), 1.0)).to_vec();
+    let c = BCurve::new(1, [0.0, 0.0, 1.0, 1.0, 2.0, 2.0].map(|x| Real::new(x)).to_vec(), points).unwrap();
+    let d = bezier(&[v3(0.0, 1.0, 0.0), v3(1.0, 2.0, 0.0), v3(2.0, 1.0, 0.0)]);
+    let [x, _] = c.alike(&d);
+    assert!(x.points.iter().all(|h| h[0].is_finite()));
+    assert!(x.point(0.25).dist(v3(0.5, 0.0, 0.0)) < 1e-12);
+}

@@ -111,7 +111,10 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Vec<Run>>
     }
     let loops = trace(&f.region.surface, f.region.flip, &runs, pieces, points)?;
     let all = f.region.with(paths(&loops, pieces));
-    let (outer, holes): (Vec<usize>, Vec<usize>) = (0..loops.len()).partition(|&i| all.runs_left(i));
+    let (outer, holes): (Vec<usize>, Vec<usize>) = (0..loops.len()).partition(|&i| {
+        let slit = |k: usize| loops[i].contains(&loops[i][k].back());
+        all.runs_left(i, &slit)
+    });
     let mut regions: Vec<Vec<usize>> = outer.into_iter().map(|i| vec![i]).collect();
     let holds = |o: usize, i: usize| {
         let own = |r: &Run| loops[o].contains(r) || loops[o].contains(&r.back());

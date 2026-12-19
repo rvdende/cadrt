@@ -36,13 +36,13 @@ impl Curve {
     }
 
     pub fn tangent(&self, t: Real) -> V3 {
-        let j = self.jet(t, 3);
-        for k in 1..4 {
-            if j[k].norm() > EPSILON * (ONE + j[0].largest()) {
-                return j[k].unit();
-            }
+        let [x, d, ..] = self.jet(t, 1);
+        let Curve::Spline(c) = self else { return d.unit() };
+        let [a, b] = c.range();
+        if !numeric::tol::negligible(d.norm() * (b - a), x.largest()) {
+            return d.unit();
         }
-        V3::ZERO
+        if t < HALF * (a + b) { c.between(t, b).leaves() } else { c.between(a, t).arrives() }
     }
 
     pub fn period(&self) -> Option<Real> {
@@ -77,25 +77,27 @@ impl Curve {
             Curve::Line { o, d } => (p - *o).dot(*d).max(a).min(b),
             Curve::Circle { f, .. } => {
                 let q = f.local(p);
-                self.clip(q.y.atan2(q.x), p, a, b)
+                self.least(&[q.y.atan2(q.x)], p, a, b)
             }
             Curve::Ellipse { f, a: long, b: short } => {
                 let q = f.local(p);
-                self.clip(ellipse_foot(*long, *short, q.x, q.y), p, a, b)
+                self.least(&ellipse_feet(*long, *short, q.x, q.y), p, a, b)
             }
             Curve::Spline(c) => c.nearest(p, a, b),
         }
     }
 
-    fn clip(&self, t: Real, p: V3, a: Real, b: Real) -> Real {
-        let t = wrap(t, a);
-        if t <= b {
-            t
-        } else if self.point(a).dist(p) <= self.point(b).dist(p) {
-            a
-        } else {
-            b
+    /// The nearest to `p` of an arc's ends and of those of the angles `at` that are on it.
+    fn least(&self, at: &[Real], p: V3, a: Real, b: Real) -> Real {
+        let on = at.iter().map(|&t| wrap(t, a)).filter(|&t| t <= b);
+        let mut best = (a, INFINITY);
+        for t in on.chain([a, b]) {
+            let d = self.point(t).dist2(p);
+            if d < best.1 {
+                best = (t, d);
+            }
         }
+        best.0
     }
 
     pub fn nearest_whole(&self, p: V3) -> Real {
@@ -206,22 +208,18 @@ fn arc_bounds(f: &Frame, a: Real, b: Real, lo: Real, hi: Real) -> Bounds {
     out
 }
 
-/// Where the point of the ellipse `(a cos t, b sin t)` nearest to `(x, y)` is. It lies in the point's own quadrant, and
-/// the derivative of the distance has one root there (Eberly).
-fn ellipse_foot(a: Real, b: Real, x: Real, y: Real) -> Real {
-    let (px, py) = (x.abs(), y.abs());
-    let slope = |t: Real| {
-        let (s, c) = t.sin_cos();
-        (a * a - b * b) * s * c - px * a * s + py * b * c
-    };
-    let t = if slope(0.0) * slope(FRAC_PI_2) < 0.0 {
-        numeric::roots::between(&slope, 0.0, FRAC_PI_2)
-    } else {
-        let d = |t: Real| (a * t.cos() - px).hypot(b * t.sin() - py);
-        if d(0.0) <= d(FRAC_PI_2) { ZERO } else { FRAC_PI_2 }
-    };
-    let t = if x < 0.0 { PI - t } else { t };
-    if y < 0.0 { -t } else { t }
+/// Where the distance from `(x, y)` to the ellipse `(a cos t, b sin t)` is greatest or least: the roots of
+/// `(a² - b²) sin t cos t - a x sin t + b y cos t`. With `t = 2 atan (2 w - 1)` that is, over `[0, 1]` and but for a factor
+/// above nought, a quartic for the half of the ellipse about `t = 0`, and the same of `(-x, -y)` for the other.
+fn ellipse_feet(a: Real, b: Real, x: Real, y: Real) -> Vec<Real> {
+    let spread = (a - b) * (a + b);
+    let mut out = Vec::new();
+    for (ax, by, from) in [(a * x, b * y, ZERO), (-a * x, -b * y, PI)] {
+        for w in numeric::roots::bernstein(&[ax * 2.0, by - spread, 0.0, by + spread, -ax * 2.0], 0.0) {
+            out.push(from + TWO * (TWO * w - 1.0).atan2(1.0));
+        }
+    }
+    out
 }
 
 /// The image of an ellipse, `u cos t + v sin t` with `u` and `v` the images of its axes. Its own axes are that point

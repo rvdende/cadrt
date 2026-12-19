@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, HALF, ONE, PI, Real, ZERO};
+use crate::crease::{away, far, Creases};
+use crate::patch::{blended, Patch, Wall};
+use brep::{Body, Made, Parts, Path, Refusal, Region, Side, Use};
+use engine::{arrange, Arrangement};
+use geom::{Frame, V3};
+use meet::Search;
+use nurbs::basis::clamped;
+use shape::{Curve, Surface, TURN};
+use skin::{draw, rail, Drawing, Near, Origin, DEGREE};
+
+/// The body with edges rounded by a ball of radius `r` that rolls along them touching both faces: inside the solid at an
+/// edge that stands out, which takes away what the ball does not reach, and outside it at an inside corner, which is
+/// filled that far. An edge is rounded together with those that it runs on into smoothly.
+pub fn fillet(body: &Body, edges: &[usize], r: Real) -> Made<Body> {
+    if !(r > 0.0) {
+        return Err(Refusal::Invalid("a radius that is not above nought".to_string()));
+    }
+    let parts = Parts { vertices: body.vertices().to_vec(), edges: body.edges().to_vec(), faces: body.faces().to_vec() };
+    let whole = Near::new(&parts, vec![true; parts.faces.len()], [r, r], false, false);
+    let creases = Creases::new(&whole, edges)?;
+    let mut out = Drawing::new(parts.clone());
+    let cuts = rolled(&creases, ONE, r, &mut out)?;
+    let fills = rolled(&creases, -ONE, r, &mut out)?;
+    blended(body, &out, &cuts, &fills, whole.tol)
+}
+
+#[derive(Drop)]
+struct Roll<'a, 'b, 'c> {
+    creases: &'c Creases<'a, 'b>,
+    near: &'c Near<'a>,
+    /// One where the ball rolls inside the solid, and minus one outside it.
+    up: Real,
+    r: Real,
+    arcs: Vec<Arc>,
+    limits: Vec<usize>,
+}
+
+/// The end of a pipe: an arc of the ball that stands there, from one contact to another.
+#[derive(Clone, Copy)]
+struct Arc {
+    at: usize,
+    edge: usize,
+    from: usize,
+    to: usize,
+    face: usize,
+}
+
+/// The way from the ball's centre to where it touches.
+fn toward(near: &Near, up: Real, o: Origin, q: V3) -> V3 {
+    match o {
+        Origin::Face(f) => near.out(f, q) * up,
+        Origin::Edge(e) => {
+            let edge = &near.parts.edges[e];
+            (edge.curve.point(edge.curve.nearest(q, edge.range[0], edge.range[1])) - q).unit()
+        }
+        Origin::Vertex(v) => (near.parts.vertices[v] - q).unit(),
+        Origin::Other => V3::ZERO,
+    }
+}
+
+fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing) -> Made<Vec<Patch>> {
+    let parts = creases.near.parts;
+    let chosen: Vec<usize> = (0..parts.edges.len()).filter(|&e| creases.chosen[e] && creases.bend[e] * up > 0.0).collect();
+    if chosen.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut kept = vec![false; parts.faces.len()];
+    for u in chosen.iter().flat_map(|&e| creases.near.users[e].iter()) {
+        kept[u.0] = true;
+    }
+    let near = Near::new(parts, kept, [r, r], false, false);
+    let mut roll = Roll { creases, near: &near, up, r, arcs: Vec::new(), limits: Vec::new() };
+    let mut d = Drawing::new(Parts::new());
+    d.past = (0..parts.faces.len()).map(|f| roll.runs_on(f)).collect();
+    draw(&near, up > 0.0, &mut d)?;
+    let a = arrange(&d.candidates(), &Search::new(near.tol));
+    if a.lost > 0 {
+        return Err(Refusal::Failed("the places where the ball touches two faces could not be followed".to_string()));
+    }
+    roll.patches(&a, &d, &chosen, out)
+}
+
+impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
+    /// Whether the ball can touch where a face would be past its outline: it can beside faces that it takes no heed of.
+    fn runs_on(&self, f: usize) -> bool {
+        let sharp = |g: usize| {
+            (0..self.creases.bend.len()).any(|e| {
+                let u = &self.near.users[e];
+                self.creases.bend[e] * self.up > 0.0 && !self.creases.chosen[e] && u.iter().any(|x| x.0 == g) && u.iter().all(|x| self.near.kept[x.0])
+            })
+        };
+        self.near.parts.faces[f].loops.iter().flatten().any(|u| self.near.ends(u.edge) || self.near.other(u.edge, f).is_some_and(sharp))
+    }
+
+    fn toward(&self, o: Origin, q: V3) -> V3 {
+        toward(self.near, self.up, o, q)
+    }
+
+    fn sharp(&self, a: Origin, b: Origin, q: V3) -> bool {
+        match (a, b) {
+            (Origin::Face(f), Origin::Face(g)) => f != g && self.creases.sharp(f, g, self.up, q),
+            _ => false,
+        }
+    }
+
+    /// Whether the ball can stand about `q`, touching these and cutting into nothing that it heeds.
+    fn stands(&self, q: V3, touched: &[Origin]) -> bool {
+        let merge = self.near.tol.merge;
+        let heeded = |g: usize| self.near.kept[g] && !touched.iter().any(|&o| self.sharp(o, Origin::Face(g), q));
+        for f in 0..self.near.kept.len() {
+            let r = &self.near.regions[f];
+            let on = touched.contains(&Origin::Face(f));
+            if !on && !heeded(f) {
+                continue;
+            }
+            let x = r.surface.point(r.surface.invert(q, None));
+            let inside = r.has(x) != Side::Out;
+            let edge = r.nearest_edge(if on { x } else { q });
+            if on {
+                let past = |[i, j]: [usize; 2]| {
+                    let e = self.near.parts.faces[f].loops[i][j].edge;
+                    self.near.other(e, f).map_or(true, |g| !heeded(g))
+                };
+                if !inside && !edge.is_some_and(|e| e.0 <= merge || past(e.1)) {
+                    return false;
+                }
+            } else {
+                let far = if inside { x.dist(q) } else { edge.map_or(x.dist(q), |e| e.0) };
+                if far < self.r - merge {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn patches(&mut self, a: &Arrangement, d: &Drawing, chosen: &[usize], out: &mut Drawing) -> Made<Vec<Patch>> {
+        let mut on: Vec<Vec<Origin>> = vec![Vec::new(); a.pieces.len()];
+        for (i, f) in a.faces.iter().enumerate() {
+            for p in f.inner.iter().copied().chain(f.loops.iter().flatten().map(|r| r.piece)) {
+                if !on[p].contains(&d.origin[i]) {
+                    on[p].push(d.origin[i]);
+                }
+            }
+        }
+        let mut made = Vec::new();
+        for (i, p) in a.pieces.iter().enumerate() {
+            let q = p.mid();
+            if on[i].len() < 2 || !self.stands(q, &on[i]) {
+                continue;
+            }
+            let x = self.toward(on[i][0], q);
+            let y = p.curve.tangent(HALF * (p.range[0] + p.range[1])).cross(x);
+            let mut round: Vec<(Real, Origin)> = on[i]
+                .iter()
+                .map(|&o| {
+                    let w = self.toward(o, q);
+                    let turn = w.dot(y).atan2(w.dot(x));
+                    (if turn < 0.0 { turn + TURN } else { turn }, o)
+                })
+                .collect();
+            round.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let small = self.near.tol.merge / self.r;
+            for k in 0..round.len() {
+                let (from, to) = (round[k], round[(k + 1) % round.len()]);
+                let turn = to.0 - from.0 + if k + 1 == round.len() { TURN } else { ZERO };
+                if turn > small && turn < PI - small && !self.sharp(from.1, to.1, q) {
+                    made.push(self.pipe(&p.curve, p.range, p.ends, [from.1, to.1], chosen, out));
+                }
+            }
+        }
+        if made.is_empty() {
+            return Err(Refusal::Unsupported("a ball of that radius finds nowhere to roll along these edges".to_string()));
+        }
+        for v in 0..a.points.len() {
+            made.extend(self.ball(v, a.points[v], out));
+        }
+        for c in std::mem::take(&mut self.limits) {
+            out.cover(&self.near.parts.faces[c].surface, self.near);
+        }
+        Ok(made)
+    }
+
+    fn contact(&self, at: V3, out: &mut Drawing) -> usize {
+        let first = self.near.parts.vertices.len();
+        match out.parts.vertices[first..].iter().position(|v| v.dist(at) <= self.near.tol.merge) {
+            Some(i) => first + i,
+            None => out.parts.vertex(at),
+        }
+    }
+
+    /// An edge with these ends, the same one when it is asked for again.
+    fn edge(&self, c: Curve, range: [Real; 2], ends: [usize; 2], out: &mut Drawing) -> Use {
+        let first = self.near.parts.edges.len();
+        let t = HALF * (range[0] + range[1]);
+        let mid = c.point(t);
+        for (i, e) in out.parts.edges.iter().enumerate().skip(first) {
+            let near = e.curve.nearest(mid, e.range[0], e.range[1]);
+            let same = e.ends == ends || e.ends == [ends[1], ends[0]];
+            if same && e.curve.point(near).dist(mid) <= self.near.tol.merge {
+                return Use { edge: i, along: e.curve.tangent(near).dot(c.tangent(t)) > 0.0 };
+            }
+        }
+        Use { edge: out.parts.edge(c, range, ends), along: true }
+    }
+
+    /// The part of the pipe about a stretch of the centre's way that lies between two contacts, the second one a left turn
+    /// from the first about the stretch.
+    fn pipe(&mut self, c: &Curve, range: [Real; 2], ends: [usize; 2], touched: [Origin; 2], chosen: &[usize], out: &mut Drawing) -> Patch {
+        let (near, r, up) = (self.near, self.r, self.up);
+        let size = near.bounds.diagonal();
+        let ring = ends[0] == ends[1] && c.tangent(range[0]).dist(c.tangent(range[1])) * size <= near.tol.merge;
+        let knots = || {
+            let mut breaks = vec![range[0]];
+            if let Curve::Spline(c) = c {
+                breaks.extend(c.breaks().into_iter().filter(|&t| t > range[0] && t < range[1]));
+            }
+            breaks.push(range[1]);
+            clamped(&breaks, DEGREE, 1)
+        };
+        let way = |k: usize, t: Real| toward(near, up, touched[k], c.point(t));
+        let sweep = |t: Real| {
+            let (x, w) = (way(0, t), way(1, t));
+            w.dot(c.tangent(t).cross(x)).atan2(w.dot(x))
+        };
+        let surface = match c {
+            Curve::Line { o, d } => Surface::Cylinder { f: Frame::on(*o, *d), r },
+            Curve::Circle { f, r: major } => Surface::Torus { f: *f, major: *major, minor: r },
+            c => {
+                let at = |t: Real, v: Real| {
+                    let x = way(0, t);
+                    let y = c.tangent(t).cross(x);
+                    let w = sweep(t) * v;
+                    nurbs::lift(c.point(t) + (x * w.cos() + y * w.sin()) * r, 1.0)
+                };
+                let knots = [knots(), clamped(&[ZERO, ONE], DEGREE, 1)];
+                Surface::spline(nurbs::fit_surface([DEGREE, DEGREE], knots, [ring, false], near.tol.fit, &at))
+            }
+        };
+        let corners = [0, 1].map(|k| [0, 1].map(|e| self.contact(c.point(range[e]) + way(k, range[e]) * r, out)));
+        let rails = [0, 1].map(|k| {
+            let found = rail(near, c, range, ring, &knots, &|t| way(k, t) * r)?;
+            Some(self.edge(found, range, corners[k], out))
+        });
+        let face = out.parts.faces.len();
+        let back = rails[0].map(|u| Use { along: !u.along, ..u });
+        let mut arcs: Vec<Arc> = Vec::new();
+        let loops = if ring {
+            [back, rails[1]].into_iter().flatten().map(|u| vec![u]).collect()
+        } else {
+            let mut arc = |e: usize| {
+                let turn = sweep(range[e]);
+                let (from, to) = (corners[0][e], corners[1][e]);
+                if turn.abs() * r <= near.tol.merge || from == to {
+                    return None;
+                }
+                let f = Frame::toward(c.point(range[e]), c.tangent(range[e]), way(0, range[e]));
+                let u = self.edge(Curve::Circle { f, r }, [0.0, turn], [from, to], out);
+                let (from, to) = if e == 0 { (to, from) } else { (from, to) };
+                arcs.push(Arc { at: ends[e], edge: u.edge, from, to, face });
+                Some(u)
+            };
+            let (first, last) = (arc(0), arc(1).map(|u| Use { along: !u.along, ..u }));
+            vec![[first, rails[1], last, back].into_iter().flatten().collect()]
+        };
+        self.arcs.extend(arcs);
+        let mid = HALF * (range[0] + range[1]);
+        let x = way(0, mid);
+        let flip = surface.normal(surface.invert(c.point(mid) + x * r, None)).dot(x) < 0.0;
+        out.face(surface, flip, loops);
+        for (k, o) in touched.into_iter().enumerate() {
+            let Origin::Face(f) = o else { continue };
+            self.meets(face, f, out);
+            if let Some(u) = rails[k] {
+                out.lies.push([u.edge, f]);
+            }
+        }
+        let mut walls = self.walls(&touched);
+        walls.extend(self.limits(c.point(mid), &touched, chosen));
+        Patch { region: region(&out.parts, face), walls }
+    }
+
+    /// Notes that a patch touches a face without crossing it or those that the face runs on into.
+    fn meets(&self, patch: usize, f: usize, out: &mut Drawing) {
+        out.touch.push([patch, f]);
+        for u in self.near.parts.faces[f].loops.iter().flatten() {
+            if self.creases.bend[u.edge] == 0.0 {
+                if let Some(g) = self.near.other(u.edge, f) {
+                    out.touch.push([patch, g]);
+                }
+            }
+        }
+    }
+
+    fn walls(&self, touched: &[Origin]) -> Vec<Wall> {
+        let wall = |o: &Origin| {
+            let Origin::Face(f) = o else { return None };
+            let face = &self.near.parts.faces[*f];
+            Some(Wall { surface: face.surface.clone(), up: if face.flip { self.up } else { -self.up } })
+        };
+        touched.iter().filter_map(wall).collect()
+    }
+
+    /// Where an edge comes to an end that is not rounded on, the faces that it runs into end its blend.
+    fn limits(&mut self, q: V3, touched: &[Origin], chosen: &[usize]) -> Vec<Wall> {
+        let near = self.near;
+        let beside = |e: &usize| near.users[*e].iter().filter(|u| touched.contains(&Origin::Face(u.0))).count();
+        let most = chosen.iter().map(beside).max().unwrap_or(0);
+        let Some(&e) = chosen.iter().filter(|e| beside(e) == most).min_by(|a, b| far(near, **a, q).total_cmp(&far(near, **b, q))) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for k in 0..2 {
+            let v = near.parts.edges[e].ends[k];
+            let p = near.parts.vertices[v];
+            for c in self.creases.faces_at(v) {
+                let own = near.users[e].iter().any(|u| u.0 == c);
+                let heeded = near.kept[c] && !near.users[e].iter().any(|u| self.creases.sharp(u.0, c, self.up, p));
+                let lean = away(near, e, k).dot(near.out(c, p));
+                if own || heeded || lean.abs() * near.bounds.diagonal() <= near.tol.merge {
+                    continue;
+                }
+                let face = &near.parts.faces[c];
+                out.push(Wall { surface: face.surface.clone(), up: if face.flip != (lean < 0.0) { -ONE } else { ONE } });
+                let opens = near.users[e].iter().any(|u| self.creases.between(u.0, c, -self.up, p).is_some());
+                if opens && !self.limits.contains(&c) {
+                    self.limits.push(c);
+                }
+            }
+        }
+        out
+    }
+
+    /// The part of the ball about a point where its ways meet, between the ends of the pipes about them.
+    fn ball(&mut self, at: usize, q: V3, out: &mut Drawing) -> Option<Patch> {
+        let here: Vec<Arc> = self.arcs.iter().copied().filter(|a| a.at == at).collect();
+        for (i, a) in here.iter().enumerate() {
+            for b in &here[..i] {
+                out.touch.push([a.face, b.face]);
+            }
+        }
+        let mut left: Vec<Arc> = here.iter().copied().filter(|a| here.iter().filter(|b| b.edge == a.edge).count() == 1).collect();
+        let mut loops = Vec::new();
+        while let Some(first) = left.pop() {
+            let mut run = vec![first];
+            while run[run.len() - 1].to != first.from {
+                let end = run[run.len() - 1].to;
+                let k = left.iter().position(|a| a.from == end)?;
+                run.push(left.remove(k));
+            }
+            loops.push(run.iter().map(|a| Use { edge: a.edge, along: out.parts.edges[a.edge].ends[0] == a.from }).collect());
+        }
+        if loops.is_empty() {
+            return None;
+        }
+        let ball = out.face(Surface::Sphere { f: Frame::WORLD.at(q), r: self.r }, false, loops);
+        for a in &here {
+            out.touch.push([ball, a.face]);
+        }
+        let merge = self.near.tol.merge;
+        let touched: Vec<Origin> = (0..self.near.kept.len())
+            .filter(|&f| {
+                let s = &self.near.parts.faces[f].surface;
+                let x = q + self.toward(Origin::Face(f), q) * self.r;
+                self.near.kept[f] && s.off(x, None) <= merge && here.iter().any(|a| out.parts.vertices[a.from].dist(x) <= merge)
+            })
+            .map(Origin::Face)
+            .collect();
+        for &o in &touched {
+            if let Origin::Face(f) = o {
+                self.meets(ball, f, out);
+            }
+        }
+        Some(Patch { region: region(&out.parts, ball), walls: self.walls(&touched) })
+    }
+}
+
+fn region(parts: &Parts, f: usize) -> Region {
+    let path = |u: &Use| {
+        let e = &parts.edges[u.edge];
+        Path { curve: e.curve.clone(), range: e.range, along: u.along }
+    };
+    let face = &parts.faces[f];
+    Region::new(&face.surface, face.flip, face.loops.iter().map(|l| l.iter().map(path).collect()).collect())
+}
