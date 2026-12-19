@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use numeric::{EPSILON, Elementary, HALF, ONE, Real, TWO, ZERO, real};
-use crate::basis::{basis, clamped, greville, span, ANY};
+use crate::basis::{basis, clamped, greville, span, ANY, DEGREE};
 use crate::{mix, BCurve, BSurface, H};
 
 pub type Section = [Vec<H>; 3];
@@ -102,7 +102,9 @@ pub fn skin_fit(degree: usize, knots: &[Real], breaks: &[Real], tol: Real, f: &d
     skin(degree, knots, &at, &rows)
 }
 
-pub fn interpolate(degree: usize, knots: &[Real], f: &dyn Fn(Real) -> H) -> BCurve {
+pub fn interpolate(degree: usize, knots: &[Real], f: &dyn Fn(Real) -> H) -> BCurve
+    requires { degree <= DEGREE && degree < knots.len() && degree + 1 < knots.len() - degree }
+{
     let at = greville(knots, degree);
     let points = solve(degree, knots, &at, at.iter().map(|&x| f(x)).collect());
     BCurve { degree, knots: knots.to_vec(), points }
@@ -165,9 +167,30 @@ fn between(at: &[Real]) -> Vec<Real> {
     at.windows(2).map(|w| HALF * (w[0] + w[1])).collect()
 }
 
-pub fn fit_values(degree: usize, mut knots: Vec<Real>, tol: Real, f: &dyn Fn(Real) -> H) -> BCurve {
+/// Makes a closed row of control points run on smoothly where it closes. It moves two of them by no more than the fit is
+/// rough, and is done before the fit is tested.
+fn seal(row: &mut [H]) {
+    let n = row.len();
+    let p = mix(row[0], HALF, row[n - 1], HALF);
+    let (on, back) = (mix(row[1], ONE, p, -ONE), mix(p, ONE, row[n - 2], -ONE));
+    let long = |h: H| h.iter().fold(ZERO, |a, &x| a + x * x).sqrt();
+    let (a, b) = (long(on), long(back));
+    row[0] = p;
+    row[n - 1] = p;
+    let t = mix(on, b, back, a);
+    let whole = long(t);
+    if whole > 0.0 {
+        row[1] = mix(p, ONE, t, a / whole);
+        row[n - 2] = mix(p, ONE, t, -b / whole);
+    }
+}
+
+pub fn fit_values(degree: usize, mut knots: Vec<Real>, closed: bool, tol: Real, f: &dyn Fn(Real) -> H) -> BCurve {
     loop {
-        let c = interpolate(degree, &knots, f);
+        let mut c = interpolate(degree, &knots, f);
+        if closed {
+            seal(&mut c.points);
+        }
         let mut bad = between(&greville(&knots, degree));
         bad.retain(|&x| crate::drop(c.homogeneous(x, 0)[0]).dist(crate::drop(f(x))) > tol);
         match halved(&knots, &bad) {
@@ -177,15 +200,36 @@ pub fn fit_values(degree: usize, mut knots: Vec<Real>, tol: Real, f: &dyn Fn(Rea
     }
 }
 
-pub fn fit_surface(degree: [usize; 2], mut knots: [Vec<Real>; 2], tol: Real, f: &dyn Fn(Real, Real) -> H) -> BSurface {
+pub fn fit_surface(
+    degree: [usize; 2],
+    mut knots: [Vec<Real>; 2],
+    closed: [bool; 2],
+    tol: Real,
+    f: &dyn Fn(Real, Real) -> H,
+) -> BSurface {
     loop {
-        let s = interpolate_surface(degree, knots.clone(), f);
+        let mut s = interpolate_surface(degree, knots.clone(), f);
+        for way in 0..2 {
+            if closed[way] {
+                s = s.each(way, &|c| {
+                    let mut c = c;
+                    seal(&mut c.points);
+                    c
+                });
+            }
+        }
         let at = [greville(&knots[0], degree[0]), greville(&knots[1], degree[1])];
         let strays = |u: Real, v: Real| s.point(u, v).dist(crate::drop(f(u, v))) > tol;
         let mut us = between(&at[0]);
         us.retain(|&u| at[1].iter().any(|&v| strays(u, v)));
         let mut vs = between(&at[1]);
         vs.retain(|&v| at[0].iter().any(|&u| strays(u, v)));
+        // Closing the rows moves them off what they are fitted to, which would look like a fault of the other way.
+        if closed[0] && !us.is_empty() {
+            vs.clear();
+        } else if closed[1] && !vs.is_empty() {
+            us.clear();
+        }
         let more = [halved(&knots[0], &us), halved(&knots[1], &vs)];
         if more[0].is_none() && more[1].is_none() {
             return s;
@@ -238,6 +282,20 @@ mod tests {
             assert!(c.point(x).dist(r.point(ONE - x)) < 1e-14);
         }
         assert!(c.kinks().is_empty());
+    }
+
+    #[test]
+    fn alike_keeps_both() {
+        let parabola = BCurve::bezier(vec![lift(v3(-4.0, 2.0, 0.0), 1.0), lift(v3(0.0, -2.0, 0.0), 1.0), lift(v3(4.0, 2.0, 0.0), 1.0)]);
+        let c = wiggle();
+        for (x, y) in [(&parabola, &c), (&c, &parabola)] {
+            let [a, b] = x.alike(y);
+            assert!(a.degree == b.degree && a.knots == b.knots && a.points.len() == b.points.len());
+            for i in 0..11 {
+                let t = real(i) / 10.0;
+                assert!(a.point(t).dist(x.point(t)) < 1e-12 && b.point(t).dist(y.point(t)) < 1e-12);
+            }
+        }
     }
 
     #[test]

@@ -83,7 +83,7 @@ impl Chart {
                 if cyclic {
                     w = w - (w - lo).floor();
                 }
-                let r = if hi > lo { core + (w - lo) / (hi - lo) } else { core };
+                let r = if hi > lo { (core + (w - lo) / (hi - lo)).max(ZERO) } else { core };
                 v2(r * t.cos(), r * t.sin())
             }
         }

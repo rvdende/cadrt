@@ -187,11 +187,19 @@ impl<'a> Pair<'a> {
         }
     }
 
+    /// How far a fitted piece is at most from the curve that the surfaces share. Where they meet at a slant that is much
+    /// more than how far it is from either, so far as their distances are more than rounding.
     fn strays(&self, c: &BCurve, long: Real) -> Real {
         let mut worst: Real = ZERO;
         for t in PLACES {
             let x = c.point(long * t);
-            let off = self.fa.gap(x).abs().max(self.fb.gap(x).abs());
+            let (Some((g, _, n)), Some((h, _, m))) = (self.fa.foot(x), self.fb.foot(x)) else { return INFINITY };
+            let clear = |x: Real| if numeric::negligible(x, self.size) { ZERO } else { x };
+            let cos = n.dot(m);
+            let off = match numeric::solve::two(1.0, cos, cos, 1.0, [clear(g), clear(h)]) {
+                Some([r, s]) => (n * r + m * s).norm(),
+                None => clear(g).abs().max(clear(h).abs()),
+            };
             if !(off <= self.s.tol.fit) {
                 return INFINITY;
             }

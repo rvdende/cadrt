@@ -491,6 +491,16 @@ mod tests {
     }
 
     #[test]
+    fn far_past_a_band() {
+        let s = Surface::Cylinder { f: Frame::WORLD, r: ONE };
+        let r = Region::new(&s, false, vec![vec![circle(&Frame::WORLD, 1.0, 0.0, true)], vec![circle(&Frame::WORLD, 1.0, 4.0, false)]]);
+        for z in [-30.0, -9.0, -5.0, -1.0, 5.0, 9.0, 30.0].map(Real::new) {
+            assert_eq!(r.has(v3(1.0, 0.0, z)), Side::Out);
+        }
+        assert_eq!(r.has(v3(1.0, 0.0, 2.0)), Side::In);
+    }
+
+    #[test]
     fn caps_and_bands() {
         let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
         let s = Surface::Sphere { f, r: Real::new(5.0) };

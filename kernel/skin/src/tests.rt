@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, PI, Real, TWO};
+use crate::{grow, hollow, shell, shrink};
+use brep::{Body, Made, Refusal};
+use geom::{v3, Frame, V3};
+use measure::mass;
+
+fn near(b: Made<Body>, volume: Real, faces: usize) {
+    let b = match b {
+        Ok(b) => b,
+        Err(Refusal::Unsupported(why) | Refusal::Invalid(why) | Refusal::Failed(why)) => {
+            eprintln!("{why}");
+            panic!("refused")
+        }
+    };
+    let v = mass(&b).volume;
+    assert!((v - volume).abs() <= Real::new(1e-9) * volume, "{v} {volume}");
+    assert_eq!(b.faces().len(), faces);
+}
+
+fn slab() -> Body {
+    make::block(&Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X), [10.0, 8.0, 6.0]).unwrap()
+}
+
+#[test]
+fn blocks() {
+    let b = slab();
+    near(shrink(&b, 1.0, false), 192.0, 6);
+    near(hollow(&b, 1.0), 288.0, 12);
+    near(grow(&b, 1.0, true), 960.0, 6);
+    let round = Real::new(480.0) + 376.0 + PI * 24.0 + PI * 4.0 / 3.0;
+    near(grow(&b, 1.0, false), round, 26);
+}
+
+#[test]
+fn cup() {
+    let f = Frame::WORLD;
+    let c = make::cylinder(&f, 5.0, 10.0).unwrap();
+    let top = c.face_at(v3(0.0, 0.0, 10.0)).unwrap();
+    near(shell(&c, &[top], 1.0, false, false), PI * 106.0, 5);
+    near(shell(&c, &[top], 1.0, true, true), PI * 146.0, 5);
+    let cone = make::cone(&f, 6.0, 0.0, 8.0).unwrap();
+    let base = cone.face_at(V3::ZERO).unwrap();
+    near(shell(&cone, &[base], 1.0, false, false), PI * 6965.0 / 144.0, 3);
+}
+
+#[test]
+fn notch() {
+    let b = make::block(&Frame::WORLD, [10.0, 10.0, 4.0]).unwrap();
+    let c = make::block(&Frame::WORLD.at(v3(5.0, 5.0, -1.0)), [9.0, 9.0, 9.0]).unwrap();
+    let l = engine::cut(&b, &[&c]).unwrap();
+    let flat = Real::new(64.0) - 25.0 + 1.0 - PI / 4.0;
+    near(shrink(&l, 1.0, false), flat * TWO, 9);
+}

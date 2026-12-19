@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, INFINITY, Real, Tol, ZERO};
+use brep::{Parts, Path, Region, Side, Use};
+use geom::{Bounds, V3};
+
+/// The points whose nearest place on the faces kept is within `thick[0]` in front of it or `thick[1]` behind it.
+///
+/// Where a face kept meets one that is not, a solid's runs on to the other's surface, and a sheet's ends square to itself.
+/// With `sharp`, what is nearest to an edge or a corner is judged by the faces there, each run on.
+#[derive(Drop)]
+pub struct Near<'a> {
+    pub parts: &'a Parts,
+    pub kept: Vec<bool>,
+    pub thick: [Real; 2],
+    pub sharp: bool,
+    pub sheet: bool,
+    pub tol: Tol,
+    pub regions: Vec<Region>,
+    pub users: Vec<Vec<(usize, bool)>>,
+    pub meeting: Vec<Vec<usize>>,
+    pub bounds: Bounds,
+    boxes: Vec<Bounds>,
+}
+
+#[derive(Drop)]
+struct Hit {
+    far: Real,
+    from: V3,
+    behind: bool,
+    about: Vec<usize>,
+    sides: [bool; 2],
+}
+
+impl<'a> Near<'a> {
+    pub fn new(parts: &'a Parts, kept: Vec<bool>, thick: [Real; 2], sharp: bool, sheet: bool) -> Near<'a> {
+        let path = |u: &Use| {
+            let e = &parts.edges[u.edge];
+            Path { curve: e.curve.clone(), range: e.range, along: u.along }
+        };
+        let regions: Vec<Region> = parts
+            .faces
+            .iter()
+            .map(|f| Region::new(&f.surface, f.flip, f.loops.iter().map(|l| l.iter().map(path).collect()).collect()))
+            .collect();
+        let mut users = vec![Vec::new(); parts.edges.len()];
+        for (i, f) in parts.faces.iter().enumerate() {
+            for u in f.loops.iter().flatten() {
+                users[u.edge].push((i, u.along));
+            }
+        }
+        let mut meeting = vec![Vec::new(); parts.vertices.len()];
+        for (i, e) in parts.edges.iter().enumerate() {
+            for v in e.ends {
+                if !meeting[v].contains(&i) {
+                    meeting[v].push(i);
+                }
+            }
+        }
+        let boxes: Vec<Bounds> = regions.iter().map(|r| r.bounds()).collect();
+        let bounds = boxes.iter().fold(Bounds::EMPTY, |a, b| a.join(b));
+        let most = thick[0].max(thick[1]);
+        let grown = bounds.grow(most);
+        let tol = Tol::of(grown.diagonal(), grown.reach());
+        Near { parts, kept, thick, sharp, sheet, tol, regions, users, meeting, bounds, boxes }
+    }
+
+    pub fn out(&self, f: usize, p: V3) -> V3 {
+        self.parts.faces[f].normal(p)
+    }
+
+    /// The way into face `f` from its edge `e`, at the point of it with this parameter.
+    pub fn into(&self, f: usize, e: usize, along: bool, t: Real) -> V3 {
+        let c = &self.parts.edges[e].curve;
+        let d = c.tangent(t);
+        self.out(f, c.point(t)).cross(if along { d } else { -d })
+    }
+
+    pub fn other(&self, e: usize, f: usize) -> Option<usize> {
+        let u = &self.users[e];
+        if u.len() != 2 { None } else if u[0].0 == f { Some(u[1].0) } else { Some(u[0].0) }
+    }
+
+    /// Whether the faces kept end at this edge.
+    pub fn ends(&self, e: usize) -> bool {
+        self.users[e].iter().filter(|u| self.kept[u.0]).count() == 1
+    }
+
+    /// What keeps a point at `p` on the same side of the other face's surface as `f` is there.
+    fn gate(&self, f: usize, e: usize, t: Real, p: V3, n: V3) -> [bool; 2] {
+        let merge = self.tol.merge;
+        let along = self.users[e].iter().find(|u| u.0 == f).is_some_and(|u| u.1);
+        let into = self.into(f, e, along, t);
+        let x = self.parts.edges[e].curve.point(t);
+        let (gap, way) = match self.other(e, f) {
+            Some(g) if !self.sheet => {
+                let up = self.out(g, x).dot(into);
+                if up.abs() * self.bounds.diagonal() <= merge {
+                    return [true, true];
+                }
+                let s = &self.parts.faces[g].surface;
+                let q = s.invert(p, None);
+                let m = self.out(g, p);
+                let gap = (p - s.point(q)).dot(m);
+                if up > 0.0 { (gap, m) } else { (-gap, -m) }
+            }
+            _ => ((p - x).dot(into), into),
+        };
+        if gap > merge {
+            [true, true]
+        } else if gap < -merge {
+            [false, false]
+        } else {
+            [way.dot(n) > 0.0, way.dot(n) < 0.0]
+        }
+    }
+
+    fn hit(&self, f: usize, p: V3, n: V3) -> Option<Hit> {
+        let merge = self.tol.merge;
+        let r = &self.regions[f];
+        let q = r.surface.point(r.surface.invert(p, None));
+        let inside = r.has(q) == Side::In;
+        let edge = r.nearest_edge(if inside { q } else { p });
+        let mut sides = [true, true];
+        let run = match edge {
+            None => None,
+            Some((d, _, _)) if inside && self.sheet && d > merge => None,
+            Some((_, [i, j], t)) => {
+                let u = self.parts.faces[f].loops[i][j];
+                let e = &self.parts.edges[u.edge];
+                let x = e.curve.point(t);
+                let corner = e.ends.iter().copied().find(|&v| self.parts.vertices[v].dist(x) <= merge);
+                let here: Vec<usize> = match corner {
+                    Some(v) => self.meeting[v].iter().copied().filter(|&k| self.users[k].iter().any(|u| u.0 == f)).collect(),
+                    None => vec![u.edge],
+                };
+                let place = |k: usize| {
+                    let o = &self.parts.edges[k];
+                    if k == u.edge { t } else { o.curve.nearest(x, o.range[0], o.range[1]) }
+                };
+                let mut past = false;
+                let mut round = false;
+                for &k in &here {
+                    if self.ends(k) {
+                        let g = self.gate(f, k, place(k), p, n);
+                        sides = [sides[0] && g[0], sides[1] && g[1]];
+                        past = true;
+                    } else if !inside {
+                        let along = self.users[k].iter().find(|u| u.0 == f).is_some_and(|u| u.1);
+                        round = round || (q - x).dot(self.into(f, k, along, place(k))) < -merge;
+                    }
+                }
+                if sides == [false, false] {
+                    return None;
+                }
+                if inside || (past && !round) { None } else { Some((x, corner, u.edge)) }
+            }
+        };
+        match run {
+            None => {
+                let w = p - q;
+                let behind = w.dot(self.out(f, q)) < 0.0;
+                Some(Hit { far: w.norm(), from: w, behind, about: vec![f], sides })
+            }
+            Some((x, corner, e)) => {
+                let w = p - x;
+                let edges = corner.map_or(vec![e], |v| self.meeting[v].clone());
+                let mut about: Vec<usize> = edges.iter().flat_map(|&k| self.users[k].iter().map(|u| u.0)).filter(|&g| self.kept[g]).collect();
+                about.sort_unstable();
+                about.dedup();
+                let m = about.iter().fold(V3::ZERO, |a, &g| a + self.out(g, x));
+                Some(Hit { far: w.norm(), from: w, behind: w.dot(m) < 0.0, about, sides })
+            }
+        }
+    }
+
+    /// Whether the points just in front of a surface at `p`, whose normal there is `n`, belong, and those just behind it.
+    pub fn sides(&self, p: V3, n: V3) -> [bool; 2] {
+        let merge = self.tol.merge;
+        let most = if self.sharp { INFINITY } else { self.thick[0].max(self.thick[1]) + merge };
+        let hits: Vec<Hit> = (0..self.regions.len())
+            .filter(|&f| self.kept[f] && self.boxes[f].dist2(p).sqrt() <= self.reach(f, most))
+            .filter_map(|f| self.hit(f, p, n))
+            .collect();
+        let Some(best) = hits.iter().min_by(|a, b| a.far.total_cmp(&b.far)) else { return [false, false] };
+        let up = self.out(best.about[0], p).dot(n) > 0.0;
+        let mut out = [false, false];
+        for h in &hits {
+            let own = self.judge(h, p, n);
+            for k in 0..2 {
+                let behind = if best.far <= merge { (k == 0) != up } else { best.behind };
+                out[k] = out[k] || own[k] && h.sides[k] && (h.far <= merge || h.behind == behind);
+            }
+        }
+        out
+    }
+
+    fn ended(&self, f: usize) -> bool {
+        self.parts.faces[f].loops.iter().flatten().any(|u| self.ends(u.edge))
+    }
+
+    fn reach(&self, f: usize, most: Real) -> Real {
+        if !self.sheet && self.ended(f) { INFINITY } else { most }
+    }
+
+    fn judge(&self, h: &Hit, p: V3, n: V3) -> [bool; 2] {
+        let merge = self.tol.merge;
+        if h.far <= merge {
+            let up = self.out(h.about[0], p).dot(n) > 0.0;
+            let full = [self.thick[0] > 0.0, self.thick[1] > 0.0];
+            return if up { full } else { [full[1], full[0]] };
+        }
+        let thick = self.thick[h.behind as usize];
+        if thick <= 0.0 {
+            return [false, false];
+        }
+        let by = |far: Real, way: V3| {
+            if far < thick - merge {
+                [true, true]
+            } else if far > thick + merge {
+                [false, false]
+            } else {
+                [way.dot(n) < 0.0, way.dot(n) > 0.0]
+            }
+        };
+        if !self.sharp || h.about.len() < 2 {
+            return by(h.far, h.from);
+        }
+        h.about.iter().fold([true, true], |a, &f| {
+            let s = &self.parts.faces[f].surface;
+            let w = p - s.point(s.invert(p, None));
+            let m = if h.behind { -self.out(f, p) } else { self.out(f, p) };
+            let b = by(w.dot(m), m);
+            [a[0] && b[0], a[1] && b[1]]
+        })
+    }
+
+    pub fn thin(&self) -> bool {
+        self.thick[0] == ZERO || self.thick[1] == ZERO
+    }
+}

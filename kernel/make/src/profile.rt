@@ -78,6 +78,23 @@ impl Wire {
         Ok(w.moved(&Affine::onto(frame)))
     }
 
+    /// Chains that need not close, for sheets.
+    pub fn open(frame: &Frame, chains: Vec<Vec<Path>>) -> Made<Wire> {
+        let w = Wire { frame: Frame::WORLD, outer: (0..chains.len()).collect(), loops: chains };
+        let tol = w.tol().merge;
+        if w.loops.iter().any(|l| l.is_empty() || l.windows(2).any(|p| p[0].to().dist(p[1].from()) > tol)) {
+            return invalid("the stretches of the chain do not meet");
+        }
+        Ok(w.moved(&Affine::onto(frame)))
+    }
+
+    /// The points that rails leave from: where each stretch starts, and where an open chain ends.
+    pub fn posts(&self) -> Vec<Vec<V3>> {
+        let tol = self.tol().merge;
+        let open = |l: &Vec<Path>| l[0].from().dist(l[l.len() - 1].to()) > tol;
+        self.loops.iter().map(|l| crate::tube::starts(l, l.len() + open(l) as usize)).collect()
+    }
+
     fn check(&self) -> Made<()> {
         let w = self;
         let tol = w.tol().merge;

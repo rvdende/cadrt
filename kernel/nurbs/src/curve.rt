@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, Elementary, ONE, Real, TWO, ZERO};
+use numeric::{EPSILON, Elementary, INFINITY, ONE, Real, TWO, ZERO};
 use crate::basis::{basis, breaks, clamped, multiplicity, span, ANY, COMMON, DEGREE};
 use crate::{drop, lift, mix, H};
 use geom::{Affine, Bounds, V3};
@@ -167,6 +167,28 @@ impl BCurve {
             }
         }
         out
+    }
+
+    /// Both curves over nought to one, in the higher of their degrees and on the knots of both.
+    pub fn alike(&self, other: &BCurve) -> [BCurve; 2] {
+        let degree = self.degree.max(other.degree);
+        let both = [self, other].map(|c| c.clamp().over(0.0, 1.0));
+        let lists = [0, 1].map(|i| both[i].knots_in(degree));
+        if both[0].degree == both[1].degree && lists[0] == lists[1] {
+            return both;
+        }
+        let mut knots: Vec<Real> = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while i < lists[0].len() || j < lists[1].len() {
+            let a = lists[0].get(i).copied().unwrap_or(INFINITY);
+            let b = lists[1].get(j).copied().unwrap_or(INFINITY);
+            // Each was brought to this range in three roundings.
+            let same = (a - b).abs() <= Real::new(8.0) * EPSILON;
+            knots.push(a.min(b));
+            i += (same || a < b) as usize;
+            j += (same || b < a) as usize;
+        }
+        [0, 1].map(|i| both[i].written(degree, &knots))
     }
 
     pub fn clamp(&self) -> BCurve {

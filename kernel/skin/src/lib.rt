@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![targets("x86_64-linux")]
+
+mod draw;
+mod near;
+mod solid;
+
+pub use near::Near;
+pub use solid::{grow, hollow, shell, shrink, thicken};
+
+#[cfg(test)]
+mod tests;

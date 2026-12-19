@@ -2,7 +2,7 @@
 use numeric::{HALF, Real};
 use crate::Made;
 use brep::{Body, Parts, Path, Use};
-use geom::V3;
+use geom::{v2, V3};
 use shape::{Curve, Surface};
 
 #[derive(Drop)]
@@ -16,22 +16,32 @@ pub struct Tube {
 }
 
 impl Tube {
-    pub fn body(self) -> Made<Body> {
+    /// The sides alone.
+    pub fn sheet(&self) -> Parts {
         let mut b = Parts::new();
+        self.draw(&mut b);
+        b
+    }
+
+    /// Draws the sides, and gives back the loops of the two ends.
+    fn draw(&self, b: &mut Parts) -> [Vec<Vec<Vec<Use>>>; 2] {
         let round = self.last.is_none();
+        let ahead = self.caps[0].normal(v2(0.0, 0.0));
         let mut cap: [Vec<Vec<Vec<Use>>>; 2] = [vec![Vec::new(); self.first.len()], vec![Vec::new(); self.first.len()]];
         for (i, l) in self.first.iter().enumerate() {
             let n = l.len();
-            let low: Vec<usize> = l.iter().map(|p| b.vertex(p.from())).collect();
+            let m = self.rails[i].len();
+            let low: Vec<usize> = starts(l, m).into_iter().map(|p| b.vertex(p)).collect();
             let high: Vec<usize> = match &self.last {
                 None => low.clone(),
                 Some(last) => {
-                    let place = |j: usize| if self.rails[i][j].is_none() { None } else { Some(last[i][j].from()) };
-                    (0..n).map(|j| place(j).map_or(low[j], |p| b.vertex(p))).collect()
+                    let ends = starts(&last[i], m);
+                    let place = |j: usize| if self.rails[i][j].is_none() { None } else { Some(ends[j]) };
+                    (0..m).map(|j| place(j).map_or(low[j], |p| b.vertex(p))).collect()
                 }
             };
-            let ring = n == 1 && self.sides[i][0].as_ref().is_some_and(|s| s.periods().iter().any(|p| p.is_some()));
-            let rails: Vec<Option<usize>> = (0..n)
+            let ring = m == 1 && self.sides[i][0].as_ref().is_some_and(|s| s.periods().iter().any(|p| p.is_some()));
+            let rails: Vec<Option<usize>> = (0..m)
                 .map(|j| match &self.rails[i][j] {
                     Some((c, r)) if !(ring && !round) => Some(b.edge(c.clone(), *r, [low[j], high[j]])),
                     _ => None,
@@ -40,7 +50,7 @@ impl Tube {
             let mut bottoms = Vec::new();
             let mut tops = Vec::new();
             for (j, p) in l.iter().enumerate() {
-                let k = (j + 1) % n;
+                let k = (j + 1) % m;
                 if round {
                     if let Some(s) = &self.sides[i][j] {
                         let mut loops = Vec::new();
@@ -50,7 +60,7 @@ impl Tube {
                         if let Some(e) = rails[j] {
                             loops.push(vec![Use { edge: e, along: false }]);
                         }
-                        b.face(s.clone(), outward(p, &self.rails[i], j, s), loops);
+                        b.face(s.clone(), outward(p, &self.rails[i], j, s, ahead), loops);
                     }
                     continue;
                 }
@@ -76,7 +86,7 @@ impl Tube {
                             loops[0].push(Use { edge: e, along: false });
                         }
                     }
-                    b.face(s.clone(), outward(p, &self.rails[i], j, s), loops);
+                    b.face(s.clone(), outward(p, &self.rails[i], j, s, ahead), loops);
                 }
             }
             if !round {
@@ -85,9 +95,14 @@ impl Tube {
                 cap[1][self.outer[i]].push(tops);
             }
         }
-        if !round {
+        cap
+    }
+
+    pub fn body(self) -> Made<Body> {
+        let mut b = Parts::new();
+        let [first, last] = self.draw(&mut b);
+        if self.last.is_some() {
             let [low, high] = self.caps;
-            let [first, last] = cap;
             for (f, l) in first.into_iter().zip(last).filter(|x| !x.0.is_empty()) {
                 b.face(low.clone(), true, f);
                 b.face(high.clone(), false, l);
@@ -97,12 +112,21 @@ impl Tube {
     }
 }
 
-fn outward(p: &Path, rails: &[Option<(Curve, [Real; 2])>], j: usize, s: &Surface) -> bool {
+/// Where the rails of a loop start, or those of an open chain, which has one more of them than it has stretches.
+pub fn starts(l: &[Path], rails: usize) -> Vec<V3> {
+    let mut out: Vec<V3> = l.iter().map(|p| p.from()).collect();
+    if rails > l.len() {
+        out.push(l[l.len() - 1].to());
+    }
+    out
+}
+
+fn outward(p: &Path, rails: &[Option<(Curve, [Real; 2])>], j: usize, s: &Surface, ahead: V3) -> bool {
     let t = p.range[0] + HALF * (p.range[1] - p.range[0]);
     let x = p.curve.point(t);
     let k = (j + 1) % rails.len();
     let go = |r: &Option<(Curve, [Real; 2])>| r.as_ref().map(|(c, r)| c.tangent(r[0]));
-    let on = go(&rails[j]).or(go(&rails[k])).unwrap_or(V3::ZERO);
+    let on = go(&rails[j]).or(go(&rails[k])).unwrap_or(ahead);
     let n = s.normal(s.invert(x, None));
     n.dot(p.heading(t).cross(on)) < 0.0
 }

@@ -104,6 +104,16 @@ pub fn greville(knots: &[Real], degree: usize) -> Vec<Real> {
     (0..n).map(mean).collect()
 }
 
+/// Knots for a fit in `degree` to what is made of the first derivatives of a spline with these knots: each break keeps the
+/// smoothness that those have there.
+pub fn following(knots: &[Real], own: usize, degree: usize) -> Vec<Real> {
+    let all = breaks(knots, own);
+    let copies = |i: usize| {
+        if i == 0 || i + 1 == all.len() { degree + 1 } else { (degree + 1 + multiplicity(knots, all[i])).saturating_sub(own).max(1).min(degree) }
+    };
+    (0..all.len()).flat_map(|i| vec![all[i]; copies(i)]).collect()
+}
+
 pub fn clamped(breaks: &[Real], degree: usize, inner: usize) -> Vec<Real> {
     let last = breaks.len() - 1;
     let mut out = Vec::new();

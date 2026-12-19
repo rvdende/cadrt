@@ -16,6 +16,8 @@ always make sure kernel features like fillets and chamfers etc.. are only implem
 
 use AnTT/Rattle contracts to prove features and maximize the reliability and flexibility of features.
 
+always use AnTT where it is possible and would improve reliability. when you come across code in cadrt that would benefit from a contract, an invariant or a proof, add it.
+
 always search for existing code we can copy or port (AnTT's translated Mathlib in ~/work/rattle/antt/mathlib, rattle's library and examples, leancad's proofs, other provers' libraries) rather than invent it ourselves. Only if none exists should we invent. Keep the licence and say where copied code came from.
 
 use the minimum amount of code needed to get the maximum flexibility, usefulness and performance.
