@@ -124,7 +124,10 @@ impl Sheet {
             let mut next = self.into_range(q + step);
             let mut ahead = self.s.patch(next.x, next.y, 2);
             let mut there = ahead.p.dist(p);
-            while !(there <= gap) && step.norm() > EPSILON * size[0].max(size[1]) {
+            // The distance tells a foot's place only to the root of its rounding; from there on the steps tell.
+            let scale = p.largest() + gap;
+            let rises = |there: Real| !(there <= gap) && !numeric::negligible(there - gap, scale);
+            while rises(there) && step.norm() > EPSILON * size[0].max(size[1]) {
                 step = step * 0.5;
                 next = self.into_range(q + step);
                 ahead = self.s.patch(next.x, next.y, 2);
@@ -133,8 +136,8 @@ impl Sheet {
             let moved = (step.x / size[0]).abs().max((step.y / size[1]).abs());
             // Near the foot each step is far shorter than the last, while the distance stands still. Where neither falls, as
             // about a pole, that is as near as it gets.
-            let still = numeric::negligible(gap - there, p.largest() + gap);
-            if !(there <= gap) || still && !(moved < HALF * last) {
+            let still = numeric::negligible(gap - there, scale);
+            if rises(there) || still && !(moved < HALF * last) {
                 return (q, gap);
             }
             q = next;

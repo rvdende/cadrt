@@ -235,9 +235,20 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             clamped(&breaks, DEGREE, 1)
         };
         let way = |k: usize, t: Real| toward(near, up, touched[k], c.point(t));
+        // Square to both contacts, which tells it as well as they are known, where the fitted curve's own tangent does not.
+        let heading = |t: Real| {
+            let (n, d) = (way(0, t).cross(way(1, t)), c.tangent(t));
+            if n.norm() * r <= near.tol.merge {
+                d
+            } else if n.dot(d) < 0.0 {
+                -n.unit()
+            } else {
+                n.unit()
+            }
+        };
         let sweep = |t: Real| {
             let (x, w) = (way(0, t), way(1, t));
-            w.dot(c.tangent(t).cross(x)).atan2(w.dot(x))
+            w.dot(heading(t).cross(x)).atan2(w.dot(x))
         };
         let surface = match c {
             Curve::Line { o, d } => Surface::Cylinder { f: Frame::on(*o, *d), r },
@@ -246,7 +257,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                 // Each section is two arcs, so that neither comes near half a turn.
                 let at = |t: Real| {
                     let x = way(0, t);
-                    let y = c.tangent(t).cross(x);
+                    let y = heading(t).cross(x);
                     let part = sweep(t) / 4.0;
                     let row = |k: usize| {
                         let a = part * real(k);
@@ -275,7 +286,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                 if turn.abs() * r <= near.tol.merge || from == to {
                     return None;
                 }
-                let f = Frame::toward(c.point(range[e]), c.tangent(range[e]), way(0, range[e]));
+                let f = Frame::toward(c.point(range[e]), heading(range[e]), way(0, range[e]));
                 let u = edge(near, Curve::Circle { f, r }, [0.0, turn], [from, to], out);
                 let (from, to) = if e == 0 { (to, from) } else { (from, to) };
                 arcs.push(Arc { at: ends[e], edge: u.edge, from, to, along: u.along != (e == 0), face });
@@ -288,7 +299,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let mid = HALF * (range[0] + range[1]);
         // Not at a contact: one on the axis the ball swings about is a pole, where the surface has no one normal.
         let half = HALF * sweep(mid);
-        let x = way(0, mid) * half.cos() + c.tangent(mid).cross(way(0, mid)) * half.sin();
+        let x = way(0, mid) * half.cos() + heading(mid).cross(way(0, mid)) * half.sin();
         let flip = surface.normal(surface.invert(c.point(mid) + x * r, None)).dot(x) < 0.0;
         out.face(surface, flip, loops);
         for (k, o) in touched.into_iter().enumerate() {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::cheb::{pieces, smooth, Piece, Rule};
+use numeric::tol::PART;
 use numeric::{Elementary, HALF, INFINITY, ONE, Real, Tol, TWO, ZERO};
 use crate::sweep::torn;
 use crate::{between, invalid, sheet, trail, tube::outward, Leg, Made, Screw, Tube, Wire};
@@ -108,6 +109,8 @@ impl Track {
         let rule = Rule::new();
         let range = path.range;
         let ahead = |u: Real| rates(path, place(path, u))[0].unit();
+        let level = path.curve.plane().map(|f| f.z);
+        let level = level.filter(|z| rule.within(range, [-PART, PART], PART, &|u| ahead(u).dot(*z)));
         let mut todo: Vec<[Real; 2]> = turned(path).windows(2).map(|w| [w[0], w[1]]).rev().collect();
         let mut spans: Vec<(Real, V3, Affine)> = Vec::new();
         let mut cuts = vec![range[0]];
@@ -116,8 +119,8 @@ impl Track {
             let mid = HALF * (a + b);
             let t = ahead(mid);
             // Off the curve's heading by a third of a right angle or more all along, so that a frame can be drawn from it.
-            if !rule.within([a, b], [HALF, INFINITY], numeric::tol::PART, &|u| ahead(u).dot(t)) {
-                if b - a <= (range[1] - range[0]) * numeric::tol::PART {
+            if !rule.within([a, b], [HALF, INFINITY], PART, &|u| ahead(u).dot(t)) {
+                if b - a <= (range[1] - range[0]) * PART {
                     return None;
                 }
                 todo.push([mid, b]);
@@ -125,8 +128,8 @@ impl Track {
                 continue;
             }
             let bend = t.cross(rates(path, place(path, mid))[1]);
-            let way = match path.curve.plane() {
-                Some(f) => f.z,
+            let way = match level {
+                Some(z) => z,
                 None if bend.norm() > 0.0 => bend.unit(),
                 None => Frame::on(V3::ZERO, t).x,
             };
