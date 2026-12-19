@@ -14,7 +14,7 @@ def one(c):
     t=tomllib.loads(open(f'{H}cases/{c}.md').read().split('+++')[1]); bad=[]
     for k in ('volume','area'):
         w=t.get(k,{}).get('value') if isinstance(t.get(k),dict) else None
-        if w is not None and abs(a[k]-w)>max(1e-6*abs(w),float(t[k].get('tolerance',0) or 0)): bad.append(f'{k} {a[k]:.9g} not {w:.9g}')
+        if w is not None and abs(a[k]-w)>max(float(t.get('tolerance',1e-6))*abs(w),float(t[k].get('tolerance',0) or 0)): bad.append(f'{k} {a[k]:.9g} not {w:.9g}')
         if w is None: bad.append(f'({k} {a[k]:.9g} has no number)')
     return c,' '.join(bad) or 'ok',a['seconds']
 ok=0; tot=0
