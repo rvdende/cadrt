@@ -40,7 +40,6 @@ impl Surface {
         Surface::Spline(Arc::new(Sheet::new(s)))
     }
 
-    /// The cone about z through the circles of radius `r0` at the origin and `r1` at height `h`, whichever is wider.
     pub fn cone(f: &Frame, r0: Real, r1: Real, h: Real) -> Surface {
         let slant = (r1 - r0).hypot(h);
         let z = if r1 > r0 { f.z } else { -f.z };
@@ -73,7 +72,6 @@ impl Surface {
         self.patch(q.x, q.y, 0).p
     }
 
-    /// The unit normal. At a pole, where one derivative is nought, the limit that the mixed one gives.
     pub fn normal(&self, q: V2) -> V3 {
         match self {
             Surface::Plane(f) => f.z,
@@ -89,7 +87,6 @@ impl Surface {
                 let [c, d] = s.range(1);
                 let size = s.bounds.diagonal();
                 let flat = |x: V3, len: Real| x.norm() * len <= size * EPSILON.sqrt();
-                // Off an edge the mixed derivative points inward or outward, as the edge is the first or the last.
                 if flat(j.u, b - a) {
                     let k = if q.y > HALF * (c + d) { -ONE } else { ONE };
                     return (j.uv * k).cross(j.v).unit();
@@ -103,7 +100,6 @@ impl Surface {
         }
     }
 
-    /// The signed distance, positive on the normal's side, of the kinds that have a closed form.
     pub fn gap(&self, p: V3) -> Option<Real> {
         Some(match self {
             Surface::Plane(f) => (p - f.o).dot(f.z),
@@ -124,8 +120,6 @@ impl Surface {
         })
     }
 
-    /// The parameters of a point of the surface, or of the surface's point nearest to one off it. A guess tells a
-    /// spline where to start, and the round ones which turn to count in.
     pub fn invert(&self, p: V3, guess: Option<V2>) -> V2 {
         let angle = |x: Real, g: Option<Real>| match g {
             Some(g) => near(x, g),
@@ -159,13 +153,11 @@ impl Surface {
         }
     }
 
-    /// The points where one of the round kinds comes to a point, each as the cone that it is like there.
     pub fn apexes(&self) -> Vec<Surface> {
         match (self, self.tip()) {
             (Surface::Cone { .. }, _) => vec![self.clone()],
             (Surface::Torus { f, minor, .. }, Some(a)) => {
                 let (sin, cos) = a.sin_cos();
-                // From the upper tip an apple's side rises, and a lemon's falls.
                 let cone = |g: &Frame, h: Real| Surface::Cone {
                     f: if cos < 0.0 { g.at(f.o + g.z * h) } else { g.flipped().at(f.o + g.z * h) },
                     sin: sin.abs(),
@@ -178,7 +170,6 @@ impl Surface {
         }
     }
 
-    /// The tube's angle at which a torus meets its axis, if it does: minus that is the other place.
     pub fn tip(&self) -> Option<Real> {
         match self {
             Surface::Torus { major, minor, .. } if major <= minor => Some((-major / minor).acos()),
@@ -186,7 +177,6 @@ impl Surface {
         }
     }
 
-    /// The distance from a point to the whole surface.
     pub fn off(&self, p: V3, guess: Option<V2>) -> Real {
         if let Some(a) = self.tip() {
             let v = self.invert(p, None).y;
@@ -204,7 +194,6 @@ impl Surface {
         }
     }
 
-    /// The parameters' periods, where they have any.
     pub fn periods(&self) -> [Option<Real>; 2] {
         match self {
             Surface::Plane(_) => [None, None],
@@ -214,8 +203,6 @@ impl Surface {
         }
     }
 
-    /// For a surface that closes one way, where the other parameter ends in a pole, a point that all of the turn has in
-    /// common: the first and the last value.
     pub fn poles(&self) -> [Option<Real>; 2] {
         match self {
             Surface::Sphere { .. } => [Some(-FRAC_PI_2), Some(FRAC_PI_2)],
@@ -230,8 +217,6 @@ impl Surface {
         }
     }
 
-    /// The angle at which a point beside `at` lies about it, counted the way that turns about the surface's normal. Any
-    /// orderly measure of it will do: this one is taken in the parameters, or about a pole from the turn itself.
     pub fn heading(&self, at: V3, beside: V3) -> Real {
         let close = |x: V3, size: Real| numeric::tol::negligible(at.dist(x), size + at.largest());
         let pole = match self {
@@ -260,7 +245,6 @@ impl Surface {
                 *x -= (*x / p).round() * p;
             }
         }
-        // In lengths along the two parameters, which keeps thin angles from closing up.
         (d.y * j.v.norm()).atan2(d.x * j.u.norm())
     }
 
@@ -268,7 +252,6 @@ impl Surface {
         matches!(self, Surface::Plane(_))
     }
 
-    /// The box of the part over a rectangle of parameters.
     pub fn bounds(&self, u: [Real; 2], v: [Real; 2]) -> Bounds {
         let ring = |f: &Frame, r: Real, z: Real| Curve::Circle { f: f.at(f.o + f.z * z), r }.bounds(u[0], u[1]);
         match self {
@@ -284,7 +267,6 @@ impl Surface {
             Surface::Spline(s) => {
                 let whole = |k: usize, r: [Real; 2]| {
                     let [a, b] = s.range(k);
-                    // A stretch across the join is taken as the whole way round.
                     if r[0] < a || r[1] > b { [a, b] } else { r }
                 };
                 s.s.bounds(whole(0, u), whole(1, v))
@@ -292,18 +274,15 @@ impl Surface {
         }
     }
 
-    /// The principal curvatures at a point, from the fundamental forms.
     pub fn curvature(&self, q: V2) -> Curvature {
         let q = self.off_pole(q);
         let j = self.patch(q.x, q.y, 2);
         let n = self.normal(q);
-        // The shape operator in an orthonormal basis of the tangent plane.
         let a = if j.u.norm2() >= j.v.norm2() { j.u.unit() } else { j.v.unit() };
         let b = n.cross(a);
         let (ua, ub, va, vb) = (j.u.dot(a), j.u.dot(b), j.v.dot(a), j.v.dot(b));
         let det = ua * vb - ub * va;
         let (l, m, k) = (-j.uu.dot(n), -j.uv.dot(n), -j.vv.dot(n));
-        // a = (vb S_u - ub S_v) / det and b = (-va S_u + ua S_v) / det.
         let aa = (l * vb * vb - TWO * m * vb * ub + k * ub * ub) / (det * det);
         let bb = (l * va * va - TWO * m * va * ua + k * ua * ua) / (det * det);
         let ab = (-l * vb * va + m * (vb * ua + ub * va) - k * ub * ua) / (det * det);
@@ -327,15 +306,12 @@ impl Surface {
         v2(fix(q.x, 0), fix(q.y, 1))
     }
 
-    /// The curvature of the surface along a unit tangent, positive where it bends away from the normal.
     pub fn bend(&self, q: V2, along: V3) -> Real {
         let c = self.curvature(q);
         let x = along.dot(c.along);
         c.most * x * x + c.least * (ONE - x * x).max(0.0)
     }
 
-    /// Where the map takes the surface. One that is not a similarity makes a round surface a spline, over the rectangle
-    /// of parameters given.
     pub fn moved(&self, m: &Affine, u: [Real; 2], v: [Real; 2]) -> Surface {
         if let Surface::Plane(f) = self {
             let z = m.normal(f.z).unit();
@@ -357,7 +333,6 @@ impl Surface {
         }
     }
 
-    /// The part over a rectangle of parameters as a rational spline.
     pub fn to_spline(&self, u: [Real; 2], v: [Real; 2]) -> BSurface {
         let side = |f: &Frame, a: V3, b: V3| revolved(&nurbs::BCurve::line(a, b), f, u[0], u[1]);
         match self {
@@ -379,14 +354,12 @@ impl Surface {
         }
     }
 
-    /// The surface `d` away along the normal, where it is one of the kinds with a closed form.
     pub fn offset(&self, d: Real) -> Option<Surface> {
         Some(match self {
             Surface::Plane(f) => Surface::Plane(f.at(f.o + f.z * d)),
             Surface::Cylinder { f, r } if r + d > 0.0 => Surface::Cylinder { f: *f, r: r + d },
             Surface::Cone { f, sin, cos } => Surface::Cone { f: f.at(f.o - f.z * (d / sin)), sin: *sin, cos: *cos },
             Surface::Sphere { f, r } if r + d > 0.0 => Surface::Sphere { f: *f, r: r + d },
-            // Of a torus that comes to cross its axis, the part on the outer side of the axis is left.
             Surface::Torus { f, major, minor } if minor + d > (-major).max(0.0) => {
                 Surface::Torus { f: *f, major: *major, minor: minor + d }
             }
@@ -394,11 +367,8 @@ impl Surface {
         })
     }
 
-    /// Whether the two are one surface to within `tol` over a ball of radius `size` about `at`, a point of this one,
-    /// and if so whether their normals agree.
     pub fn same(&self, other: &Surface, at: V3, size: Real, tol: Real) -> Option<bool> {
         let line = |f: &Frame, g: &Frame| {
-            // Two axes that stay within tol of each other for that long.
             let d = at - g.o;
             let foot = g.o + g.z * d.dot(g.z);
             let off = foot - f.o;
@@ -430,7 +400,6 @@ impl Surface {
     }
 }
 
-/// The unit vector out from the axis at an angle, and the one along the turn.
 fn spoke(f: &Frame, u: Real) -> (V3, V3) {
     let (s, c) = u.sin_cos();
     (f.x * c + f.y * s, f.y * c - f.x * s)
@@ -451,13 +420,10 @@ fn tube(f: &Frame, major: Real, minor: Real, u: Real, v: Real) -> Patch {
     }
 }
 
-/// The tube's section at u = 0, by the angle v.
 fn meridian(f: &Frame, major: Real, minor: Real) -> Curve {
     Curve::Circle { f: Frame { o: f.o + f.x * major, x: f.x, y: f.z, z: -f.y }, r: minor }
 }
 
-/// A box round part of a sphere or a torus: the circles at the ends of `v` and where the tube is widest or highest
-/// between them along each axis.
 fn skin_bounds(f: &Frame, major: Real, minor: Real, u: [Real; 2], v: [Real; 2]) -> Bounds {
     let ring = |t: Real| {
         let (s, c) = t.sin_cos();

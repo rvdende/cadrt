@@ -3,7 +3,6 @@ use numeric::{Real, whole};
 use geom::V3;
 use std::collections::HashMap;
 
-/// Points of which no two are closer than a tolerance.
 #[derive(Drop)]
 pub struct Points {
     pub all: Vec<V3>,
@@ -41,7 +40,6 @@ impl Points {
         best.map(|b| b.1)
     }
 
-    /// The point's number, that of one already there if one is near.
     pub fn add(&mut self, p: V3) -> usize {
         if let Some(i) = self.find(p) {
             return i;

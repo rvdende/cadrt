@@ -4,8 +4,6 @@ use geom::{Bounds, Frame, V3};
 use meet::{Pair, Search};
 use shape::{Curve, Surface};
 
-/// What parts the faces on either side of an edge where one runs smoothly into the other: the lines square to them
-/// through the edge. It bounds nothing, but tells which of the two a point belongs to.
 #[derive(Clone, Drop)]
 pub struct Fence {
     pub curve: Curve,
@@ -14,7 +12,6 @@ pub struct Fence {
 }
 
 impl Fence {
-    /// Whether a point lies to the left of the edge as it runs, seen from above the surface.
     pub fn left(&self, p: V3) -> bool {
         let t = match &self.curve {
             Curve::Spline(_) => self.curve.nearest(p, self.range[0], self.range[1]),
@@ -26,7 +23,6 @@ impl Fence {
     }
 }
 
-/// The fence along an edge of two surfaces, if one runs smoothly into the other there.
 pub fn smooth(a: &Surface, b: &Surface, curve: &Curve, range: [Real; 2], within: Bounds, s: &Search) -> Option<Fence> {
     let mid = curve.point(HALF * (range[0] + range[1]));
     let one = a.same(b, mid, within.diagonal(), s.tol.merge).is_some();
@@ -37,8 +33,6 @@ pub fn smooth(a: &Surface, b: &Surface, curve: &Curve, range: [Real; 2], within:
     }
 }
 
-/// The fence between the two surfaces that take the places of those along `old`: where they touch, or failing that cross.
-/// `None` if they do neither near it, or not in a line or a circle.
 pub fn moved(old: &Fence, a: &Surface, b: &Surface, within: Bounds, s: &Search) -> Option<Fence> {
     let pair = Pair::new(a, b, within, s);
     let [lo, hi] = old.range;
@@ -54,7 +48,6 @@ pub fn moved(old: &Fence, a: &Surface, b: &Surface, within: Bounds, s: &Search) 
     let curve = if old.curve.is_line() {
         Curve::Line { o: at[0], d: way.unit() }
     } else {
-        // The middle of the circle through three points.
         let (u, v) = (way, at[2] - at[0]);
         let n = u.cross(v);
         let o = at[0] + (v * u.norm2() - u * v.norm2()).cross(n) * (-HALF / n.norm2());
@@ -63,13 +56,11 @@ pub fn moved(old: &Fence, a: &Surface, b: &Surface, within: Bounds, s: &Search) 
     if !at.iter().all(|&x| curve.point(curve.nearest_whole(x)).dist(x) <= s.tol.merge) {
         return None;
     }
-    // Run the way the old one ran.
     let t = curve.nearest_whole(at[0]);
     let curve = if curve.tangent(t).dot(old.curve.tangent(lo)) < 0.0 { back(curve) } else { curve };
     Some(whole(curve, old.range, a, at[0], &within))
 }
 
-/// Points enough to tell that a curve is the line or the circle through the first of them.
 const PLACES: usize = 5;
 
 fn back(c: Curve) -> Curve {
@@ -80,7 +71,6 @@ fn back(c: Curve) -> Curve {
     }
 }
 
-/// The fence along all of a curve that the box can hold.
 fn whole(curve: Curve, range: [Real; 2], on: &Surface, at: V3, within: &Bounds) -> Fence {
     let range = match curve.period() {
         Some(p) => [ZERO, p],

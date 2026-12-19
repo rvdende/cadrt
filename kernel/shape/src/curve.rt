@@ -1,28 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, INFINITY, ONE, PI, Real, TWO, ZERO, real, whole};
-use crate::{near, spline, wrap, TURN};
+use crate::{near, spline, wrap, Strand, TURN};
 use geom::{Affine, Bounds, Frame, V3};
 use nurbs::{lift, BCurve, Jet, H};
 use std::sync::Arc;
 
-/// A curve in space with a parameter.
 #[derive(Clone, Drop)]
 pub enum Curve {
-    /// By length from `o` along the unit vector `d`.
     Line { o: V3, d: V3 },
-    /// By the angle from the frame's x toward its y.
     Circle { f: Frame, r: Real },
-    /// `(a cos t, b sin t)` in the frame.
     Ellipse { f: Frame, a: Real, b: Real },
-    Spline(Arc<BCurve>),
+    Spline(Arc<Strand>),
 }
 
 impl Curve {
     pub fn spline(c: BCurve) -> Curve {
-        Curve::Spline(Arc::new(c))
+        Curve::Spline(Arc::new(Strand::new(c)))
     }
 
-    /// The straight line from `a` to `b`, and its range.
     pub fn segment(a: V3, b: V3) -> (Curve, [Real; 2]) {
         (Curve::Line { o: a, d: (b - a).unit() }, [ZERO, a.dist(b)])
     }
@@ -40,7 +35,6 @@ impl Curve {
         self.jet(t, 0)[0]
     }
 
-    /// The unit tangent. Where the parameter stands still, as at a cusp, the direction in which the curve leaves.
     pub fn tangent(&self, t: Real) -> V3 {
         let j = self.jet(t, 3);
         for k in 1..4 {
@@ -51,7 +45,6 @@ impl Curve {
         V3::ZERO
     }
 
-    /// The parameter's length if the curve closes on itself.
     pub fn period(&self) -> Option<Real> {
         match self {
             Curve::Circle { .. } | Curve::Ellipse { .. } => Some(TURN),
@@ -59,7 +52,6 @@ impl Curve {
         }
     }
 
-    /// How far the curve runs, if it ends.
     pub fn range(&self) -> Option<[Real; 2]> {
         match self {
             Curve::Spline(c) => Some(c.range()),
@@ -71,7 +63,6 @@ impl Curve {
         matches!(self, Curve::Line { .. })
     }
 
-    /// A box that holds the stretch from `a` to `b`.
     pub fn bounds(&self, a: Real, b: Real) -> Bounds {
         match self {
             Curve::Line { .. } => Bounds::of(&[self.point(a), self.point(b)]),
@@ -81,7 +72,6 @@ impl Curve {
         }
     }
 
-    /// The parameter in `[a, b]` of the point nearest to `p`.
     pub fn nearest(&self, p: V3, a: Real, b: Real) -> Real {
         match self {
             Curve::Line { o, d } => (p - *o).dot(*d).max(a).min(b),
@@ -93,11 +83,10 @@ impl Curve {
                 let q = f.local(p);
                 self.clip(ellipse_foot(*long, *short, q.x, q.y), p, a, b)
             }
-            Curve::Spline(c) => spline::nearest(c, p, a, b),
+            Curve::Spline(c) => c.nearest(p, a, b),
         }
     }
 
-    /// The angle `t` if it is between `a` and `b`, else the nearer end.
     fn clip(&self, t: Real, p: V3, a: Real, b: Real) -> Real {
         let t = wrap(t, a);
         if t <= b {
@@ -109,14 +98,12 @@ impl Curve {
         }
     }
 
-    /// The parameter of the point nearest to `p` on all of the curve.
     pub fn nearest_whole(&self, p: V3) -> Real {
         let all = if self.period().is_some() { [ZERO, TURN] } else { [-INFINITY, INFINITY] };
         let [a, b] = self.range().unwrap_or(all);
         self.nearest(p, a, b)
     }
 
-    /// The plane of one of the round kinds, or of a spline's ends and middle.
     pub fn plane(&self) -> Option<Frame> {
         match self {
             Curve::Line { .. } => None,
@@ -129,7 +116,6 @@ impl Curve {
         }
     }
 
-    /// The parameter near `p` found from a guess, by Newton's method alone.
     pub fn refine(&self, p: V3, guess: Real) -> Real {
         match self {
             Curve::Spline(c) => spline::foot(c, p, guess),
@@ -138,7 +124,6 @@ impl Curve {
         }
     }
 
-    /// Where the map takes the curve, and the factor and the shift that take its parameter to the image's.
     pub fn moved(&self, m: &Affine) -> (Curve, [Real; 2]) {
         match self {
             Curve::Line { o, d } => {
@@ -151,7 +136,6 @@ impl Curve {
         }
     }
 
-    /// Parameters from `a` to `b`, both included, whose chords lie within `sag` of the curve.
     pub fn sample(&self, a: Real, b: Real, sag: Real) -> Vec<Real> {
         let even = |n: Real| {
             let n: usize = whole(n.ceil().max(1.0));
@@ -165,7 +149,6 @@ impl Curve {
         }
     }
 
-    /// The stretch from `a` to `b` as a rational spline over some range of its own.
     pub fn to_spline(&self, a: Real, b: Real) -> BCurve {
         match self {
             Curve::Line { .. } => BCurve::line(self.point(a), self.point(b)),
@@ -175,7 +158,6 @@ impl Curve {
         }
     }
 
-    /// The length of the stretch from `a` to `b`.
     pub fn length(&self, a: Real, b: Real) -> Real {
         match self {
             Curve::Line { .. } => b - a,
@@ -206,12 +188,10 @@ fn round(f: &Frame, a: Real, b: Real, t: Real) -> Jet {
     [f.o + p, d, -p, -d]
 }
 
-/// The angle whose chord on a circle of radius `r` is `sag` high, at most a third of a turn.
 fn chord_angle(r: Real, sag: Real) -> Real {
     if sag >= HALF * r { TURN / 3.0 } else { TWO * (ONE - sag / r).acos() }
 }
 
-/// The extremes of each coordinate are at the ends or where its derivative is nought.
 fn arc_bounds(f: &Frame, a: Real, b: Real, lo: Real, hi: Real) -> Bounds {
     let mut out = Bounds::of(&[round(f, a, b, lo)[0], round(f, a, b, hi)[0]]);
     for i in 0..3 {
@@ -264,7 +244,6 @@ fn conic(m: &Affine, f: &Frame, a: Real, b: Real) -> (Curve, [Real; 2]) {
     (c, [ONE, -s])
 }
 
-/// An elliptic arc as rational quadratics, each at most a quarter turn.
 fn arc(f: &Frame, a: Real, b: Real, lo: Real, hi: Real) -> BCurve {
     let n: usize = whole(((hi - lo) / FRAC_PI_2 - EPSILON * 8.0).ceil().max(1.0));
     let h = (hi - lo) / real(n);

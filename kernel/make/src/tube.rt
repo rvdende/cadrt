@@ -5,21 +5,13 @@ use brep::{Body, Parts, Path, Use};
 use geom::V3;
 use shape::{Curve, Surface};
 
-/// What a flat region sweeps as it moves to another place: the region's two images and a side for each of its paths.
-///
-/// The loops run with the region to the left, seen from where it is going.
 #[derive(Drop)]
 pub struct Tube {
     pub first: Vec<Vec<Path>>,
-    /// Where each path ends up. `None` where the region comes back to its start.
     pub last: Option<Vec<Vec<Path>>>,
-    /// What each path's first point runs along, from the first image to the last. `None` for a point that stays.
     pub rails: Vec<Vec<Option<(Curve, [Real; 2])>>>,
-    /// What each path sweeps. `None` for a path that stays in itself, as one on the axis of a turn.
     pub sides: Vec<Vec<Option<Surface>>>,
-    /// The surfaces of the two images.
     pub caps: [Surface; 2],
-    /// For each loop, the outer loop of the piece that it bounds.
     pub outer: Vec<usize>,
 }
 
@@ -38,7 +30,6 @@ impl Tube {
                     (0..n).map(|j| place(j).map_or(low[j], |p| b.vertex(p))).collect()
                 }
             };
-            // A path that closes by itself into a smooth ring needs no rail.
             let ring = n == 1 && self.sides[i][0].as_ref().is_some_and(|s| s.periods().iter().any(|p| p.is_some()));
             let rails: Vec<Option<usize>> = (0..n)
                 .map(|j| match &self.rails[i][j] {
@@ -51,7 +42,6 @@ impl Tube {
             for (j, p) in l.iter().enumerate() {
                 let k = (j + 1) % n;
                 if round {
-                    // The paths bound nothing: only the rings that their ends run round do.
                     if let Some(s) = &self.sides[i][j] {
                         let mut loops = Vec::new();
                         if let Some(e) = rails[k] {
@@ -98,7 +88,6 @@ impl Tube {
         if !round {
             let [low, high] = self.caps;
             let [first, last] = cap;
-            // The caps' surfaces both face where the region is going.
             for (f, l) in first.into_iter().zip(last).filter(|x| !x.0.is_empty()) {
                 b.face(low.clone(), true, f);
                 b.face(high.clone(), false, l);
@@ -108,11 +97,9 @@ impl Tube {
     }
 }
 
-/// Whether the side's own normal points into the tube. The outside is to the right of the path, seen from where it goes.
 fn outward(p: &Path, rails: &[Option<(Curve, [Real; 2])>], j: usize, s: &Surface) -> bool {
     let t = p.range[0] + HALF * (p.range[1] - p.range[0]);
     let x = p.curve.point(t);
-    // The way the region goes at a path is near enough that of either of its ends that moves.
     let k = (j + 1) % rails.len();
     let go = |r: &Option<(Curve, [Real; 2])>| r.as_ref().map(|(c, r)| c.tangent(r[0]));
     let on = go(&rails[j]).or(go(&rails[k])).unwrap_or(V3::ZERO);

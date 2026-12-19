@@ -6,21 +6,16 @@ use geom::{Affine, Bounds, V3};
 use numeric::Tol;
 use shape::{Curve, Surface};
 
-/// A stretch of a curve between two vertices, which are one where it closes on itself.
 #[derive(Clone, Drop)]
 pub struct Edge {
     pub curve: Curve,
-    /// The parameters of its ends, rising.
     pub range: [Real; 2],
-    /// The vertices at those.
     pub ends: [usize; 2],
 }
 
-/// An edge run one way.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Use {
     pub edge: usize,
-    /// Whether it is run the way its parameter rises.
     pub along: bool,
 }
 
@@ -44,14 +39,10 @@ pub struct Body {
     faces: Vec<Face>,
 }
 
-/// What keeps a list of parts from being a boundary.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fault {
-    /// A face names an edge, or an edge a vertex, that is not there.
     Missing,
-    /// This face has a loop that does not run end to end.
     Open { face: usize },
-    /// This edge is not used once each way.
     Unpaired { edge: usize },
 }
 
@@ -68,7 +59,6 @@ impl Edge {
         self.curve.bounds(self.range[0], self.range[1])
     }
 
-    /// The vertex where a run of it begins (0) or ends (1).
     pub fn end(&self, along: bool, which: usize) -> usize {
         self.ends[if along { which } else { 1 - which }]
     }
@@ -79,7 +69,6 @@ impl Edge {
 }
 
 impl Face {
-    /// The outward normal at a point of the face.
     pub fn normal(&self, p: V3) -> V3 {
         let n = self.surface.normal(self.surface.invert(p, None));
         if self.flip { -n } else { n }
@@ -97,7 +86,6 @@ impl Body {
                 return Err(Fault::Missing);
             }
         }
-        // How often each edge is run each way.
         let mut used = vec![[0usize; 2]; edges.len()];
         for (i, f) in faces.iter().enumerate() {
             for l in &f.loops {
@@ -140,18 +128,15 @@ impl Body {
         self.faces.is_empty()
     }
 
-    /// A box round the solid. A face's box is its edges' and, where it bulges past them, its surface's.
     pub fn bounds(&self) -> Bounds {
         (0..self.faces.len()).fold(Bounds::EMPTY, |b, i| b.join(&self.region(i).bounds()))
     }
 
-    /// A box good for the size of the solid: its vertices, its edges and what its round faces may reach.
     pub fn tol(&self) -> Tol {
         let b = self.bounds();
         Tol::of(b.diagonal(), b.reach())
     }
 
-    /// The runs of edges that bound a face.
     pub fn paths(&self, face: usize) -> Vec<Vec<Path>> {
         let path = |u: &Use| {
             let e = &self.edges[u.edge];
@@ -165,7 +150,6 @@ impl Body {
         Region::new(&f.surface, f.flip, self.paths(face))
     }
 
-    /// For each edge, the face that runs it along its parameter and the one that runs it back.
     pub fn sides(&self) -> Vec<[usize; 2]> {
         let mut out = vec![[0, 0]; self.edges.len()];
         for (i, f) in self.faces.iter().enumerate() {
@@ -176,13 +160,11 @@ impl Body {
         out
     }
 
-    /// The edge nearest to a point.
     pub fn edge_at(&self, p: V3) -> Option<usize> {
         let off = |e: &Edge| e.at(e.curve.nearest(p, e.range[0], e.range[1])).dist(p);
         (0..self.edges.len()).min_by(|&i, &j| off(&self.edges[i]).total_cmp(&off(&self.edges[j])))
     }
 
-    /// Some of the faces, with the edges and vertices that those use.
     pub fn parts(&self, faces: &[usize]) -> Parts {
         let mut out = Parts::new();
         let mut vertex = vec![usize::MAX; self.vertices.len()];
@@ -207,8 +189,6 @@ impl Body {
         out
     }
 
-    /// The face that holds a point, or on which the point's neighbour on the boundary lies: of those whose own inside
-    /// holds it one before one whose edge does.
     pub fn face_at(&self, p: V3) -> Option<usize> {
         let tol = self.tol().merge;
         let rank = |i: usize| {
@@ -226,7 +206,6 @@ impl Body {
         })
     }
 
-    /// The solid turned inside out: the same boundary of what is not in it.
     pub fn reversed(&self) -> Body {
         let back = |l: &Vec<Use>| l.iter().rev().map(|u| Use { edge: u.edge, along: !u.along }).collect();
         let face = |f: &Face| Face {
@@ -237,7 +216,6 @@ impl Body {
         Body { faces: self.faces.iter().map(face).collect(), ..self.clone() }
     }
 
-    /// The parts of several solids side by side, whether or not they touch.
     pub fn together(bodies: &[&Body]) -> Body {
         let mut out = Body::empty();
         for b in bodies {
@@ -256,7 +234,6 @@ impl Body {
         out
     }
 
-    /// Where an affine map takes the solid. A mirror turns every face's loops about.
     pub fn moved(&self, m: &Affine) -> Body {
         let mirrored = m.det() < 0.0;
         let edges = self
@@ -276,7 +253,6 @@ impl Body {
                     self.region(i).window()
                 };
                 let surface = f.surface.moved(m, u, v);
-                // The map's own turning over of the surface's normal, seen at a point of the face.
                 let region = self.region(i);
                 let q = region.inner();
                 let p = f.surface.point(q);
@@ -292,7 +268,6 @@ impl Body {
         Body { vertices: self.vertices.iter().map(|&p| m.point(p)).collect(), edges, faces }
     }
 
-    /// The faces in connected sets, two that share an edge being connected.
     pub fn shells(&self) -> Vec<Vec<usize>> {
         let mut root: Vec<usize> = (0..self.faces.len()).collect();
         fn find(root: &mut Vec<usize>, mut i: usize) -> usize {

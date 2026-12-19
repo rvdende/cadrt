@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Solids made by giving some of a solid's faces other surfaces, or taking faces away. The faces beside them run on, or
-//! back, until they meet.
 
 #![targets("x86_64-linux")]
 

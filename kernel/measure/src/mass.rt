@@ -4,17 +4,14 @@ use brep::{Body, Region};
 use geom::{v2, v3, Affine, V2, V3};
 use shape::{Curve, Surface, TURN};
 
-/// A solid's volume, its boundary's area and its moments, of density 1.
 #[derive(Clone, Copy)]
 pub struct Mass {
     pub area: Real,
     pub volume: Real,
     pub centroid: V3,
-    /// `∭ (|d|² I - d dᵀ)`, with `d` from the centroid, by rows.
     pub inertia: [[Real; 3]; 3],
 }
 
-/// The area, the volume, the three first moments and the second ones xx, yy, zz, xy, yz, zx.
 const N: usize = 11;
 type Sums = [Real; N];
 
@@ -23,8 +20,6 @@ type Sums = [Real; N];
 /// doubling the angle's reach, for which 16 suffice.
 const POINTS: usize = 16;
 
-/// Measures a solid by the theorems of Gauss, which turns the volume into an integral over each face, and Green, which
-/// turns that into one along its loops.
 pub fn mass(b: &Body) -> Mass {
     let o = b.bounds().middle();
     let o = if b.is_empty() { V3::ZERO } else { o };
@@ -48,7 +43,6 @@ pub fn mass(b: &Body) -> Mass {
     Mass { area, volume, centroid: o + c, inertia: [[b + d, p, r], [p, a + d, q], [r, q, a + b]] }
 }
 
-/// The area of one face.
 pub fn area(r: &Region) -> Real {
     face(r, r.bounds().diagonal(), &numeric::quad::gauss(POINTS))[0]
 }
@@ -79,11 +73,8 @@ fn density(s: &Surface, q: V2) -> Sums {
     ]
 }
 
-/// The rows that take the parameters to the pair (a, b) the face is summed in: a runs round it where it is a ring, and
-/// the inner integral runs along b, from where b starts.
 #[derive(Drop)]
 struct Rows {
-    /// `a` and `b` by `u` and `v`, with determinant 1.
     a: [Real; 2],
     b: [Real; 2],
     low: Real,
@@ -92,7 +83,6 @@ struct Rows {
 }
 
 impl Rows {
-    /// The parameters for a pair: the rows' inverse, whose determinant is 1.
     fn at(&self, a: Real, b: Real) -> V2 {
         v2((a * self.b[1] - b * self.a[1]) * self.unit[0], (b * self.a[0] - a * self.b[0]) * self.unit[1])
     }
@@ -103,7 +93,6 @@ fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
     let unit = s.periods().map(|p| p.unwrap_or(ONE));
     let mut high = ZERO;
     let rows = match r.chart.ring() {
-        // The chart turns the ring over to keep its orientation; here a has to rise with b to its left.
         Some((turn, out, [low, top])) => {
             high = top;
             let det = turn[0] * out[1] - turn[1] * out[0];
@@ -113,7 +102,6 @@ fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
         None => {
             let upright = Rows { a: [ONE, ZERO], b: [ZERO, ONE], low: ZERO, cyclic: false, unit };
             match s {
-                // The inner integral goes the way that has fewer spans to cross.
                 Surface::Spline(s) if s.s.breaks(0).len() < s.s.breaks(1).len() => {
                     Rows { a: [ZERO, ONE], b: [-ONE, ZERO], low: -s.range(0)[1] / unit[0], ..upright }
                 }
@@ -154,7 +142,6 @@ fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
             let q = s.invert(j[0], guess.get());
             guess.set(Some(q));
             let d = s.patch(q.x, q.y, 1);
-            // The parameters' rates: the tangent in terms of S_u and S_v.
             let (e, g, h) = (d.u.norm2(), d.u.dot(d.v), d.v.norm2());
             let rate = numeric::solve::two(e, g, g, h, [j[1].dot(d.u), j[1].dot(d.v)]).unwrap_or([ZERO, ZERO]);
             let da = rows.a[0] * rate[0] / rows.unit[0] + rows.a[1] * rate[1] / rows.unit[1];
@@ -171,11 +158,9 @@ fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
         };
         add(&mut sum, &path(&f, &[0.0, 1.0], &fine, rule), 1.0);
     }
-    // The loops were taken as the outside sees them: from the surface's own side they run the other way round.
     let turned = if r.flip { -ONE } else { ONE };
     let mut out = sum.map(|x| x * turned);
     if r.base() != 0.0 {
-        // The whole of a closed surface besides.
         let mut breaks = vec![ZERO, Real::new(0.25), HALF, Real::new(0.75), ONE];
         if let Surface::Spline(sheet) = s {
             let way = if rows.b[1] != 0.0 { 0 } else { 1 };
@@ -189,7 +174,6 @@ fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
             }
             _ => ZERO,
         };
-        // Where a runs against the parameter, its start is the parameter's, and it runs back from there.
         let sign = if rows.a[0] + rows.a[1] > 0.0 { ONE } else { -ONE };
         let f = |t: Real| column(s, &rows, start + sign * t, high, 1.0, rule);
         add(&mut out, &path(&f, &breaks, &fine, rule), r.base());
@@ -200,7 +184,6 @@ fn face(r: &Region, size: Real, rule: &[(Real, Real)]) -> Sums {
     out
 }
 
-/// `w` times the integral of the density along b, from where b starts to a point of the parameters.
 fn inward(s: &Surface, r: &Rows, q: V2, w: Real, rule: &[(Real, Real)]) -> Sums {
     let x = v2(q.x / r.unit[0], q.y / r.unit[1]);
     let a = r.a[0] * x.x + r.a[1] * x.y;
@@ -211,7 +194,6 @@ fn inward(s: &Surface, r: &Rows, q: V2, w: Real, rule: &[(Real, Real)]) -> Sums 
     column(s, r, a, b, w, rule)
 }
 
-/// The same to the point of the pair (a, b).
 fn column(s: &Surface, r: &Rows, a: Real, b: Real, w: Real, rule: &[(Real, Real)]) -> Sums {
     let mut out = [ZERO; N];
     if w == 0.0 {
@@ -219,7 +201,6 @@ fn column(s: &Surface, r: &Rows, a: Real, b: Real, w: Real, rule: &[(Real, Real)
     }
     let mut breaks = vec![r.low];
     match s {
-        // The spline's own knots along the way that b runs.
         Surface::Spline(sheet) => {
             let way = if r.b[1] != 0.0 { 1 } else { 0 };
             for k in sheet.s.breaks(way) {
@@ -243,7 +224,6 @@ fn column(s: &Surface, r: &Rows, a: Real, b: Real, w: Real, rule: &[(Real, Real)
     breaks.push(b);
     breaks.sort_by(|a, b| a.total_cmp(b));
     let area = r.unit[0] * r.unit[1];
-    // A point below the start, as on a plane, is summed back.
     let (first, last) = (r.low, b);
     let turned = if last < first { -ONE } else { ONE };
     for k in breaks.windows(2) {
@@ -257,7 +237,6 @@ fn column(s: &Surface, r: &Rows, a: Real, b: Real, w: Real, rule: &[(Real, Real)
     out
 }
 
-/// The integral over the breaks, each stretch halved until the rule agrees with itself to what rounding leaves.
 fn path(f: &dyn Fn(Real) -> Sums, breaks: &[Real], fine: &Sums, rule: &[(Real, Real)]) -> Sums {
     let sum = |a: Real, b: Real| {
         let mut out = [ZERO; N];
@@ -323,7 +302,6 @@ mod tests {
         let m = Frame { o: f.o, x: f.x, y: f.z, z: -f.y };
         let w = Wire::on(&m, vec![polygon(&[v2(5.0, 0.0), v2(6.0, 0.0), v2(6.0, 1.0), v2(5.0, 1.0)])]).unwrap();
         assert!((make::area(&w.loops, w.frame.z) - 1.0).abs() < 1e-14);
-        // Pappus.
         let q = mass(&revolve(&w, &f, PI / 2.0).unwrap());
         assert!((q.volume - Real::new(5.5) * PI / 2.0).abs() < 1e-12);
         assert!((q.area - (TWO + PI / TWO * 22.0)).abs() < 1e-12);
@@ -339,7 +317,6 @@ mod tests {
             let want = TWO * PI * (Real::new(8.0) / Real::new(3.0) - 2.0) * part;
             assert!((d.volume / want - 1.0).abs() < 1e-12, "{part}: {} for {want}", d.volume);
         }
-        // A ball as one spline, with a pole at each end and no edges.
         let half = make::arc(v2(0.0, 0.0), 2.0, -PI / 2.0, PI);
         let (arc, _) = half.curve.moved(&Affine::onto(&m));
         let skin = shape::revolved(&arc.to_spline(half.range[0], half.range[1]), &f, 0.0, TURN);
@@ -347,19 +324,16 @@ mod tests {
         let b = mass(&Body::new(vec![], vec![], vec![face]).unwrap());
         assert!((b.volume / (Real::new(32.0) / Real::new(3.0) * PI) - 1.0).abs() < 1e-12, "{}", b.volume);
         assert!((b.area / (Real::new(16.0) * PI) - 1.0).abs() < 1e-12, "{}", b.area);
-        // Ruled: a square to a smaller one.
         let sq = |k: Real, z: Real| {
             let g = f.at(f.point(0.0, 0.0, z));
             Wire::on(&g, vec![polygon(&[v2(-k, -k), v2(k, -k), v2(k, k), v2(-k, k)])]).unwrap()
         };
         let l = mass(&loft(&sq(1.0, 0.0), &sq(0.5, 3.0)).unwrap());
         assert!((l.volume - Real::new(4.0) * (ONE + HALF + 0.25)).abs() < 1e-12);
-        // A lemon and an apple: the tube's circle past the axis.
         let t = mass(&torus(&f, 1.0, 2.0).unwrap());
         let (u, a) = (Real::new(3.0).sqrt(), TWO * PI / 3.0);
         let want = TWO * PI * (TWO * u * u * u / Real::new(3.0) + a * Real::new(4.0) + u);
         assert!((t.volume - want).abs() < Real::new(1e-12) * want, "{} for {want}", t.volume);
-        // A plate with a hole, an island in the hole, and another plate beside them, drawn either way round.
         let disc = |x: Real, r: Real| make::circle(v2(x, 0.0), r);
         let turned = vec![make::arc(v2(0.0, 0.0), 2.0, 1.0, -TURN)];
         let w = Wire::on(&m, vec![disc(0.0, 1.0), turned, disc(0.0, 3.0), disc(7.0, 1.0)]).unwrap();

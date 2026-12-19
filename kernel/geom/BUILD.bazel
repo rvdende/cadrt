@@ -5,6 +5,7 @@ package(default_visibility = ["//visibility:public"])
 rattle_library(
     name = "geom",
     const_eval = True,
+    unproved_tests = ["tree-tests"],
     deps = [
         "//kernel/numeric",
         "@rattle//library/std",

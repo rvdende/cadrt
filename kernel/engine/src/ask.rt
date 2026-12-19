@@ -9,16 +9,12 @@ use meet::Search;
 use numeric::Tol;
 use std::collections::HashMap;
 
-/// The set that is wanted, asked at a point of a surface with the normal there: is it in front, and is it behind?
 pub type Oracle<'a> = dyn Fn(V3, V3) -> [bool; 2] + 'a;
 
-/// A region of a candidate face that bounds the wanted set.
 #[derive(Drop)]
 pub struct Kept {
     pub face: usize,
-    /// Whether the outside is against the surface's normal.
     pub flip: bool,
-    /// With the region to the left, seen from outside.
     pub loops: Vec<Vec<Run>>,
 }
 
@@ -50,7 +46,6 @@ fn fair(a: &Arrangement, face: usize, r: &Region, merge: Real) -> (V2, V3) {
     best.map_or((V2 { x: ZERO, y: ZERO }, V3::ZERO), |b| (b.1, b.2))
 }
 
-/// A point in each of the regions that the faces cut each other into, with the region's face and its surface's normal.
 pub fn regions(c: &Candidates, tol: Tol) -> Made<Vec<(usize, V3, V3)>> {
     let a = arranged(c, tol)?;
     let mut out = Vec::new();
@@ -72,7 +67,6 @@ fn arranged(c: &Candidates, tol: Tol) -> Made<Arrangement> {
     Ok(a)
 }
 
-/// The solid whose set of points the oracle tells, if the faces cover its boundary.
 pub fn build(c: &Candidates, tol: Tol, oracle: &Oracle) -> Made<Body> {
     let a = arranged(c, tol)?;
     let mut kept: Vec<Kept> = Vec::new();
@@ -81,7 +75,6 @@ pub fn build(c: &Candidates, tol: Tol, oracle: &Oracle) -> Made<Body> {
         for loops in split(f, &a.pieces, &a.points)? {
             let region = Region::new(&f.region.surface, f.region.flip, paths(&loops, &a.pieces));
             let (q, p) = fair(&a, i, &region, tol.merge);
-            // Two candidates that cover each other give the region twice.
             let mut key: Vec<usize> = loops.iter().flatten().map(|r| r.piece).collect();
             key.sort_unstable();
             let same = seen.entry(key).or_default();
@@ -93,7 +86,6 @@ pub fn build(c: &Candidates, tol: Tol, oracle: &Oracle) -> Made<Body> {
             if front == back {
                 continue;
             }
-            // Loops run for the candidate's own outside, and are turned about if the wanted set's is the other.
             let loops = if front == f.region.flip {
                 loops
             } else {

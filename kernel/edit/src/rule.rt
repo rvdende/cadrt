@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-/// What a solid's faces say of the points beside them.
-///
-/// Each half is one side of a surface that faces of the solid lie on, its inner side being where the solid is beside
-/// those faces. A point is placed by which halves it is in, and by which side of each fence it is on.
 #[derive(Clone, Drop)]
 pub struct Place {
     pub inner: Vec<bool>,
     pub left: Vec<bool>,
 }
 
-/// A place beside a face of one of the halves.
 #[derive(Clone, Drop)]
 pub struct Seen {
     pub half: usize,
@@ -18,7 +13,6 @@ pub struct Seen {
     pub solid: bool,
 }
 
-/// The halves and the fences that count.
 #[derive(Drop)]
 pub struct Counts {
     pub halves: Vec<bool>,

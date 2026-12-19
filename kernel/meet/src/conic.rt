@@ -37,14 +37,12 @@ pub fn planes(a: &Surface, b: &Surface, at: V3, size: Real, tol: Real) -> Option
     let plane = |n: V3, h: Real| Frame::on(p.o + n * h, n);
     let same = q.d.cross(p.d).norm() * size <= tol;
     if p.k == 0.0 || q.k == 0.0 || same {
-        // One square at most, along d.
         let (d, k) = if q.k == 0.0 { (p.d, -p.k) } else { (q.d, q.k - p.k) };
         if k * size * size <= tol * size && -k * size * size <= tol * size {
             let l = g.norm();
             return if l <= tol { None } else { Some(vec![plane(g / l, -e / l)]) };
         }
         let along = g.dot(d);
-        // What is left across d moves the surfaces apart by about as much as it is long.
         if (g - d * along).norm() > tol {
             return None;
         }
@@ -64,14 +62,12 @@ pub fn planes(a: &Surface, b: &Surface, at: V3, size: Real, tol: Real) -> Option
     Some(vec![plane(m.unit(), -s / m.norm()), plane(n.unit(), -t / n.norm())])
 }
 
-/// The two planes, unless the surfaces are within the tolerance of each other halfway between them.
 fn apart(a: &Surface, b: &Surface, both: [Frame; 2], mid: Frame, at: V3, size: Real, tol: Real) -> Option<Vec<Frame>> {
     let curves = flat(&mid, a, at, size, tol, tol)?;
     let touching = |c: &Curve| b.off(c.point(0.0), None) <= tol;
     if !curves.is_empty() && curves.iter().all(touching) { None } else { Some(both.to_vec()) }
 }
 
-/// The circles that a torus shares with a surface turned about the same axis.
 pub fn levels(a: &Surface, b: &Surface, size: Real, tol: Real) -> Option<Vec<Curve>> {
     let (f, major, minor, o) = match (a, b) {
         (Surface::Torus { f, major, minor }, o) | (o, Surface::Torus { f, major, minor }) => (f, major, minor, o),
@@ -81,12 +77,10 @@ pub fn levels(a: &Surface, b: &Surface, size: Real, tol: Real) -> Option<Vec<Cur
         let d = g.o - f.o;
         g.z.cross(f.z).norm() * size <= tol && (d - f.z * d.dot(f.z)).norm() <= tol
     };
-    // What of a tube past its axis is not on the torus.
     let ring = |points: [(Real, Real); 2]| -> Vec<Curve> {
         let circle = |(x, h): (Real, Real)| Curve::Circle { f: f.at(f.o + f.z * h), r: x };
         points.into_iter().filter(|p| p.0 > tol).map(circle).collect()
     };
-    // Where a circle about (x, z) of radius r crosses the tube's.
     let round = |x: Real, z: Real, r: Real| {
         let (dx, d) = (x - major, (x - major).hypot(z));
         if d <= tol {
@@ -114,7 +108,6 @@ pub fn levels(a: &Surface, b: &Surface, size: Real, tol: Real) -> Option<Vec<Cur
             Some(ring([(*r, h), (*r, -h)]))
         }
         Surface::Cone { f: g, sin, cos } if on_axis(g) => {
-            // The foot of the tube's middle on the cone's side, and as far along it each way as the tube's circle goes.
             let up = g.z.dot(f.z).signum();
             let z = (f.o - g.o).dot(g.z);
             let (along, off) = (major * sin + z * cos, major * cos - z * sin);
@@ -128,24 +121,19 @@ pub fn levels(a: &Surface, b: &Surface, size: Real, tol: Real) -> Option<Vec<Cur
     }
 }
 
-/// The part of a parabola or a hyperbola in which a plane cuts a cone that comes within `size` of `at`: a rational
-/// quadratic, exactly.
 fn open(plane: &Frame, f: &Frame, sin: Real, cos: Real, at: V3, size: Real) -> Option<Curve> {
     let n = plane.z;
     let c = f.z.dot(n);
     let h = (f.o - plane.o).dot(n);
-    // The curve is even about the plane of the axis and the normal. Its middle is on the side of the cone there.
     let out = (n - f.z * c).unit() * -h.signum();
     let side = out * sin + f.z * cos;
     let v = f.o - side * (h / side.dot(n));
-    // Its two points at a height past everything wanted.
     let top = (at - f.o).dot(f.z).max((v - f.o).dot(f.z)) + size;
     let r = top * sin / cos;
     let x = -(h + top * c) / out.dot(n);
     let y = ((r - x) * (r + x)).sqrt();
     let across = f.z.cross(out);
     let mid = f.o + f.z * top + out * x;
-    // Their tangents meet on the line through the middles.
     let p = mid + across * y;
     let t = (out * (x / r) * cos + across * (y / r) * cos - f.z * sin).cross(n);
     let corner = p - t * (y / t.dot(across));
@@ -156,12 +144,6 @@ fn open(plane: &Frame, f: &Frame, sin: Real, cos: Real, at: V3, size: Real) -> O
     Some(Curve::spline(BCurve::bezier(vec![lift(p, 1.0), lift(corner, w), lift(mid - across * y, 1.0)])))
 }
 
-/// The curves in which a plane cuts a surface, where those have a closed form. `None` where they have not, and have to
-/// be traced. A plane that only touches the surface, or reaches into a ball or a cylinder by no more than `touch`, has
-/// none.
-///
-/// `at` is a point near which the answer matters, out to `size` from it: two directions that keep within `tol` of each
-/// other over that length are one.
 pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: Real, touch: Real) -> Option<Vec<Curve>> {
     let n = plane.z;
     let along = |d: V3| d.unit().cross(n).norm() * size <= tol;
@@ -173,7 +155,6 @@ pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: Real, touch: Re
                 return Some(Vec::new());
             }
             let d = n.cross(g.z);
-            // The point of the line nearest to `at`.
             let (a, b) = (height(at), (at - g.o).dot(g.z));
             let o = at + (g.z.cross(d) * a + d.cross(n) * b) / d.norm2() * -1.0;
             vec![Curve::Line { o, d: d.unit() }]
@@ -208,14 +189,10 @@ pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: Real, touch: Re
         }
         Surface::Cone { f, sin, cos } => {
             let h = height(f.o);
-            // The cosine of the axis to the plane's normal against the half angle's sine: above it, the plane cuts every
-            // side of the cone.
             let c = f.z.dot(n);
             if h.abs() <= tol {
-                // Through the apex: the sides square to the normal.
                 let t = (f.z - n * c).unit();
                 let m = (ONE - c * c).max(0.0).sqrt();
-                // A side in the plane at the angle w from t has cos w · m = cos.
                 if m * size <= cos * size + tol {
                     return Some(Vec::new());
                 }
@@ -237,7 +214,6 @@ pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: Real, touch: Re
             if h * c > 0.0 {
                 return Some(Vec::new());
             }
-            // The two sides in the plane of the axis and the normal, in which the ellipse's long axis lies.
             let x = (f.z * c.signum() - n * c.abs()).unit();
             let out = (n * c.signum() - f.z * c.abs()).unit();
             let reach = |k: Real| {
@@ -247,7 +223,6 @@ pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: Real, touch: Re
             let (p, q) = (reach(1.0), reach(-1.0));
             let a = HALF * p.dist(q);
             let o = p.lerp(q, 0.5);
-            // At the middle of it the cone is as wide as the point's height allows, less how far that is from the axis.
             let l = f.local(o);
             let wide = l.z * sin / cos;
             let far = l.x.hypot(l.y);
@@ -344,7 +319,6 @@ mod tests {
                         let r = c.range().unwrap_or(if c.is_line() { [ZERO, ONE] } else { [ZERO, Real::new(6.0)] });
                         let off = |k: Real| b.off(c.point(r[0] + (r[1] - r[0]) * k), None);
                         let most = [Real::new(0.1), Real::new(0.3), Real::new(0.6), Real::new(0.9)].map(off).iter().fold(ZERO, |m: Real, &x| m.max(x));
-                        // A line may be on the cone's other half.
                         if most < 1e-13 {
                             found += 1;
                         } else {

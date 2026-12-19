@@ -2,7 +2,6 @@
 use numeric::{Elementary, Real};
 use geom::Bounds;
 
-/// The pairs of a box of the first list and one of the second that meet, by sweeping a plane along x.
 pub fn pairs(a: &[Bounds], b: &[Bounds]) -> Vec<(usize, usize)> {
     let mut starts: Vec<(Real, bool, usize)> = Vec::with_capacity(a.len() + b.len());
     for (first, list) in [(true, a), (false, b)] {

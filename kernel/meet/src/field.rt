@@ -4,12 +4,9 @@ use geom::{V2, V3};
 use shape::{Curve, Surface};
 use std::cell::Cell;
 
-/// What a curve or a patch may cross: a function of space, nought on the thing, and near it the signed distance.
 #[derive(Drop)]
 pub enum Field<'a> {
-    /// A surface. The last foot found is kept as a guess for the next, which is near it.
     Surface(&'a Surface, Cell<Option<V2>>),
-    /// A curve on a surface, as the wall that stands on it square to the surface.
     Wall { curve: &'a Curve, range: [Real; 2], on: &'a Surface },
 }
 
@@ -18,8 +15,6 @@ impl Field<'_> {
         Field::Surface(s, Cell::new(None))
     }
 
-    /// The signed distance, with the foot's parameters and the normal there. Beyond its edges a spline runs on by its own
-    /// polynomials. `None` where that fails.
     pub fn foot(&self, p: V3) -> Option<(Real, V2, V3)> {
         match self {
             Field::Surface(s @ Surface::Spline(sheet), guess) => {
@@ -29,7 +24,6 @@ impl Field<'_> {
                 };
                 let again = || {
                     let (q, gap) = sheet.nearest(p);
-                    // At a pole there is nothing for Newton's method to solve.
                     sheet.beyond(p, q).or(if gap <= sheet.close() { Some(q) } else { None })
                 };
                 let q = guess.get().and_then(|q| sheet.beyond(p, q)).or_else(again)?;
@@ -56,7 +50,6 @@ impl Field<'_> {
         }
     }
 
-    /// The signed distance, not a number where there is no foot.
     pub fn gap(&self, p: V3) -> Real {
         if let Field::Surface(s, _) = self {
             if let Some(d) = s.gap(p) {
@@ -66,12 +59,10 @@ impl Field<'_> {
         self.foot(p).map_or(ZERO / ZERO, |f| f.0)
     }
 
-    /// The rate at which the distance grows along `d`.
     pub fn slope(&self, p: V3, d: V3) -> Real {
         self.foot(p).map_or(ZERO / ZERO, |f| f.2.dot(d))
     }
 
-    /// The distance to the thing itself, or a lower bound of it. The next guess is found afresh.
     pub fn off(&self, p: V3) -> Real {
         match self {
             Field::Surface(Surface::Spline(sheet), guess) => {

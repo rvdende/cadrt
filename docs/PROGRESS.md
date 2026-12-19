@@ -23,6 +23,13 @@ State on 2026-12-19. [DESIGN.md](DESIGN.md) says what the parts are for.
 | `step` | Files written, AP214. Reading is missing |
 | offsets, shells, fillets, chamfers | Not started |
 
+## Speed
+
+Against cadrs on one quiet core of gray, over the 202 shared cases, each timed alternately and the least of two kept: geometric mean
+0.81 of cadrs's time, 34 cases more than twice as slow, totals 7.1 s against 4.9 s (13.5 s before searches had a tree of
+boxes and polynomials stopped allocating). Against [concrete](https://github.com/Paulllux/concrete) (C++, MIT) 2.8 times as
+slow; the gap is widest where it has closed forms for quadrics and patches and we trace.
+
 ## The language
 
 All of the kernel is plain Rattle, in `.rt` files. It began as Rust, in files that can hold no contracts, while the

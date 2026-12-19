@@ -4,7 +4,6 @@ use crate::basis::{basis, breaks, span, ANY, COMMON, DEGREE};
 use crate::{drop, lift, BCurve, H};
 use geom::{Affine, Bounds, V3};
 
-/// A surface's point and its derivatives up to the second.
 #[derive(Clone, Copy)]
 pub struct Patch {
     pub p: V3,
@@ -19,7 +18,6 @@ pub struct Patch {
 pub struct BSurface {
     pub degree: [usize; 2],
     pub knots: [Vec<Real>; 2],
-    /// The number of control points each way.
     pub size: [usize; 2],
     /// The point `(i, j)` is at `i * size[1] + j`.
     pub points: Vec<H>,
@@ -64,7 +62,6 @@ impl BSurface {
         let sv = span(&self.knots[1], q, v);
         let nu = basis::<N>(&self.knots[0], p, su, u, order);
         let nv = basis::<N>(&self.knots[1], q, sv, v, order);
-        // h[k][l]: k derivatives by u and l by v.
         let mut h = [[[ZERO; 4]; 3]; 3];
         for i in 0..p + 1 {
             let mut rows = [[ZERO; 4]; 3];
@@ -101,7 +98,6 @@ impl BSurface {
         self.patch(u, v, 0).p
     }
 
-    /// The control points that bear on a rectangle of parameters, as ranges of their indices.
     fn bearing(&self, u: [Real; 2], v: [Real; 2]) -> [[usize; 2]; 2] {
         let of = |k: usize, r: [Real; 2]| {
             let p = self.degree[k];
@@ -126,7 +122,6 @@ impl BSurface {
         BSurface { points, ..self.clone() }
     }
 
-    /// The surface with its two parameters exchanged.
     pub fn swapped(&self) -> BSurface {
         let [n, m] = self.size;
         let mut points = Vec::with_capacity(n * m);
@@ -143,7 +138,6 @@ impl BSurface {
         }
     }
 
-    /// Applies an operation on curves to every line of control points that runs along `way`.
     pub fn each(&self, way: usize, f: &dyn Fn(BCurve) -> BCurve) -> BSurface {
         if way == 1 {
             let m = self.size[1];
@@ -175,7 +169,6 @@ impl BSurface {
         self.each(0, &|c| c.between(u[0], u[1])).each(1, &|c| c.between(v[0], v[1]))
     }
 
-    /// The curve where one parameter keeps its value: `way` is the one that runs.
     pub fn iso(&self, way: usize, x: Real) -> BCurve {
         let other = 1 - way;
         let s = span(&self.knots[other], self.degree[other], x);
@@ -195,7 +188,6 @@ impl BSurface {
         BCurve { degree: self.degree[way], knots: self.knots[way].clone(), points }
     }
 
-    /// Whether the surface comes back on itself this way with no crease, to within `tol` of its size.
     pub fn wraps(&self, way: usize, tol: Real) -> bool {
         let [a, b] = self.range(way);
         let (first, last) = (self.iso(1 - way, a), self.iso(1 - way, b));
@@ -203,7 +195,6 @@ impl BSurface {
             return false;
         }
         let [c, d] = self.range(1 - way);
-        // The tangent across the join, at as many places as it has coefficients.
         let n = self.size[1 - way];
         (0..n).all(|i| {
             let t = c + (d - c) * (real(i) + 0.5) / real(n);

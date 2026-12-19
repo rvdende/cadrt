@@ -17,7 +17,6 @@ pub use curve::{BCurve, Jet};
 pub use fit::{fit, fit_surface, fit_values, hermite, interpolate, interpolate_surface, skin, skin_fit, Section};
 pub use surface::{BSurface, Patch};
 
-/// A homogeneous point.
 pub type H = [Real; 4];
 
 pub fn lift(p: geom::V3, w: Real) -> H {

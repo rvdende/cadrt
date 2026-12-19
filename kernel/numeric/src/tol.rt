@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The one place where the kernel's tolerances are made.
 
 use crate::real::{EPSILON, Real, TWO};
 
@@ -19,10 +18,8 @@ const MERGE: Real = 9.313225746154785e-10; // 2⁻³⁰
 /// two motions (12), an inversion and an evaluation of a surface (about as many each), and one to compare.
 const ROUNDINGS: Real = 37.0;
 
-/// A model's tolerances, all from its size and its distance from the origin.
 #[derive(Clone, Copy)]
 pub struct Tol {
-    /// Points closer than this are one point.
     pub merge: Real,
     /// Fitted curves and surfaces lie this near what they stand for. A crossing of two fitted surfaces and the
     /// curve fitted to it sum a few such errors, which have to stay below `merge`.
@@ -30,19 +27,16 @@ pub struct Tol {
 }
 
 impl Tol {
-    /// The tolerances of a model whose box has this diagonal, and no coordinate above `reach` in size.
     pub fn of(diagonal: Real, reach: Real) -> Tol {
         let merge = (diagonal * MERGE).max(reach * ROUNDINGS * TWO * ROUND);
         Tol { merge, fit: merge / 10.0 }
     }
 }
 
-/// What rounding can leave of a sum of a few dozen terms as large as `scale`.
 pub fn noise(scale: Real) -> Real {
     scale.abs() * ROUNDINGS * ROUND
 }
 
-/// `x` is nothing beside `scale`: it can come from rounding alone, in a sum of a few dozen terms of that size.
 pub fn negligible(x: Real, scale: Real) -> bool {
     x.abs() <= noise(scale)
 }

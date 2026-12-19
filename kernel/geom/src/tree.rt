@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! After cadrs's `bvh.rs` (MIT OR Apache-2.0).
+
+use numeric::{Elementary, Real};
+use crate::{v3, Bounds, V3};
+
+#[derive(Drop)]
+pub enum Tree<T> {
+    Empty,
+    Leaf(Bounds, T),
+    Fork(Bounds, Box<[Tree<T>; 2]>),
+}
+
+impl<T: Copy> Tree<T> {
+    pub fn new(mut items: Vec<(Bounds, T)>) -> Tree<T> {
+        let all = items.iter().fold(Bounds::EMPTY, |b, x| b.join(&x.0));
+        if items.len() <= 1 {
+            return match items.pop() {
+                Some((b, x)) => Tree::Leaf(b, x),
+                None => Tree::Empty,
+            };
+        }
+        let long = all.size();
+        let way = if long.x >= long.y && long.x >= long.z {
+            v3(1.0, 0.0, 0.0)
+        } else if long.y >= long.z {
+            v3(0.0, 1.0, 0.0)
+        } else {
+            v3(0.0, 0.0, 1.0)
+        };
+        items.sort_by(|a, b| a.0.middle().dot(way).total_cmp(&b.0.middle().dot(way)));
+        let rest = items.split_off(items.len() / 2);
+        Tree::Fork(all, Box::new([Tree::new(items), Tree::new(rest)]))
+    }
+
+    fn gap(&self, p: V3) -> Real {
+        match self {
+            Tree::Empty => numeric::INFINITY,
+            Tree::Leaf(b, _) | Tree::Fork(b, _) => b.dist2(p),
+        }
+    }
+
+    pub fn near(&self, p: V3) -> Near<'_, T> {
+        Near { p, todo: vec![(self.gap(p), self)] }
+    }
+}
+
+#[derive(Drop)]
+pub struct Near<'a, T> {
+    p: V3,
+    todo: Vec<(Real, &'a Tree<T>)>,
+}
+
+impl<'a, T: Copy> Near<'a, T> {
+    pub fn next(&mut self, best: Real) -> Option<T> {
+        while let Some((gap, t)) = self.todo.pop() {
+            if !(gap < best) {
+                continue;
+            }
+            match t {
+                Tree::Empty => {}
+                Tree::Leaf(_, x) => return Some(*x),
+                Tree::Fork(_, halves) => {
+                    let [a, b] = &**halves;
+                    let (a, b) = ((a.gap(self.p), a), (b.gap(self.p), b));
+                    let (near, far) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+                    self.todo.push(far);
+                    self.todo.push(near);
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use numeric::{INFINITY, real};
+
+    #[test]
+    fn finds_the_nearest() {
+        let at = |i: usize| {
+            let t = real(i);
+            v3((t * 0.37).sin() * t, (t * 0.71).cos() * t, t * 0.1)
+        };
+        for n in [0, 1, 2, 3, 7, 64, 200] {
+            let points: Vec<V3> = (0..n).map(at).collect();
+            let tree = Tree::new(points.iter().map(|&p| (Bounds::of(&[p]), p)).collect());
+            for k in 0..50 {
+                let p = at(3 * k + 1) * 0.9;
+                let least = points.iter().map(|q| p.dist2(*q)).fold(INFINITY, Real::min);
+                let mut looked = 0;
+                let mut found = INFINITY;
+                let mut near = tree.near(p);
+                while let Some(q) = near.next(found) {
+                    looked += 1;
+                    found = found.min(p.dist2(q));
+                }
+                assert!(found == least, "{found:?} {least:?}");
+                assert!(n < 100 || looked < n / 2, "{looked}");
+            }
+        }
+    }
+}

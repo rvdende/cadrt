@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Where curves and surfaces meet.
 
 #![targets("x86_64-linux")]
 
@@ -18,7 +17,6 @@ pub use trace::Pair;
 use geom::V3;
 use numeric::{cheb::Rule, Tol};
 
-/// What every search needs: the model's tolerances and a rule of interpolation.
 #[derive(Drop)]
 pub struct Search {
     pub tol: Tol,

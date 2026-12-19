@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Searches on spline curves.
 
 use numeric::{EPSILON, Elementary, HALF, INFINITY, Real, ZERO, real};
-use geom::V3;
+use geom::{Tree, V3};
 use nurbs::BCurve;
+use std::ops::Deref;
 
-/// Newton's method for the foot of `p` on the curve, from `guess`, kept within the curve.
 pub fn foot(c: &BCurve, p: V3, guess: Real) -> Real {
     let [a, b] = c.range();
     let mut t = guess.max(a).min(b);
@@ -16,7 +15,6 @@ pub fn foot(c: &BCurve, p: V3, guess: Real) -> Real {
         let slope = d.dot(j[1]);
         let mut bend = j[1].norm2() + d.dot(j[2]);
         if !(bend > 0.0) {
-            // Not a valley here: Gauss and Newton's step always goes down.
             bend = j[1].norm2();
         }
         if bend == 0.0 {
@@ -24,7 +22,6 @@ pub fn foot(c: &BCurve, p: V3, guess: Real) -> Real {
         }
         let next = (t - slope / bend).max(a).min(b);
         let step = (next - t).abs();
-        // Steps shrink as squares until only rounding moves them.
         if step >= last || step <= EPSILON * (b - a) {
             return if step < last { next } else { t };
         }
@@ -33,45 +30,56 @@ pub fn foot(c: &BCurve, p: V3, guess: Real) -> Real {
     }
 }
 
-/// The parameter in `[a, b]` of the curve's point nearest to `p`.
-///
-/// Between two knots the distance from `p` is least at an end or where its square's derivative is nought. That is a
-/// polynomial, all of whose roots we find. Pieces whose control points' box is farther away than the best so far are
-/// passed over.
-pub fn nearest(c: &BCurve, p: V3, a: Real, b: Real) -> Real {
-    let mut ends = vec![a];
-    for k in c.breaks() {
-        if k > a && k < b {
-            ends.push(k);
-        }
+#[derive(Drop)]
+pub struct Strand {
+    c: BCurve,
+    tree: Tree<[Real; 2]>,
+}
+
+impl Deref for Strand {
+    type Target = BCurve;
+
+    fn deref(&self) -> &BCurve {
+        &self.c
     }
-    ends.push(b);
-    let mut best = (a, INFINITY);
-    let better = |t: Real, best: &mut (Real, Real)| {
-        let d = c.point(t).dist(p);
-        if d < best.1 {
-            *best = (t, d);
-        }
-    };
-    let mut order: Vec<(Real, Real, Real)> = Vec::with_capacity(ends.len());
-    for w in ends.windows(2) {
-        order.push((c.bounds(w[0], w[1]).dist2(p).sqrt(), w[0], w[1]));
+}
+
+impl Strand {
+    pub fn new(c: BCurve) -> Strand {
+        let tree = Tree::new(c.breaks().windows(2).map(|w| (c.bounds(w[0], w[1]), [w[0], w[1]])).collect());
+        Strand { c, tree }
     }
-    order.sort_by(|x, y| x.0.total_cmp(&y.0));
-    better(b, &mut best);
-    for (gap, lo, hi) in order {
-        if gap >= best.1 {
-            break;
-        }
-        better(lo, &mut best);
-        for t in feet(&c.between(lo, hi), p) {
-            let t = foot(c, p, lo + (hi - lo) * t);
-            if t >= a && t <= b {
-                better(t, &mut best);
+
+    /// The parameter in `[a, b]` of the curve's point nearest to `p`.
+    ///
+    /// Between two knots the distance from `p` is least at an end or where its square's derivative is nought. That is a
+    /// polynomial, all of whose roots we find. Stretches whose box is farther away than the best so far are passed over.
+    pub fn nearest(&self, p: V3, a: Real, b: Real) -> Real {
+        let gap = |t: Real| self.c.point(t).dist2(p);
+        let mut best = (a, gap(a));
+        let better = |t: Real, best: &mut (Real, Real)| {
+            let d = gap(t);
+            if d < best.1 {
+                *best = (t, d);
+            }
+        };
+        better(b, &mut best);
+        let mut near = self.tree.near(p);
+        while let Some([lo, hi]) = near.next(best.1) {
+            let (lo, hi) = (lo.max(a), hi.min(b));
+            if !(lo < hi) {
+                continue;
+            }
+            better(lo, &mut best);
+            for t in feet(&self.c.between(lo, hi), p) {
+                let t = foot(&self.c, p, lo + (hi - lo) * t);
+                if t >= a && t <= b {
+                    better(t, &mut best);
+                }
             }
         }
+        best.0
     }
-    best.0
 }
 
 /// Where in [0, 1] the distance from `p` to a curve with no inner knots may be least: with `D = P - p w` the square is
@@ -94,7 +102,6 @@ fn feet(c: &BCurve, p: V3) -> Vec<Real> {
         let (a, b) = (product(&slope, &w), product(&sum(&|d| product(d, d)), &derivative(&w)));
         slope = a.iter().zip(&b).map(|(x, y)| x - y).collect();
     }
-    // About a point as far from all of the curve there is nothing but rounding.
     let heavy = w.iter().fold(ZERO, |m: Real, x| m.max(*x));
     let far = c.points.iter().map(|h| nurbs::drop(*h).dist(p)).fold(ZERO, Real::max);
     let long: Real = c.points.windows(2).map(|q| nurbs::drop(q[0]).dist(nurbs::drop(q[1]))).fold(ZERO, |a, b| a + b);
@@ -129,7 +136,6 @@ pub fn sample(c: &BCurve, a: Real, b: Real, sag: Real) -> Vec<Real> {
     out
 }
 
-/// The distance from `x` to the segment from `p` to `q`.
 pub fn off(x: V3, p: V3, q: V3) -> Real {
     let d = q - p;
     let l = d.norm2();

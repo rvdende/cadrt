@@ -6,13 +6,10 @@ use geom::{Affine, Frame, V3};
 use nurbs::{lift, skin_fit, BSurface, Section, H};
 use shape::{revolved, Curve, Surface, TURN};
 
-/// A motion: where an affine map has got to at `t`, and its first two derivatives.
 pub type Motion<'a> = dyn Fn(Real) -> [Affine; 3] + 'a;
 
-/// What a path sweeps, where that is known to be one of the round kinds.
 pub type Known<'a> = dyn Fn(&Path) -> Option<Surface> + 'a;
 
-/// The region slid along a vector.
 pub fn extrude(w: &Wire, by: V3) -> Made<Body> {
     let rise = by.dot(w.frame.z);
     if rise.abs() <= w.tol().merge {
@@ -22,7 +19,6 @@ pub fn extrude(w: &Wire, by: V3) -> Made<Body> {
     ruled(&w, &w.moved(&Affine::shift(by)))
 }
 
-/// The straight lines between a region and an image of it, path for path.
 pub fn loft(first: &Wire, last: &Wire) -> Made<Body> {
     let matched = first.loops.len() == last.loops.len()
         && first.loops.iter().zip(&last.loops).all(|(a, b)| a.len() == b.len());
@@ -50,13 +46,11 @@ fn ruled(w: &Wire, top: &Wire) -> Made<Body> {
     .body()
 }
 
-/// The surface of the lines between two curves, at like parts of their ranges.
 fn between(p: &Path, q: &Path, tol: Real) -> Surface {
     let (a, b) = (p.from(), p.to());
     let (c, d) = (q.from(), q.to());
     match (&p.curve, &q.curve) {
         (Curve::Line { .. }, Curve::Line { .. }) => {
-            // Flat where the four corners are.
             let n = (b - a).cross(c - a).unit();
             if (d - a).dot(n).abs() <= tol {
                 return Surface::Plane(Frame::toward(a, n, b - a));
@@ -77,7 +71,6 @@ fn between(p: &Path, q: &Path, tol: Real) -> Surface {
     }
     let (x, y) = (p.curve.to_spline(p.range[0], p.range[1]), q.curve.to_spline(q.range[0], q.range[1]));
     let x = x.over(0.0, 1.0);
-    // An image of a path under an affine map has the same degree and knots, whatever its points.
     let y = if y.degree == x.degree && y.points.len() == x.points.len() { y.over(0.0, 1.0) } else { alike(&x, &y) };
     let mut points = Vec::with_capacity(2 * x.points.len());
     for (h, k) in x.points.iter().zip(&y.points) {
@@ -97,9 +90,6 @@ fn alike(x: &nurbs::BCurve, y: &nurbs::BCurve) -> nurbs::BCurve {
     y.written(x.degree.max(y.degree), &x.knots)
 }
 
-/// The region turned right-handed about the line through `axis`'s origin along its z.
-///
-/// The region lies in a plane that holds the axis, and does not cross it.
 pub fn revolve(w: &Wire, axis: &Frame, angle: Real) -> Made<Body> {
     if !(angle > 0.0 && angle <= TURN * (ONE + Real::new(4.0) * EPSILON)) {
         return invalid("the angle is not between nought and a whole turn");
@@ -110,7 +100,6 @@ pub fn revolve(w: &Wire, axis: &Frame, angle: Real) -> Made<Body> {
     if !flat {
         return invalid("the axis is not in the profile's plane");
     }
-    // Out from the axis toward the region.
     let middle = w.bounds().middle() - axis.o;
     let x = (middle - axis.z * middle.dot(axis.z)).unit();
     let f = Frame::toward(axis.o, axis.z, x);
@@ -123,7 +112,6 @@ pub fn revolve(w: &Wire, axis: &Frame, angle: Real) -> Made<Body> {
     }
     let round = angle >= TURN * (ONE - Real::new(4.0) * EPSILON);
     let w = w.halved();
-    // The region starts out along y.
     let w = if w.frame.z.dot(f.y) < 0.0 { w.reversed() } else { w };
     let turn = Affine::turn(f.o, f.z, angle);
     let rail = |p: &Path| {
@@ -140,7 +128,6 @@ pub fn revolve(w: &Wire, axis: &Frame, angle: Real) -> Made<Body> {
     Tube { first: w.loops, last, rails, sides, caps: [cap, capped], outer: w.outer }.body()
 }
 
-/// What a curve in the frame's xz plane sweeps as it turns about z: one of the round kinds where it is one.
 pub fn spun(p: &Path, f: &Frame, angle: Real, tol: Real) -> Option<Surface> {
     let (a, b) = (f.local(p.from()), f.local(p.to()));
     match &p.curve {
@@ -166,8 +153,6 @@ pub fn spun(p: &Path, f: &Frame, angle: Real, tol: Real) -> Option<Surface> {
     }
 }
 
-/// The region carried by a motion over `breaks`, at which the motion may be less than smooth. The sides are fitted to
-/// within the model's tolerance, but for those that `known` has.
 pub fn carried(w: &Wire, breaks: &[Real], motion: &Motion, known: &Known, tol: Real) -> Made<Body> {
     let (start, end) = (breaks[0], breaks[breaks.len() - 1]);
     let first = motion(start)[0];
@@ -210,14 +195,12 @@ pub fn carried(w: &Wire, breaks: &[Real], motion: &Motion, known: &Known, tol: R
     Tube { first: low.loops, last: Some(high.loops), rails, sides, caps, outer: w.outer }.body()
 }
 
-/// How fast a region in motion goes the way its frame looks, at the corner where that is most.
 fn ahead(w: &Wire, m: &[Affine; 3]) -> Real {
     let z = m[0].normal(w.frame.z);
     let speed = |p: V3| (m[1].vector(p) + m[1].t).dot(z);
     w.loops.iter().flatten().map(|p| speed(p.from())).fold(ZERO, |a, b| if b.abs() > a.abs() { b } else { a })
 }
 
-/// A homogeneous point's path under a motion, with its first two derivatives.
 fn carry(m: &[Affine; 3], h: H) -> [H; 3] {
     let p = geom::v3(h[0], h[1], h[2]);
     let at = |k: usize| {
@@ -227,7 +210,6 @@ fn carry(m: &[Affine; 3], h: H) -> [H; 3] {
     [at(0), at(1), at(2)]
 }
 
-/// The region turned about the axis while it rises `rise` for each radian.
 pub fn screw(w: &Wire, axis: &Frame, rise: Real, angle: Real) -> Made<Body> {
     if !(angle > 0.0) {
         return invalid("the angle is not above nought");
@@ -238,7 +220,6 @@ pub fn screw(w: &Wire, axis: &Frame, rise: Real, angle: Real) -> Made<Body> {
         let rate = |m: &Affine| Affine { x: spin(m.x), y: spin(m.y), z: spin(m.z), t: spin(m.t - axis.o) };
         let about = Affine { t: turn.t, ..turn };
         let d = rate(&about);
-        // The turn's own centre moves with it, so its shift turns about the axis's origin.
         let d2 = Affine { x: spin(d.x), y: spin(d.y), z: spin(d.z), t: spin(d.t) };
         [
             Affine { t: about.t + axis.z * (rise * t), ..about },
@@ -250,7 +231,6 @@ pub fn screw(w: &Wire, axis: &Frame, rise: Real, angle: Real) -> Made<Body> {
     let far = b.corners().iter().map(|&p| axis.local(p)).map(|q| q.x.hypot(q.y)).fold(ZERO, Real::max);
     let size = (TWO * far).hypot(rise.abs() * angle + b.diagonal());
     let tol = numeric::Tol::of(size, b.reach() + size).fit;
-    // A line along the axis stays on a cylinder.
     let known = |p: &Path| {
         let (a, b) = (axis.local(p.from()), axis.local(p.to()));
         let along = p.curve.is_line() && (a.x - b.x).hypot(a.y - b.y) <= tol;

@@ -9,15 +9,12 @@ use geom::{Affine, V3};
 use meet::Search;
 use shape::Surface;
 
-/// What becomes of a face.
 #[derive(Clone, Drop)]
 pub enum Change {
     Gone,
-    /// It lies on this surface, whose normal points the same way out as that of the face's own.
     To(Surface),
 }
 
-/// The side of a surface that the solid is on beside some of its faces, before and after.
 #[derive(Drop)]
 struct Half {
     flip: bool,
@@ -39,7 +36,6 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
     for (i, c) in changes {
         *what.get_mut(*i).ok_or_else(|| Refusal::Invalid("no such face".to_string()))? = Some(c);
     }
-    // The faces changed and all that touch them.
     let corners = |i: usize| {
         let uses = body.faces()[i].loops.iter().flatten();
         uses.flat_map(|u| body.edges()[u.edge].ends).collect::<std::collections::BTreeSet<usize>>()
@@ -72,7 +68,6 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
         }
     }
 
-    // Where one of these faces runs smoothly into another, before and after.
     let mut fences: Vec<(Fence, Option<Fence>)> = Vec::new();
     for (e, [f, g]) in body.edges().iter().zip(body.sides()) {
         if of[f] == usize::MAX || of[g] == usize::MAX || of[f] == of[g] {
@@ -88,7 +83,6 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
         fences.push((old, new));
     }
 
-    // What is beside each of the faces, in each of the parts that the others' surfaces cut it into.
     let mut own = body.parts(&active);
     let mut group = vec![0; active.len()];
     for h in &halves {
@@ -141,7 +135,6 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
     })
 }
 
-/// Whether the points just before `p` along `n`, or just behind it, are on the inner side of a surface.
 fn inner(s: &Surface, flip: bool, p: V3, n: V3, front: bool, merge: Real) -> bool {
     // A free-form surface has a side as far as its own tangent planes tell one: run on past its edges, its polynomials
     // turn anywhere.
@@ -155,12 +148,10 @@ fn inner(s: &Surface, flip: bool, p: V3, n: V3, front: bool, merge: Real) -> boo
     (out != front) != flip
 }
 
-/// The solid without those faces.
 pub fn delete(body: &Body, faces: &[usize]) -> Made<Body> {
     change(body, &faces.iter().map(|&i| (i, Change::Gone)).collect::<Vec<_>>())
 }
 
-/// The solid with those faces moved.
 pub fn move_faces(body: &Body, faces: &[usize], m: &Affine) -> Made<Body> {
     let to = |&i: &usize| {
         let r = body.region(i);
@@ -170,7 +161,6 @@ pub fn move_faces(body: &Body, faces: &[usize], m: &Affine) -> Made<Body> {
     change(body, &faces.iter().map(to).collect::<Vec<_>>())
 }
 
-/// The solid with those faces on other surfaces, whichever way those look.
 pub fn replace(body: &Body, faces: &[(usize, Surface)]) -> Made<Body> {
     let mut all = Vec::with_capacity(faces.len());
     let mut body = body.clone();
@@ -187,7 +177,6 @@ pub fn replace(body: &Body, faces: &[(usize, Surface)]) -> Made<Body> {
     change(&body, &all)
 }
 
-/// The same solid with a face's surface turned over.
 fn turned(body: &Body, face: usize) -> Made<Body> {
     let mut faces = body.faces().to_vec();
     let Surface::Plane(f) = &faces[face].surface else {
@@ -198,8 +187,6 @@ fn turned(body: &Body, face: usize) -> Made<Body> {
     Ok(Body::new(body.vertices().to_vec(), body.edges().to_vec(), faces)?)
 }
 
-/// The solid with each of those faces moved out of it by a distance, or where that is below nought into it, and the
-/// faces extended until they meet. A round face moved by more than its radius is gone.
 pub fn push(body: &Body, faces: &[(usize, Real)]) -> Made<Body> {
     let mut all = Vec::with_capacity(faces.len());
     for &(i, d) in faces {

@@ -2,7 +2,6 @@
 use numeric::{INFINITY, Real, ZERO};
 use crate::{v3, Affine, V3};
 
-/// A box along the axes. The empty one has its corners the wrong way round.
 #[derive(Clone, Copy)]
 pub struct Bounds {
     pub lo: V3,
@@ -61,7 +60,6 @@ impl Bounds {
         (self.lo + self.hi) * 0.5
     }
 
-    /// The size of its largest coordinate.
     pub fn reach(&self) -> Real {
         if self.is_empty() { ZERO } else { self.lo.largest().max(self.hi.largest()) }
     }
@@ -80,7 +78,6 @@ impl Bounds {
         ]
     }
 
-    /// A box round where the map takes this one.
     pub fn moved(&self, m: &Affine) -> Bounds {
         if self.is_empty() {
             return *self;
@@ -88,14 +85,12 @@ impl Bounds {
         Bounds::of(&self.corners().map(|p| m.point(p)))
     }
 
-    /// The distance from a point to the box, squared.
     pub fn dist2(&self, p: V3) -> Real {
         let gap = |x: Real, lo: Real, hi: Real| (lo - x).max(x - hi).max(0.0);
         let d = v3(gap(p.x, self.lo.x, self.hi.x), gap(p.y, self.lo.y, self.hi.y), gap(p.z, self.lo.z, self.hi.z));
         d.norm2()
     }
 
-    /// Whether the ray from `o` along `d` passes through the box, `inv` holding the reciprocals of `d`'s parts.
     pub fn hit(&self, o: V3, inv: V3) -> bool {
         let (mut near, mut far) = (ZERO, INFINITY);
         for i in 0..3 {

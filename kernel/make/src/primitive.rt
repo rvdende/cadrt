@@ -4,7 +4,6 @@ use crate::{arc, circle, extrude, invalid, line, polygon, rectangle, revolve, Ma
 use brep::Body;
 use geom::{v2, Frame};
 
-/// The box from the frame's origin to `size` along its axes.
 pub fn block(f: &Frame, size: [Real; 3]) -> Made<Body> {
     if size.iter().any(|s| !(*s > 0.0)) {
         return invalid("a side is not above nought");
@@ -13,7 +12,6 @@ pub fn block(f: &Frame, size: [Real; 3]) -> Made<Body> {
     extrude(&Wire::on(f, vec![rectangle(v2(0.0, 0.0), v2(a, b))])?, f.z * c)
 }
 
-/// The cylinder that stands on the frame's xy plane about its z.
 pub fn cylinder(f: &Frame, radius: Real, height: Real) -> Made<Body> {
     if !(radius > 0.0 && height > 0.0) {
         return invalid("the cylinder has no inside");
@@ -21,12 +19,10 @@ pub fn cylinder(f: &Frame, radius: Real, height: Real) -> Made<Body> {
     extrude(&Wire::on(f, vec![circle(v2(0.0, 0.0), radius)])?, f.z * height)
 }
 
-/// The plane through the frame's z and x, whose y is the frame's z.
 fn meridian(f: &Frame) -> Frame {
     Frame { o: f.o, x: f.x, y: f.z, z: -f.y }
 }
 
-/// The frustum with these radii at the frame's xy plane and `height` above it.
 pub fn cone(f: &Frame, bottom: Real, top: Real, height: Real) -> Made<Body> {
     if !(bottom >= 0.0 && top >= 0.0 && bottom + top > 0.0 && height > 0.0) {
         return invalid("the cone has no inside");
@@ -54,8 +50,6 @@ pub fn ball(f: &Frame, radius: Real) -> Made<Body> {
     revolve(&Wire::on(&m, vec![half])?, f, TWO * PI)
 }
 
-/// The ring whose tube of radius `minor` runs round the frame's z at `major` from it. A tube that reaches the axis or
-/// past it fills what it goes round.
 pub fn torus(f: &Frame, major: Real, minor: Real) -> Made<Body> {
     if !(minor > 0.0 && major > 0.0) {
         return invalid("a radius of the torus is not above nought");
@@ -65,7 +59,6 @@ pub fn torus(f: &Frame, major: Real, minor: Real) -> Made<Body> {
     if major > minor {
         return revolve(&Wire::on(&m, vec![circle(tube, minor)])?, f, TWO * PI);
     }
-    // The part of the tube's circle on the near side of the axis, closed by the axis.
     let up = ((minor - major) * (minor + major)).sqrt();
     let turn = up.atan2(-major);
     let mut half = vec![arc(tube, minor, -turn, TWO * turn)];
@@ -85,7 +78,6 @@ mod tests {
         let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
         let faces = |b: Made<Body>| {
             let b = b.unwrap();
-            // Each face's inside point looks out.
             (b.faces().len(), b.edges().len(), b.vertices().len())
         };
         assert_eq!(faces(block(&f, [1.0, 2.0, 3.0])), (6, 12, 8));

@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Smooth functions as polynomials: interpolated at Chebyshev's points, halved until that is close, and kept by their
-//! Bernstein coefficients, between whose least and greatest the polynomial lies.
 
 use crate::real::{Elementary, HALF, INFINITY, ONE, PI, Real, TWO, ZERO, real};
 use crate::{roots, solve};
@@ -13,30 +11,23 @@ const N: usize = DEGREE + 1;
 /// past the root of the rounding its parameter can no longer be told apart.
 const LEAST: Real = 1.4901161193847656e-8; // 2⁻²⁶
 
-/// Interpolation on [0, 1].
 #[derive(Clone, Drop)]
 pub struct Rule {
     pub nodes: Vec<Real>,
-    /// Rows that take values at the nodes to Bernstein coefficients.
     bernstein: Vec<Vec<Real>>,
-    /// Rows that take them to the last two Chebyshev coefficients, whose size says how well the polynomial has settled.
     tail: [Vec<Real>; 2],
 }
 
-/// A polynomial over a stretch, by its Bernstein coefficients.
 #[derive(Clone, Drop)]
 pub struct Piece {
     pub range: [Real; 2],
     pub c: Vec<Real>,
 }
 
-/// A stretch on which a function is nought to within a tolerance.
 #[derive(Clone, Copy)]
 pub struct Contact {
     pub range: [Real; 2],
-    /// Where it is nought, or if it nowhere is, where it is nearest.
     pub at: Real,
-    /// Its sign just before and just after. Nought where the function ends there.
     pub signs: [Real; 2],
 }
 
@@ -46,7 +37,6 @@ impl Rule {
         let nodes: Vec<Real> = (0..N).map(|i| HALF - HALF * angle(i).cos()).collect();
         let mut bernstein = vec![vec![ZERO; N]; N];
         for i in 0..N {
-            // The coefficients of the polynomial that is 1 at this node and nought at the others.
             let mut a = Vec::with_capacity(N * N);
             for &x in &nodes {
                 let mut c = ONE;
@@ -98,8 +88,6 @@ impl Piece {
     }
 }
 
-/// Polynomials within `fit` of `f` between the breaks, at which it may have corners. Stretches for which `skip` holds
-/// are left out. Where `f` is not a number the stretch is halved.
 pub fn pieces(
     rule: &Rule,
     breaks: &[Real],
@@ -129,10 +117,8 @@ pub fn pieces(
     out
 }
 
-/// The stretches on which the function is within `tol` of nought, rising.
 pub fn contacts(pieces: &[Piece], tol: Real) -> Vec<Contact> {
     let mut out: Vec<Contact> = Vec::new();
-    // The sign of the stretch just before, and where it ended.
     let mut before: Option<(Real, Real)> = None;
     for p in pieces {
         let joined = before.is_some_and(|b| b.1 == p.range[0]);
@@ -192,7 +178,6 @@ pub fn contacts(pieces: &[Piece], tol: Real) -> Vec<Contact> {
     out
 }
 
-/// Where between two places of a piece the polynomial is nearest to nought, and how near.
 fn least(p: &Piece, a: Real, b: Real) -> (Real, Real) {
     let slope = roots::derivative(&p.c);
     let mut best = (p.at(HALF * (a + b)), INFINITY);
@@ -207,69 +192,76 @@ fn least(p: &Piece, a: Real, b: Real) -> (Real, Real) {
     best
 }
 
-/// A polynomial in two variables over a rectangle, by its Bernstein coefficients, those of the second variable together.
-#[derive(Clone, Drop)]
+#[derive(Clone, Copy)]
 struct Cell {
     u: [Real; 2],
     v: [Real; 2],
     n: usize,
     m: usize,
-    c: Vec<Real>,
+    c: [[Real; N]; N],
 }
 
 impl Cell {
     fn swapped(&self) -> Cell {
-        let mut c = Vec::with_capacity(self.c.len());
-        for j in 0..self.m {
-            for i in 0..self.n {
-                c.push(self.c[i * self.m + j]);
+        let mut c = [[ZERO; N]; N];
+        for i in 0..self.n {
+            for j in 0..self.m {
+                c[j][i] = self.c[i][j];
             }
         }
         Cell { u: self.v, v: self.u, n: self.m, m: self.n, c }
     }
 
-    /// The derivative by the first variable, in units of the rectangle.
     fn slope(&self) -> Cell {
         let k = real(self.n - 1);
-        let mut c = Vec::with_capacity((self.n - 1) * self.m);
-        for i in 0..self.n - 1 {
+        let mut out = *self;
+        out.n = self.n - 1;
+        for i in 0..out.n {
             for j in 0..self.m {
-                c.push((self.c[(i + 1) * self.m + j] - self.c[i * self.m + j]) * k);
+                out.c[i][j] = (self.c[i + 1][j] - self.c[i][j]) * k;
             }
         }
-        Cell { n: self.n - 1, c, ..self.clone() }
+        out
     }
 
     fn halves(&self) -> [Cell; 2] {
-        let mut lo = self.c.clone();
-        let mut hi = self.c.clone();
-        for j in 0..self.m {
-            let line: Vec<Real> = (0..self.n).map(|i| self.c[i * self.m + j]).collect();
-            let (a, b) = roots::halve(&line);
-            for i in 0..self.n {
-                lo[i * self.m + j] = a[i];
-                hi[i * self.m + j] = b[i];
-            }
-        }
         let mid = HALF * (self.u[0] + self.u[1]);
-        [Cell { u: [self.u[0], mid], c: lo, ..self.clone() }, Cell { u: [mid, self.u[1]], c: hi, ..self.clone() }]
+        let (mut lo, mut hi) = (*self, *self);
+        lo.u[1] = mid;
+        hi.u[0] = mid;
+        for k in 1..self.n {
+            for i in 0..self.n - k {
+                for j in 0..self.m {
+                    hi.c[i][j] = HALF * (hi.c[i][j] + hi.c[i + 1][j]);
+                }
+            }
+            lo.c[k] = hi.c[0];
+        }
+        [lo, hi]
     }
 
-    /// All coefficients are beyond `tol` on one side of nought.
+    fn row(&self, i: usize) -> &[Real] {
+        &self.c[i][..self.m]
+    }
+
+    fn all(&self, f: &dyn Fn(Real) -> bool) -> bool {
+        (0..self.n).all(|i| self.row(i).iter().all(|&x| f(x)))
+    }
+
     fn clear(&self, tol: Real) -> bool {
-        self.c.iter().all(|&x| x > tol) || self.c.iter().all(|&x| x < -tol)
+        self.all(&|x| x > tol) || self.all(&|x| x < -tol)
     }
 
-    /// Where the polynomial is nought, to within `tol`, all along a line across at one place `r` of the second variable:
-    /// that place, and the polynomial over `v - r`.
     fn without_line(&self, tol: Real) -> Option<(Real, Cell)> {
         let m = self.m - 1;
         if m == 0 {
             return None;
         }
-        let r = roots::bernstein(&self.c[..self.m], 0.0).into_iter().find(|&r| self.across(r).iter().all(|x| x.abs() <= tol))?;
-        let mut c = Vec::with_capacity(self.n * m);
-        for line in self.c.chunks(self.m) {
+        let r = roots::bernstein(self.row(0), 0.0).into_iter().find(|&r| self.across(r).iter().all(|x| x.abs() <= tol))?;
+        let mut out = *self;
+        out.m = m;
+        for i in 0..self.n {
+            let line = self.row(i);
             // v - r is (1 - r) v - r (1 - v), so the coefficients, each times its binomial, follow from one another. We
             // start from the end that divides by the greater.
             let mut q = vec![ZERO; m];
@@ -289,19 +281,17 @@ impl Cell {
                 }
             }
             for j in 0..m {
-                c.push(q[j] * real(m) / (binomials[j] * real(m - j)));
+                out.c[i][j] = q[j] * real(m) / (binomials[j] * real(m - j));
             }
         }
-        Some((r, Cell { m, c, ..self.clone() }))
+        Some((r, out))
     }
 
-    /// The polynomial in the first variable at a place of the second.
     fn across(&self, v: Real) -> Vec<Real> {
-        (0..self.n).map(|i| roots::value(&self.c[i * self.m..(i + 1) * self.m], v)).collect()
+        (0..self.n).map(|i| roots::value(self.row(i), v)).collect()
     }
 }
 
-/// A rectangle of a pair of parameters.
 pub type Rect = [[Real; 2]; 2];
 
 /// Places where the curve `f = 0` turns back in `v`, that is where `f` and its derivative by `u` are both nought, over
@@ -338,18 +328,17 @@ pub fn turns(
             if along + across <= fit || small {
                 if rows.iter().flatten().all(|x| x.is_finite()) {
                     let half: Vec<Vec<Real>> = rows.iter().map(|r| rule.coefficients(r)).collect();
-                    let mut c = vec![ZERO; N * N];
+                    let mut c = [[ZERO; N]; N];
                     for j in 0..N {
                         let line = rule.coefficients(&half.iter().map(|r| r[j]).collect::<Vec<Real>>());
                         for i in 0..N {
-                            c[i * N + j] = line[i];
+                            c[i][j] = line[i];
                         }
                     }
                     folds(rule, Cell { u, v, n: N, m: N, c }, tol, fit, &mut out);
                 }
                 continue;
             }
-            // Halved the way it is farther from a polynomial.
             if across >= along {
                 let mid = HALF * (u[0] + u[1]);
                 todo.push([[u[0], mid], v]);
@@ -364,14 +353,12 @@ pub fn turns(
     out
 }
 
-/// The greater, or infinity where one is no number.
 fn worse(a: Real, b: Real) -> Real {
     if b.is_nan() { INFINITY } else { a.max(b) }
 }
 
 fn folds(rule: &Rule, whole: Cell, tol: Real, fit: Real, out: &mut Vec<[Real; 2]>) {
     if let Some((r, rest)) = whole.without_line(fit) {
-        // A straight piece of the curve turns at each of its points. It crosses the rest where that meets it.
         for u in roots::bernstein(&rest.across(r), fit) {
             out.push([whole.u[0] + (whole.u[1] - whole.u[0]) * u, whole.v[0] + (whole.v[1] - whole.v[0]) * r]);
         }
@@ -393,8 +380,7 @@ fn folds(rule: &Rule, whole: Cell, tol: Real, fit: Real, out: &mut Vec<[Real; 2]
             valley(rule, &c, &slope, tol, fit, out);
             continue;
         }
-        // The value does not depend on u here: the curve runs straight across, and turns nowhere.
-        if slope.c.iter().all(|x| x.abs() <= fit) {
+        if slope.all(&|x| x.abs() <= fit) {
             continue;
         }
         let part = [(c.u[1] - c.u[0]) / least[0], (c.v[1] - c.v[0]) / least[1]];
@@ -417,10 +403,9 @@ fn folds(rule: &Rule, whole: Cell, tol: Real, fit: Real, out: &mut Vec<[Real; 2]
 /// The folds of a cell in which the second derivative by `u` has one sign. For each `v` there is at most one `u` where
 /// the first is nought, and the value there is a function of `v` alone, whose roots we take.
 fn valley(rule: &Rule, c: &Cell, slope: &Cell, tol: Real, fit: Real, out: &mut Vec<[Real; 2]>) {
-    let side = |i: usize| slope.c[i * slope.m..(i + 1) * slope.m].to_vec();
     let mut cuts = vec![ZERO];
-    for line in [side(0), side(slope.n - 1)] {
-        for t in roots::bernstein(&line, 0.0) {
+    for line in [slope.row(0), slope.row(slope.n - 1)] {
+        for t in roots::bernstein(line, 0.0) {
             cuts.push(t);
         }
     }
@@ -428,7 +413,6 @@ fn valley(rule: &Rule, c: &Cell, slope: &Cell, tol: Real, fit: Real, out: &mut V
     cuts.sort_by(|a, b| a.total_cmp(b));
     let foot = |v: Real| {
         let line = slope.across(v);
-        // At an end of the stretch the foot is on the cell's side, give or take a rounding.
         if line[0] * line[line.len() - 1] >= 0.0 {
             return if line[0].abs() <= line[line.len() - 1].abs() { ZERO } else { ONE };
         }
@@ -469,7 +453,6 @@ mod tests {
         for (c, x) in k.iter().zip([ZERO, pi, TWO * pi]) {
             assert!((c.at - x).abs() < 1e-12 && c.signs[0] * c.signs[1] == -1.0, "{c:?}");
         }
-        // A touch, and a stretch of nought.
         let g = |x: Real| if x < 2.0 { (x - 1.0).powi(2) } else { ONE - (x - 2.0) };
         let k = contacts(&pieces(&r, &[0.0, 2.0, 4.0], 1e-13, &|_, _| false, &g), 1e-12);
         assert_eq!(k.len(), 2, "{k:?}");
@@ -495,17 +478,13 @@ mod tests {
     fn loops_and_nodes() {
         let r = Rule::new();
         let on = |f: &dyn Fn(Real, Real) -> Real| turns(&r, &[[[-2.0, 2.1], [-2.0, 2.3]]], 1e-10, 1e-11, &|_| false, f);
-        // A tiny circle.
         let t = on(&|x, y| (x - 0.3).powi(2) + (y - 0.4).powi(2) - 1e-8);
         assert_eq!(t.len(), 2, "{t:?}");
         assert!(t.iter().all(|q| (q[0] - 0.3).abs() < 1e-8 && ((q[1] - 0.4).abs() - 1e-4).abs() < 1e-8), "{t:?}");
-        // A lemniscate's node and its two turns in y either side.
         let t = on(&|x, y| (x * x + y * y).powi(2) - TWO * (x * x - y * y));
         assert!(t.iter().any(|q| q[0].abs() < 1e-5 && q[1].abs() < 1e-5), "{t:?}");
         assert!(t.iter().filter(|q| q[1].abs() > 0.4).count() >= 4);
-        // Touching along a line.
         assert!(on(&|x, y| (x - Real::new(0.1) * y).powi(2)).is_empty());
-        // Nothing.
         assert!(on(&|x, y| ONE + x * x + y * y).is_empty());
     }
 }

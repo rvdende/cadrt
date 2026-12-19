@@ -8,8 +8,6 @@ use meet::{hits, sections, Field, Search};
 use shape::Curve;
 use std::collections::{BTreeSet, HashMap};
 
-/// Candidate faces, with edges of no face that the faces they lie in are to be cut along, and what is known of how they
-/// meet. What is known need not be found, and where faces touch it could not be found as well.
 #[derive(Drop)]
 pub struct Candidates<'a> {
     pub parts: &'a Parts,
@@ -17,7 +15,6 @@ pub struct Candidates<'a> {
     pub group: &'a [usize],
     /// So do these pairs, and in edges of either that lie in the other.
     pub touch: &'a [[usize; 2]],
-    /// Edges and the faces they lie in.
     pub lies: &'a [[usize; 2]],
 }
 
@@ -27,7 +24,6 @@ impl<'a> Candidates<'a> {
     }
 }
 
-/// A stretch of a curve that no other crosses.
 #[derive(Clone, Drop)]
 pub struct Piece {
     pub curve: Curve,
@@ -35,31 +31,25 @@ pub struct Piece {
     pub ends: [usize; 2],
 }
 
-/// A piece run one way.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Run {
     pub piece: usize,
     pub along: bool,
 }
 
-/// What the candidates are cut into.
 #[derive(Drop)]
 pub struct Arrangement {
     pub points: Vec<V3>,
     pub pieces: Vec<Piece>,
     pub faces: Vec<Cut>,
-    /// The faces' boxes.
     pub boxes: Vec<Bounds>,
-    /// Curves that could not be followed to their end.
     pub lost: usize,
 }
 
-/// A candidate face with everything drawn on it.
 #[derive(Drop)]
 pub struct Cut {
     pub region: Region,
     pub loops: Vec<Vec<Run>>,
-    /// The pieces that run inside it.
     pub inner: Vec<usize>,
 }
 
@@ -82,20 +72,17 @@ impl Run {
         Run { along: !self.along, ..self }
     }
 
-    /// The vertex where it starts (0) or ends (1).
     pub fn end(self, pieces: &[Piece], which: usize) -> usize {
         pieces[self.piece].ends[if self.along { which } else { 1 - which }]
     }
 }
 
-/// A curve on some faces, before it is cut.
 #[derive(Drop)]
 struct Line {
     curve: Curve,
     range: [Real; 2],
     ends: [usize; 2],
     bounds: Bounds,
-    /// The faces whose boundary it is part of, and those it may run inside of.
     edge_of: Vec<usize>,
     inside: Vec<usize>,
 }
@@ -118,7 +105,6 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
         })
         .collect();
     let mut regions = Vec::with_capacity(parts.faces.len());
-    // The vertices on each face, edges included.
     let mut on: Vec<BTreeSet<usize>> = Vec::with_capacity(parts.faces.len());
     for (i, f) in parts.faces.iter().enumerate() {
         let path = |u: &brep::Use| {
@@ -144,7 +130,6 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
     }
     let boxes: Vec<Bounds> = regions.iter().map(|r| r.bounds().grow(merge)).collect();
 
-    // Edges with faces.
     let edge_boxes: Vec<Bounds> = lines.iter().map(|l| l.bounds).collect();
     for (e, f) in pairs(&edge_boxes, &boxes) {
         if lines[e].edge_of.iter().any(|&g| g == f || apart(g, f)) || lines[e].inside.contains(&f) {
@@ -162,7 +147,6 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
             lines[e].inside.push(f);
         }
     }
-    // Edges that lie in a face, with its own edges and the others that lie in it.
     let drawn = lines.len();
     for e in 0..drawn {
         for f in lines[e].inside.clone() {
@@ -195,7 +179,6 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
         }
     }
 
-    // Faces with faces.
     let mut lost = 0;
     for (f, g) in pairs(&boxes, &boxes) {
         if f >= g || apart(f, g) {
@@ -222,7 +205,6 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
             lines.push(Line { curve: x.curve, range: x.range, ends, bounds, edge_of: Vec::new(), inside: vec![f, g] });
         }
     }
-    // Those curves with the faces of third groups.
     let new_boxes: Vec<Bounds> = lines[drawn..].iter().map(|l| l.bounds).collect();
     for (e, f) in pairs(&new_boxes, &boxes) {
         let e = e + drawn;
@@ -238,7 +220,6 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
         }
     }
 
-    // Each line is cut at every vertex of its faces that it passes.
     let mut pieces: Vec<Piece> = Vec::new();
     let mut known: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
     let mut runs: Vec<Vec<Run>> = Vec::with_capacity(lines.len());
@@ -304,14 +285,12 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
     Arrangement { points: points.all, pieces, faces: faces.into_iter().map(|f| f.0).collect(), boxes, lost }
 }
 
-/// The points where a line meets a face, and whether some of it lies in the face's surface.
 fn strike(l: &Line, r: &Region, within: &Bounds, s: &Search) -> (Vec<V3>, bool) {
     let h = hits(&l.curve, l.range, &Field::of(&r.surface), within, s);
     let near = |x: &V3| r.has(*x) != Side::Out || r.nearest_edge(*x).is_some_and(|e| e.0 <= s.tol.merge);
     (h.at.iter().map(|&t| l.curve.point(t)).filter(near).collect(), !h.along.is_empty())
 }
 
-/// The piece's number, that of one already there if it runs the same way between the same ends.
 fn number(p: Piece, pieces: &mut Vec<Piece>, known: &mut HashMap<[usize; 2], Vec<usize>>, merge: Real) -> Run {
     let key = [p.ends[0].min(p.ends[1]), p.ends[0].max(p.ends[1])];
     let mid = p.mid();

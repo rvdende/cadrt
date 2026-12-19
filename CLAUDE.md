@@ -28,6 +28,8 @@ never use magic numbers to get tests or cases to pass: no tolerance, step count,
 
 never special-case benchmark inputs (case names, specific dimensions, known answers).
 
+never add comments unless specifically requested. remove any comment that is not both accurate and critical to have.
+
 ## Compute
 Heavy work (the rattle bootstrap: 4–6 h on 12 cores / 32 GiB; full bench runs; proof checking) can be offloaded to
 gray: `ssh rouan@gray.local` (32 threads, 61 GB, shared with GitHub runners — never touch `gh-runner@*` / `job-*`

@@ -7,14 +7,12 @@ use nurbs::{BCurve, BSurface, H};
 use shape::{Curve, Surface};
 use std::fmt::Write;
 
-/// The file's records, numbered as they are made.
 #[derive(Drop)]
 struct File {
     text: String,
     last: usize,
 }
 
-/// The solid as a STEP file, in millimetres.
 pub fn write(b: &Body, name: &str) -> String {
     let mut f = File { text: String::new(), last: 0 };
     let name = clean(name);
@@ -79,7 +77,6 @@ pub fn write(b: &Body, name: &str) -> String {
     )
 }
 
-/// The records that say what product the shape is of.
 fn head(f: &mut File, name: &str) -> usize {
     let app = f.add("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
     f.add(&format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"));
@@ -127,7 +124,6 @@ impl File {
                 let g = self.placement(f);
                 self.add(&format!("ELLIPSE('',#{g},{},{})", real(*a), real(*b)))
             }
-            // Only the edge's own stretch, so that a reader need not find where on the curve it lies.
             Curve::Spline(s) => {
                 let s = if range == s.range() { s.clamp() } else { s.between(range[0], range[1]) };
                 self.spline_curve(&s)
@@ -166,7 +162,6 @@ impl File {
                 let g = self.placement(f);
                 self.add(&format!("CYLINDRICAL_SURFACE('',#{g},{})", real(*r)))
             }
-            // Placed at the apex, where its radius is nought.
             Surface::Cone { f, sin, cos } => {
                 let g = self.placement(f);
                 self.add(&format!("CONICAL_SURFACE('',#{g},0.,{})", real(sin.atan2(*cos))))
@@ -180,7 +175,6 @@ impl File {
                 if *major >= *minor {
                     return self.add(&format!("TOROIDAL_SURFACE('',#{g},{},{})", real(*major), real(*minor)));
                 }
-                // The tube crosses its axis: its part on the near side of it, or on the far side.
                 let outer = if *major >= 0.0 { ".T." } else { ".F." };
                 self.add(&format!(
                     "DEGENERATE_TOROIDAL_SURFACE('',#{g},{},{},{outer})",
@@ -214,7 +208,6 @@ impl File {
 
     fn face(&mut self, b: &Body, i: usize, edges: &[usize]) -> usize {
         let Face { surface, flip, loops } = &b.faces()[i];
-        // A ball is turned as its chart is, so that no edge passes a pole.
         let turned = if loops.is_empty() { None } else { Some(b.region(i).chart.surface.clone()) };
         let surface = match (surface, &turned) {
             (Surface::Sphere { .. }, Some(s)) => s,
@@ -231,7 +224,6 @@ impl File {
             bounds.push(self.add(&format!("FACE_BOUND('',#{l},.T.)")));
         }
         if let (true, Surface::Torus { f, major, minor }, Some(tip)) = (loops.is_empty(), surface, surface.tip()) {
-            // A tube that crosses its axis is bounded by its two points on it: an arc between them, run there and back.
             let c = Curve::Circle { f: Frame { o: f.o + f.x * *major, x: f.x, y: f.z, z: -f.y }, r: *minor };
             let ends = [-tip, tip].map(|t| {
                 let p = self.point(c.point(t));
@@ -243,7 +235,6 @@ impl File {
             let l = self.add(&format!("EDGE_LOOP('',{})", refs(&uses)));
             bounds.push(self.add(&format!("FACE_BOUND('',#{l},.T.)")));
         } else if loops.is_empty() {
-            // A face bounded by nothing has to be told so by a point of it.
             let r = b.region(i);
             let p = match surface {
                 Surface::Sphere { f, r } => f.o + f.z * *r,
@@ -260,7 +251,6 @@ impl File {
     }
 }
 
-/// Multiplicities and knots. The outer knots bear on nothing beyond what makes an end a point of the net.
 fn knots(all: &[Real], degree: usize) -> (String, String) {
     let mut copies: Vec<usize> = Vec::new();
     let mut values: Vec<Real> = Vec::new();
@@ -292,7 +282,6 @@ fn reals(list: impl Iterator<Item = Real> + Drop) -> String {
     format!("({})", all.join(","))
 }
 
-/// The shortest number that reads back as the same double, with the point that the format asks for.
 pub fn real(x: Real) -> String {
     let s = format!("{:?}", plain(x));
     match s.split_once('e') {
@@ -305,7 +294,6 @@ pub fn real(x: Real) -> String {
     }
 }
 
-/// A name without what would end a string in the file.
 fn clean(name: &str) -> String {
     name.chars().filter(|c| c.is_ascii() && !c.is_ascii_control() && *c != '\'' && *c != '\\').collect()
 }
@@ -322,7 +310,6 @@ mod tests {
         }
     }
 
-    /// Files for the bench's own reader, in the folder that CADRT_OUT names: each called by its volume and area.
     #[test]
     #[unconfined]
     fn files() {

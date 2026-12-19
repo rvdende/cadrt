@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The one way solids are made from others: cut candidate faces along every curve in which they meet, keep the regions
-//! that the wanted set has on one side only, and sew those.
 
 #![targets("x86_64-linux")]
 

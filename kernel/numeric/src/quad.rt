@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Gauss–Legendre quadrature.
 
 use crate::real::{EPSILON, Elementary, HALF, ONE, PI, Real, TWO, ZERO, real};
 
@@ -26,7 +25,6 @@ pub fn gauss(n: usize) -> Vec<(Real, Real)> {
     rule
 }
 
-/// Pₙ and its derivative.
 fn legendre(n: usize, x: Real) -> (Real, Real) {
     let (mut a, mut b) = (ONE, x);
     for k in 1..n {

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Real roots.
 
 use crate::real::{EPSILON, Elementary, HALF, MIN_POSITIVE, ONE, Real, TWO, ZERO, real};
 
-/// The real roots of `a x² + b x + c`, rising. Two equal roots are given once.
 pub fn quadratic(a: Real, b: Real, c: Real) -> Vec<Real> {
     if a == 0.0 {
         return if b == 0.0 { Vec::new() } else { vec![-c / b] };
@@ -79,7 +77,6 @@ fn changes(c: &[Real]) -> usize {
     n
 }
 
-/// The product of two polynomials in Bernstein form.
 pub fn product(a: &[Real], b: &[Real]) -> Vec<Real> {
     let (n, m) = (a.len() - 1, b.len() - 1);
     let (p, q, r) = (choose(n), choose(m), choose(n + m));
@@ -95,13 +92,11 @@ pub fn product(a: &[Real], b: &[Real]) -> Vec<Real> {
     out
 }
 
-/// The derivative of a polynomial in Bernstein form.
 pub fn derivative(c: &[Real]) -> Vec<Real> {
     let n = c.len() - 1;
     (0..n).map(|i| (c[i + 1] - c[i]) * real(n)).collect()
 }
 
-/// The binomial coefficients of `n`.
 fn choose(n: usize) -> Vec<Real> {
     let mut out = vec![ONE];
     for i in 0..n {
@@ -110,7 +105,6 @@ fn choose(n: usize) -> Vec<Real> {
     out
 }
 
-/// The polynomial with these Bernstein coefficients at `t`.
 pub fn value(c: &[Real], t: Real) -> Real {
     let mut b = c.to_vec();
     for k in 1..b.len() {
@@ -121,7 +115,6 @@ pub fn value(c: &[Real], t: Real) -> Real {
     b[0]
 }
 
-/// The coefficients of the same polynomial over each half.
 pub fn halve(c: &[Real]) -> (Vec<Real>, Vec<Real>) {
     let n = c.len();
     let mut b = c.to_vec();
@@ -196,7 +189,6 @@ mod tests {
 
     #[test]
     fn polynomials() {
-        // (t - 0.1)(t - 0.5)(t - 0.9): power to Bernstein by hand.
         let c = [-Real::new(0.045), Real::new(0.59), -Real::new(1.5), ONE];
         let b = [c[0], c[0] + c[1] / 3.0, c[0] + TWO * c[1] / Real::new(3.0) + c[2] / 3.0, c.iter().fold(ZERO, |a, b| a + b)];
         let r = bernstein(&b, 0.0);
@@ -204,7 +196,6 @@ mod tests {
         for (x, y) in r.iter().zip([Real::new(0.1), HALF, Real::new(0.9)]) {
             assert!((x - y).abs() < 1e-14);
         }
-        // (t - ½)² touches.
         assert_eq!(bernstein(&[0.25, -0.25, 0.25], 1e-16).len(), 1);
         let r = between(&|x| x * x - 2.0, 0.0, 2.0);
         assert!((r - TWO.sqrt()).abs() < 1e-15);

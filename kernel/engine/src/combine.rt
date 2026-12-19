@@ -5,7 +5,6 @@ use brep::{Body, Made, Parts};
 use geom::Bounds;
 use numeric::Tol;
 
-/// The points for which `rule` holds of what solids they are in.
 pub fn combine(bodies: &[&Body], rule: &dyn Fn(&[bool]) -> bool) -> Made<Body> {
     let all = Body::together(bodies);
     let bounds = bodies.iter().fold(Bounds::EMPTY, |b, x| b.join(&x.bounds()));
@@ -19,17 +18,14 @@ pub fn combine(bodies: &[&Body], rule: &dyn Fn(&[bool]) -> bool) -> Made<Body> {
     })
 }
 
-/// The points of any of them.
 pub fn join(bodies: &[&Body]) -> Made<Body> {
     combine(bodies, &|i| i.iter().any(|&x| x))
 }
 
-/// The points of all of them.
 pub fn common(bodies: &[&Body]) -> Made<Body> {
     combine(bodies, &|i| i.iter().all(|&x| x))
 }
 
-/// The first without the others.
 pub fn cut(body: &Body, tools: &[&Body]) -> Made<Body> {
     let mut all = vec![body];
     for t in tools {
@@ -59,27 +55,23 @@ mod tests {
     fn boxes() {
         let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
         let a = block(&f, [2.0, 2.0, 2.0]).unwrap();
-        // Corners that overlap.
         let b = block(&f.at(f.point(1.0, 1.0, 1.0)), [2.0, 2.0, 2.0]).unwrap();
         near(&join(&[&a, &b]), 15.0);
         near(&common(&[&a, &b]), 1.0);
         near(&cut(&a, &[&b]), 7.0);
         assert_eq!(shape(&cut(&a, &[&b]).unwrap()), (9, 21, 14));
         assert_eq!(shape(&common(&[&a, &b]).unwrap()), (6, 12, 8));
-        // Side by side, sharing a whole face: one box.
         let c = block(&f.at(f.point(2.0, 0.0, 0.0)), [2.0, 2.0, 2.0]).unwrap();
         let u = join(&[&a, &c]);
         near(&u, 16.0);
         assert_eq!(shape(&u.unwrap()), (6, 12, 8));
         assert!(common(&[&a, &c]).unwrap().is_empty());
         near(&cut(&a, &[&c]), 8.0);
-        // Touching along an edge only, and equal.
         let d = block(&f.at(f.point(2.0, 2.0, 0.0)), [2.0, 2.0, 2.0]).unwrap();
         near(&join(&[&a, &d]), 16.0);
         near(&join(&[&a, &a]), 8.0);
         near(&common(&[&a, &a]), 8.0);
         assert!(cut(&a, &[&a]).unwrap().is_empty());
-        // A slot through, a void, a notch flush with two faces.
         let slot = block(&f.at(f.point(0.5, 0.5, -1.0)), [1.0, 1.0, 4.0]).unwrap();
         near(&cut(&a, &[&slot]), 6.0);
         let void = block(&f.at(f.point(0.5, 0.5, 0.5)), [1.0, 1.0, 1.0]).unwrap();
@@ -98,22 +90,18 @@ mod tests {
         near(&cut(&a, &[&hole]), Real::new(64.0) - Real::new(4.0) * PI);
         assert_eq!(shape(&cut(&a, &[&hole]).unwrap()).0, 7);
         near(&common(&[&a, &hole]), Real::new(4.0) * PI);
-        // Two equal cylinders square to each other: Steinmetz's solid.
         let g = Frame { o: f.point(-1.0, 2.0, 2.0), x: f.y, y: f.z, z: f.x };
         let across = cylinder(&g, 1.0, 6.0).unwrap();
         near(&common(&[&hole, &across]), Real::new(16.0) / 3.0);
         near(&join(&[&hole, &across]), Real::new(12.0) * PI - Real::new(16.0) / 3.0);
-        // Half a ball, and a quarter ring.
         let b = ball(&f, 1.0).unwrap();
         near(&common(&[&a, &b]), PI / 6.0);
         let t = torus(&f, 2.0, 0.5).unwrap();
         near(&common(&[&a, &t]), TWO * PI * PI * TWO * Real::new(0.25) / 8.0);
-        // Two balls, and a ball with a hole drilled through.
         let c = ball(&f.at(f.point(1.0, 0.0, 0.0)), 1.0).unwrap();
         near(&common(&[&b, &c]), PI * Real::new(5.0) / 12.0);
         let drill = cylinder(&f.at(f.point(0.0, 0.0, -2.0)), 0.6, 4.0).unwrap();
         near(&cut(&b, &[&drill]), Real::new(4.0) / Real::new(3.0) * PI * Real::new(0.8).powi(3));
-        // A cylinder that touches the box's side from within.
         let touch = cylinder(&f.at(f.point(1.0, 2.0, -1.0)), 1.0, 6.0).unwrap();
         near(&cut(&a, &[&touch]), Real::new(64.0) - Real::new(4.0) * PI);
         near(&join(&[&a, &touch]), Real::new(64.0) + TWO * PI);

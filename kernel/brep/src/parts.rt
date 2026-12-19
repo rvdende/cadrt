@@ -4,7 +4,6 @@ use crate::{Body, Edge, Face, Fault, Path, Use};
 use geom::V3;
 use shape::{Curve, Surface};
 
-/// A boundary in the making.
 #[derive(Clone, Drop)]
 pub struct Parts {
     pub vertices: Vec<V3>,
@@ -27,7 +26,6 @@ impl Parts {
         self.edges.len() - 1
     }
 
-    /// A new edge for a path, and its run.
     pub fn path(&mut self, p: &Path, from: usize, to: usize) -> Use {
         let ends = if p.along { [from, to] } else { [to, from] };
         Use { edge: self.edge(p.curve.clone(), p.range, ends), along: p.along }
@@ -37,7 +35,6 @@ impl Parts {
         self.faces.push(Face { surface, flip, loops });
     }
 
-    /// The solid these bound, less the edges and vertices that nothing uses.
     pub fn body(self) -> Result<Body, Fault> {
         let mut edge = vec![usize::MAX; self.edges.len()];
         let mut vertex = vec![usize::MAX; self.vertices.len()];

@@ -54,14 +54,12 @@ impl Interval {
         Interval { lo: self.lo.min(other.lo), hi: self.hi.max(other.hi) }
     }
 
-    /// The members' squares. Tighter than `self * self`, which forgets that the factors are one number.
     pub fn square(self) -> Interval {
         let (a, b) = (self.lo * self.lo, self.hi * self.hi);
         let lo = if self.has_zero() { ZERO } else { down(a.min(b)).max(0.0) };
         Interval { lo, hi: up(a.max(b)) }
     }
 
-    /// The roots of the members that have one.
     pub fn sqrt(self) -> Interval {
         Interval { lo: down(self.lo.max(0.0).sqrt()).max(0.0), hi: up(self.hi.max(0.0).sqrt()) }
     }
@@ -114,7 +112,6 @@ mod tests {
         assert!(x.has_zero());
     }
 
-    /// Every member is a number, however large, so nought times any of them is nought.
     #[test]
     fn nought_times_any() {
         let x = Interval::point(ZERO) * Interval::new(-INFINITY, INFINITY);

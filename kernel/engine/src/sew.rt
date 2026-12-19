@@ -9,10 +9,8 @@ use numeric::Tol;
 use shape::{Curve, Surface};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-/// Joins the regions kept along the pieces they share.
 pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Body> {
     let faces = dissolve(a, kept, tol)?;
-    // Who runs each piece: the face, the loop and the place in it.
     let mut users: BTreeMap<usize, Vec<([usize; 3], bool)>> = BTreeMap::new();
     for (i, f) in faces.iter().enumerate() {
         for (j, l) in f.loops.iter().enumerate() {
@@ -70,7 +68,6 @@ fn couples(a: &Arrangement, faces: &[Kept], p: &Piece, users: Vec<([usize; 3], b
             let q = s.invert(x, None);
             let n = s.normal(q);
             let side = n.cross(way) * if along == face.flip { -ONE } else { ONE };
-            // Faces that leave the edge the same way part as they bend.
             let bent = side - n * (HALF * far * s.bend(q, side));
             (shape::wrap(bent.dot(f).atan2(bent.dot(e)), 0.0), u, along)
         })
@@ -79,7 +76,6 @@ fn couples(a: &Arrangement, faces: &[Kept], p: &Piece, users: Vec<([usize; 3], b
     let n = round.len();
     let mut out = Vec::new();
     for i in 0..n {
-        // Turning right-handed about the piece from a face that runs it backward leads into the solid.
         if !round[i].2 {
             let next = round[(i + 1) % n];
             if !next.2 {
@@ -91,7 +87,6 @@ fn couples(a: &Arrangement, faces: &[Kept], p: &Piece, users: Vec<([usize; 3], b
     Ok(out)
 }
 
-/// Joins regions of one surface that meet along a piece that nothing else uses.
 fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
     let mut users: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
     for (i, k) in kept.iter().enumerate() {
@@ -139,7 +134,6 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
         prune(&mut runs, &a.pieces);
         let surface = &a.faces[first.face].region.surface;
         let loops = trace(surface, first.flip, &runs, &a.pieces, &a.points)?;
-        // A face of a surface that closes both ways has to have a loop that goes round it, or no chart holds it.
         if surface.periods().iter().all(|p| p.is_some()) && !loops.iter().any(|l| goes_round(surface, l, &a.pieces)) {
             out.extend(members);
             continue;
@@ -153,7 +147,6 @@ fn goes_round(s: &Surface, l: &[Run], pieces: &[Piece]) -> bool {
     let mut points = Vec::new();
     for r in l {
         let p = &pieces[r.piece];
-        // Steps of less than half round, which is what can be followed.
         let mut t = p.curve.sample(p.range[0], p.range[1], p.bounds().diagonal() / 16.0);
         if !r.along {
             t.reverse();
@@ -163,7 +156,6 @@ fn goes_round(s: &Surface, l: &[Run], pieces: &[Piece]) -> bool {
     brep::winding(s, &points) != [ZERO, ZERO]
 }
 
-/// Takes away pieces that stick out into a region and end there.
 fn prune(runs: &mut Vec<Run>, pieces: &[Piece]) {
     loop {
         let mut leaving: HashMap<usize, usize> = HashMap::new();
@@ -190,7 +182,6 @@ fn find(root: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// Joins two edges that run on into each other at a vertex that has no others.
 fn straighten(parts: &mut Parts, tol: Tol) {
     let mut at: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for f in &parts.faces {
@@ -218,7 +209,6 @@ fn straighten(parts: &mut Parts, tol: Tol) {
             l.insert(i);
         }
         for l in parts.faces.iter_mut().flat_map(|f| f.loops.iter_mut()) {
-            // The two are next to each other in every loop that has them, and one use stands for both.
             if !l.iter().any(|u| u.edge == i) {
                 for u in l.iter_mut().filter(|u| u.edge == j) {
                     *u = Use { edge: i, along: u.along != turned };
@@ -229,14 +219,12 @@ fn straighten(parts: &mut Parts, tol: Tol) {
     }
 }
 
-/// The one edge that two make that meet at `v`, if they are of one curve, with whether the second runs against it.
 fn run_on(a: &Edge, b: &Edge, v: usize, tol: Tol) -> Option<(Edge, bool)> {
     let end = |e: &Edge| if e.ends[1] == v { 1 } else { 0 };
     let (p, q) = (end(a), end(b));
     let far = b.ends[1 - q];
     let x = b.at(b.range[1 - q]);
     let mid = b.at(b.mid());
-    // Where the second edge's far end comes on the first's curve.
     let t = match (&a.curve, &b.curve) {
         (Curve::Spline(c), Curve::Spline(d)) => {
             if !std::sync::Arc::ptr_eq(c, d) || a.range[p] != b.range[q] || p == q {
@@ -264,7 +252,6 @@ fn run_on(a: &Edge, b: &Edge, v: usize, tol: Tol) -> Option<(Edge, bool)> {
             if far == a.ends[1 - p] {
                 t = if p == 1 { a.range[0] + turn } else { a.range[1] - turn };
             }
-            // The middle of the second edge has to come between, or it runs back over the first.
             let between = if p == 1 { m > a.range[1] && m < t } else { m < a.range[0] && m > t };
             if !between || (t - a.range[1 - p]).abs() > turn * (ONE + EPSILON * 8.0) {
                 return None;

@@ -9,7 +9,6 @@ use std::collections::HashMap;
 /// The loops that runs make on a surface, each turning at every vertex as far to the left as it can, so that nothing is
 /// to the left of a loop but one region. `flip` says that left is as seen from below the surface.
 pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Run>>> {
-    // The ways out of each vertex: the runs that start there, and how they and those that end there lie about it.
     let mut out: HashMap<usize, Vec<(Real, usize)>> = HashMap::new();
     let reach = reach(runs, pieces);
     let heading = |r: Run, end: usize| {
@@ -38,7 +37,6 @@ pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], poin
             ring.push(runs[i]);
             let v = runs[i].end(pieces, 1);
             let back = heading(runs[i], 1);
-            // The first way out going clockwise from the way back. The way back itself comes last.
             let turn = |a: Real, j: usize| {
                 let t = shape::wrap(back - a, 0.0);
                 if runs[j] == runs[i].back() { shape::TURN } else { t }
@@ -66,7 +64,6 @@ fn reach(runs: &[Run], pieces: &[Piece]) -> HashMap<usize, Real> {
         let mut far = HALF * p.curve.length(p.range[0], p.range[1]);
         for end in 0..2 {
             let from = p.curve.tangent(p.range[end]);
-            // Straight to within a half of a right angle, a curve goes on outward.
             while !(0..4).all(|k| {
                 let t = at(p, end, far * real(k + 1) / 4.0);
                 p.curve.tangent(t).dot(from) >= HALF.sqrt()
@@ -82,7 +79,6 @@ fn reach(runs: &[Run], pieces: &[Piece]) -> HashMap<usize, Real> {
     out
 }
 
-/// The parameter about this far along a piece from one of its ends.
 fn at(p: &Piece, end: usize, far: Real) -> Real {
     let [a, b] = p.range;
     let speed = p.curve.jet(p.range[end], 1)[1].norm();
@@ -90,7 +86,6 @@ fn at(p: &Piece, end: usize, far: Real) -> Real {
     if end == 0 { a + part } else { b - part }
 }
 
-/// The piece's point at this distance from one of its ends.
 fn beside(p: &Piece, end: usize, far: Real) -> V3 {
     let o = p.curve.point(p.range[end]);
     let (a, b) = (p.range[end], HALF * (p.range[0] + p.range[1]));
@@ -105,7 +100,6 @@ pub fn paths(loops: &[Vec<Run>], pieces: &[Piece]) -> Vec<Vec<Path>> {
     loops.iter().map(|l| l.iter().map(|r| pieces[r.piece].path(r.along)).collect()).collect()
 }
 
-/// The regions that a face is cut into, each by its loops.
 pub fn split(f: &Cut, pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Vec<Run>>>> {
     if f.inner.is_empty() {
         return Ok(vec![f.loops.clone()]);
@@ -118,8 +112,6 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Vec<Run>>
     let loops = trace(&f.region.surface, f.region.flip, &runs, pieces, points)?;
     let all = f.region.with(paths(&loops, pieces));
     let area: Vec<Real> = (0..loops.len()).map(|i| all.enclosed(i)).collect();
-    // A loop with its region on the inner side starts one. The others are holes of the smallest of those round them, or
-    // on a ball bound what holds the chart's infinity.
     let mut regions: Vec<(Real, Vec<usize>)> = Vec::new();
     for (i, &a) in area.iter().enumerate() {
         if a > 0.0 {
@@ -148,8 +140,6 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Vec<Run>>
         if f.region.chart.closed() {
             regions.push((INFINITY, rest));
         } else if f.loops.is_empty() {
-            // On all of a torus the chart's outer rim is its inner one: what lies outside every loop is one with what is
-            // inside the innermost that goes round.
             let round = regions.iter_mut().filter(|r| all.circles(r.1[0]));
             match round.min_by(|a, b| a.0.total_cmp(&b.0)) {
                 Some(r) => r.1.extend(rest),
@@ -166,7 +156,6 @@ fn outer_of(loops: &[Vec<Run>], l: &[Run]) -> usize {
     loops.iter().position(|x| x == l).unwrap_or(0)
 }
 
-/// Whether two regions with the same edges are one.
 pub fn alike(a: &Region, b: &Region, inner: V3, merge: Real) -> bool {
     b.surface.off(inner, None) <= merge && b.has(inner) == Side::In && a.loops.len() == b.loops.len()
 }

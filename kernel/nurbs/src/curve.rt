@@ -4,7 +4,6 @@ use crate::basis::{basis, breaks, clamped, multiplicity, span, ANY, COMMON, DEGR
 use crate::{drop, lift, mix, H};
 use geom::{Affine, Bounds, V3};
 
-/// A curve's point and its first three derivatives.
 pub type Jet = [V3; 4];
 
 #[derive(Clone, Drop)]
@@ -15,8 +14,6 @@ pub struct BCurve {
 }
 
 impl BCurve {
-    /// `None` where the numbers make no clamped or unclamped spline: too few knots, knots that fall, a weight that is
-    /// not above nought, or a degree too high.
     pub fn new(degree: usize, knots: Vec<Real>, points: Vec<H>) -> Option<BCurve> {
         let rising = knots.windows(2).all(|w| w[0] <= w[1]);
         let sized = degree >= 1 && degree <= DEGREE && points.len() > degree && knots.len() == points.len() + degree + 1;
@@ -29,7 +26,6 @@ impl BCurve {
         Some(BCurve { degree, knots, points })
     }
 
-    /// One Bézier arc over [0, 1].
     pub fn bezier(points: Vec<H>) -> BCurve {
         let degree = points.len() - 1;
         BCurve { degree, knots: clamped(&[0.0, 1.0], degree, 0), points }
@@ -47,7 +43,6 @@ impl BCurve {
         breaks(&self.knots, self.degree)
     }
 
-    /// The homogeneous derivatives up to `order`, at most 3.
     pub fn homogeneous(&self, x: Real, order: usize) -> [H; 4] {
         if self.degree < COMMON { self.sums::<COMMON>(x, order) } else { self.sums::<ANY>(x, order) }
     }
@@ -105,7 +100,6 @@ impl BCurve {
         BCurve { degree: self.degree, knots, points }
     }
 
-    /// The same curve over another range.
     pub fn over(&self, lo: Real, hi: Real) -> BCurve {
         let [a, b] = self.range();
         // Written so that the ends come out exact.
@@ -113,7 +107,6 @@ impl BCurve {
         BCurve { knots: self.knots.iter().map(|&k| to(k)).collect(), ..self.clone() }
     }
 
-    /// The same curve with `x` a knot `copies` times (Boehm's algorithm).
     pub fn with_knot(&self, x: Real, copies: usize) -> BCurve {
         let p = self.degree;
         let mut c = self.clone();
@@ -140,10 +133,8 @@ impl BCurve {
         c
     }
 
-    /// The stretch from `a` to `b`, clamped.
     pub fn between(&self, a: Real, b: Real) -> BCurve {
         let p = self.degree;
-        // The points and knots that bear on the stretch are all that is needed.
         let (i, j) = (span(&self.knots, p, a), span(&self.knots, p, b));
         let near = BCurve { degree: p, knots: self.knots[i - p..j + p + 2].to_vec(), points: self.points[i - p..j + 1].to_vec() };
         let c = near.with_knot(a, p).with_knot(b, p);
@@ -160,12 +151,10 @@ impl BCurve {
         BCurve { degree: p, knots, points }
     }
 
-    /// The same curve written with another degree and other knots, whose splines have to include it.
     pub fn written(&self, degree: usize, knots: &[Real]) -> BCurve {
         crate::interpolate(degree, knots, &|x| self.homogeneous(x, 0)[0])
     }
 
-    /// The knots the curve needs in degree `degree`, at least its own: each break keeps its smoothness.
     pub fn knots_in(&self, degree: usize) -> Vec<Real> {
         let up = degree - self.degree;
         let c = self.clamp();
@@ -180,19 +169,16 @@ impl BCurve {
         out
     }
 
-    /// The same curve, its ends full knots.
     pub fn clamp(&self) -> BCurve {
         let [a, b] = self.range();
         let full = |x| multiplicity(&self.knots, x) > self.degree;
         if full(a) && full(b) { self.clone() } else { self.between(a, b) }
     }
 
-    /// Whether every weight is the same, so that the curve is a polynomial's.
     pub fn is_polynomial(&self) -> bool {
         self.points.iter().all(|h| h[3] == self.points[0][3])
     }
 
-    /// The parameters where the curve's direction may jump: breaks with at least `degree` knots.
     pub fn kinks(&self) -> Vec<Real> {
         let b = self.breaks();
         let inner = &b[1..b.len() - 1];
@@ -205,7 +191,6 @@ impl BCurve {
     }
 }
 
-/// The index of the last knot that is at most `x`, within the curve's range.
 fn last_at_most(knots: &[Real], degree: usize, x: Real) -> usize {
     let mut s = degree;
     while s + 1 < knots.len() - degree && knots[s + 1] <= x {
@@ -217,7 +202,6 @@ fn last_at_most(knots: &[Real], degree: usize, x: Real) -> usize {
     s
 }
 
-/// The derivatives of the point from those of its homogeneous form: Leibniz's rule on `w · C`.
 pub fn project(h: &[H; 4], order: usize) -> Jet {
     const CHOOSE: [[Real; 4]; 4] = [[ONE, ZERO, ZERO, ZERO], [ONE, ONE, ZERO, ZERO], [ONE, TWO, ONE, ZERO], [ONE, Real::new(3.0), Real::new(3.0), ONE]];
     let mut out = [V3::ZERO; 4];

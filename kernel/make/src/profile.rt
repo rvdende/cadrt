@@ -6,29 +6,22 @@ use geom::{v2, Affine, Bounds, Frame, V2, V3};
 use nurbs::BCurve;
 use shape::{Curve, Surface, TURN};
 
-/// A flat region in a frame's xy plane: to the left of each of its loops, seen from where z points.
 #[derive(Clone, Drop)]
 pub struct Wire {
     pub frame: Frame,
     pub loops: Vec<Vec<Path>>,
-    /// For each loop, the outer loop of the piece that it bounds: itself, or the loop in which it is a hole.
     pub outer: Vec<usize>,
 }
-
-// Profiles are drawn in the plane z = 0 of the world, with its x and y, and then put on a frame.
 
 pub fn line(a: V2, b: V2) -> Path {
     let (curve, range) = Curve::segment(a.flat(), b.flat());
     Path { curve, range, along: true }
 }
 
-/// The arc about `c` from the angle `start` on through `sweep`, which is below nought for a clockwise one.
 pub fn arc(c: V2, r: Real, start: Real, sweep: Real) -> Path {
     round(Curve::Circle { f: Frame::WORLD.at(c.flat()), r }, start, sweep)
 }
 
-/// An arc of the ellipse about `c` that reaches `a` along x and `b` along y, its angles those of the circle that it is
-/// stretched from.
 pub fn elliptic(c: V2, a: Real, b: Real, start: Real, sweep: Real) -> Path {
     round(Curve::Ellipse { f: Frame::WORLD.at(c.flat()), a, b }, start, sweep)
 }
@@ -50,7 +43,6 @@ pub fn rectangle(a: V2, b: V2) -> Vec<Path> {
     polygon(&[a, v2(b.x, a.y), b, v2(a.x, b.y)])
 }
 
-/// A spline, cut where its direction jumps, so that each piece is smooth.
 pub fn spline(c: &BCurve) -> Vec<Path> {
     let [a, b] = c.range();
     let mut ends = vec![a];
@@ -62,8 +54,6 @@ pub fn spline(c: &BCurve) -> Vec<Path> {
 }
 
 impl Wire {
-    /// What closed loops enclose on a frame's plane: the points with an odd number of them around. The loops may run
-    /// either way.
     pub fn on(frame: &Frame, loops: Vec<Vec<Path>>) -> Made<Wire> {
         let n = loops.len();
         let mut w = Wire { frame: Frame::WORLD, loops, outer: (0..n).collect() };
@@ -82,7 +72,6 @@ impl Wire {
         for j in 0..n {
             if around[j].len() % 2 == 1 {
                 w.loops[j] = back(&w.loops[j]);
-                // The innermost of the loops around it is in all the others.
                 w.outer[j] = around[j].iter().copied().max_by_key(|&i| around[i].len()).unwrap_or(j);
             }
         }
@@ -118,12 +107,10 @@ impl Wire {
         numeric::Tol::of(b.diagonal(), b.reach())
     }
 
-    /// The same region seen from behind.
     pub fn turned(&self) -> Wire {
         Wire { frame: self.frame.flipped(), ..self.reversed() }
     }
 
-    /// The same loops run the other way.
     pub fn reversed(&self) -> Wire {
         Wire { loops: self.loops.iter().map(|l| back(l)).collect(), ..self.clone() }
     }
@@ -133,7 +120,6 @@ impl Wire {
         Wire { frame: m.frame(&self.frame), loops, outer: self.outer.clone() }
     }
 
-    /// Every path that closes on itself cut in two, for sweeps whose sides would otherwise close both ways.
     pub fn halved(&self) -> Wire {
         let cut = |p: &Path| -> Vec<Path> {
             let whole = p.curve.period().is_some_and(|t| p.range[1] - p.range[0] >= t * (ONE - EPSILON * 8.0));
@@ -149,12 +135,10 @@ impl Wire {
 
 }
 
-/// The same loop run the other way.
 fn back(l: &[Path]) -> Vec<Path> {
     l.iter().rev().map(|p| p.reversed()).collect()
 }
 
-/// The area that flat loops go round leftward, seen from where `n` points: Green's theorem.
 pub fn area(loops: &[Vec<Path>], n: V3) -> Real {
     // Taken about the middle, the terms are no larger than the region's size times how far out its points are.
     let b = loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds()));

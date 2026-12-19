@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Solids from numbers and profiles.
 
 #![targets("x86_64-linux")]
 

@@ -3,32 +3,26 @@ use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, real, whole};
 use geom::{v2, Frame, V2, V3};
 use shape::{Surface, TURN};
 
-/// A map of part of a surface into the plane, one to one, under which the surface's own orientation is kept.
 #[derive(Clone, Drop)]
 pub struct Chart {
-    /// The face's surface, a ball's turned so that no edge passes its upper pole.
     pub surface: Surface,
     kind: Kind,
-    /// Whether the plane's infinity stands for a point of the surface: its far pole.
     closed: bool,
 }
 
 #[derive(Clone, Copy)]
 enum Kind {
-    /// By the surface's parameters.
     Flat,
     /// Round a ring. `turn` and `out` are the rows of a matrix that takes the parameters, each in units of its period
     /// where it has one, to whole turns and to the way out from the ring's middle.
     Ring { turn: [Real; 2], out: [Real; 2], lo: Real, hi: Real, core: Real, cyclic: bool },
 }
 
-/// The unit of each parameter: its period, or what it is measured in.
 fn units(s: &Surface) -> [Real; 2] {
     s.periods().map(|p| p.unwrap_or(ONE))
 }
 
 impl Chart {
-    /// A chart for all of a closed surface, to draw loops on that cut it up.
     pub fn whole(s: &Surface, loops: &[Vec<V3>]) -> Chart {
         let chart = Chart::new(s, loops);
         if !matches!(chart.kind, Kind::Ring { cyclic: true, .. }) {
@@ -39,11 +33,9 @@ impl Chart {
         Chart { kind: cut_up(&tracks), ..chart }
     }
 
-    /// A chart for a region of `s` with these points on its edges, in loops run with the region to the left.
     pub fn new(s: &Surface, loops: &[Vec<V3>]) -> Chart {
         let periods = s.periods();
         let flat = Chart { surface: s.clone(), kind: Kind::Flat, closed: false };
-        // Only a ball can be turned so that its edges keep clear of a pole.
         let turned = match s {
             Surface::Sphere { f, r } => Surface::Sphere { f: clear(f, loops), r: *r },
             _ => s.clone(),
@@ -63,7 +55,6 @@ impl Chart {
                     lo = lo.min(w);
                     hi = hi.max(w);
                 }
-                // The ring's middle is a pole where there is one. The way out runs from the first, or back from a last.
                 let back = poles[0].is_none() && poles[1].is_some();
                 let core = if poles == [None, None] { ONE } else { ZERO };
                 let (lo, hi) = (poles[0].unwrap_or(lo), poles[1].unwrap_or(hi));
@@ -81,7 +72,6 @@ impl Chart {
         }
     }
 
-    /// The point of the plane for these parameters of the chart's surface.
     pub fn of(&self, q: V2) -> V2 {
         match self.kind {
             Kind::Flat => q,
@@ -99,7 +89,6 @@ impl Chart {
         }
     }
 
-    /// The parameters for a point of the plane.
     pub fn back(&self, x: V2) -> V2 {
         match self.kind {
             Kind::Flat => x,
@@ -115,8 +104,6 @@ impl Chart {
         }
     }
 
-    /// For a ring, the rows that take the parameters, in units of their periods, to the turn and to the way out, and
-    /// between what values the way out runs. Where it closes too, those are its cut.
     pub fn ring(&self) -> Option<([Real; 2], [Real; 2], [Real; 2])> {
         match self.kind {
             Kind::Ring { turn, out, lo, hi, .. } => Some((turn, out, [lo, hi])),
@@ -124,7 +111,6 @@ impl Chart {
         }
     }
 
-    /// Whether a point of the plane is the image of one of the surface.
     pub fn holds(&self, x: V2) -> bool {
         match (&self.kind, &self.surface) {
             (Kind::Flat, Surface::Spline(s)) => {
@@ -139,7 +125,6 @@ impl Chart {
         }
     }
 
-    /// For a chart of a whole closed surface, how far it reaches from its middle.
     pub fn rim(&self) -> Option<Real> {
         match self.kind {
             Kind::Ring { core, cyclic, .. } if cyclic || self.closed => Some(core + 1.0),
@@ -147,7 +132,6 @@ impl Chart {
         }
     }
 
-    /// Whether the region has a way out to infinity in the plane that is a point of the surface: a ball's other pole.
     pub fn closed(&self) -> bool {
         self.closed
     }
@@ -157,12 +141,9 @@ fn ring(turn: [Real; 2], out: [Real; 2], lo: Real, hi: Real, core: Real, cyclic:
     Kind::Ring { turn, out, lo, hi, core, cyclic }
 }
 
-/// The ring for all of a torus that these loops cut up: it is cut midway between two of those that go round, the two that
-/// are farthest apart.
 fn cut_up(tracks: &[Vec<V2>]) -> Kind {
     let kind = torus(tracks);
     let Kind::Ring { turn, out, .. } = kind else { return kind };
-    // Where each lies along the way out, from its lowest to its highest place.
     let mut spans: Vec<[Real; 2]> = Vec::new();
     for t in tracks.iter().filter(|t| t.len() > 1) {
         let d = t[t.len() - 1] - t[0];
@@ -186,8 +167,6 @@ fn cut_up(tracks: &[Vec<V2>]) -> Kind {
     ring(turn, out, best.1, best.1 + 1.0, 1.0, true)
 }
 
-/// A frame about the ball's middle whose z is as far from every edge as any of the 26 directions to the corners, the
-/// edges' middles and the faces' middles of a cube.
 fn clear(f: &Frame, loops: &[Vec<V3>]) -> Frame {
     let mut best = (INFINITY, *f);
     let steps = [ZERO, ONE, -ONE];
@@ -199,7 +178,6 @@ fn clear(f: &Frame, loops: &[Vec<V3>]) -> Frame {
                     continue;
                 }
                 let d = d.unit();
-                // The cosine of the angle to the nearest edge point.
                 let close = loops.iter().flatten().map(|&p| (p - f.o).unit().dot(d)).fold(-ONE, Real::max);
                 if close < best.0 {
                     best = (close, Frame::toward(f.o, d, f.x));
@@ -210,7 +188,6 @@ fn clear(f: &Frame, loops: &[Vec<V3>]) -> Frame {
     best.1
 }
 
-/// How often a closed run of points goes round a surface in each of its parameters.
 pub fn winding(s: &Surface, points: &[V3]) -> [Real; 2] {
     let t = track(s, points, units(s));
     match (t.first(), t.last()) {
@@ -222,7 +199,6 @@ pub fn winding(s: &Surface, points: &[V3]) -> [Real; 2] {
     }
 }
 
-/// The parameters along a loop, in units of their periods, running on past a whole turn.
 fn track(s: &Surface, points: &[V3], unit: [Real; 2]) -> Vec<V2> {
     let mut out: Vec<V2> = Vec::with_capacity(points.len());
     let cyclic = s.periods().map(|p| p.is_some());
@@ -253,13 +229,11 @@ fn torus(tracks: &[Vec<V2>]) -> Kind {
     let round = tracks.iter().filter(|t| t.len() > 1).map(wind).find(|w| *w != [ZERO, ZERO]);
     let [a, b] = round.unwrap_or([ONE, ZERO]);
     let (c, d) = bezout(whole(a), whole(b));
-    // (turn, out) has determinant a c + b d = 1, and is then turned over, as above.
     let turn = [-(real(c)), -(real(d))];
     let out = [-b, a];
     let way = |q: &V2| out[0] * q.x + out[1] * q.y;
     let cut = match round {
         Some(w) => {
-            // Going up, the region runs from the loops that follow w to those that go against it.
             let mut low = INFINITY;
             let mut high = -INFINITY;
             for t in tracks.iter().filter(|t| t.len() > 1) {
@@ -270,12 +244,10 @@ fn torus(tracks: &[Vec<V2>]) -> Kind {
                     high = high.max(t.iter().map(way).fold(-INFINITY, Real::max));
                 }
             }
-            // The gap runs from `high` on up to `low`.
             let gap = (low - high) - (low - high).floor();
             low - HALF * gap
         }
         None => {
-            // A region with no way round: cut in the middle of what its loops leave free.
             let mut lo = INFINITY;
             let mut hi = -INFINITY;
             for q in tracks.iter().flatten() {
@@ -288,7 +260,6 @@ fn torus(tracks: &[Vec<V2>]) -> Kind {
     ring(turn, out, cut, cut + 1.0, 1.0, true)
 }
 
-/// Whole numbers with `a c + b d = 1`, for `a` and `b` with no common factor.
 fn bezout(a: i64, b: i64) -> (i64, i64) {
     let (mut r, mut s) = ((a, 1, 0), (b, 0, 1));
     while s.0 != 0 {
@@ -327,7 +298,6 @@ mod tests {
                 let x = at(p);
                 assert!(c.holds(x));
                 assert!(c.surface.point(c.back(x)).dist(p) < 1e-12, "{s:?}");
-                // The orientation is kept.
                 let j = s.patch(q.x, q.y, 1);
                 let (du, dv) = (at(p + j.u * 1e-4) - x, at(p + j.v * 1e-4) - x);
                 assert!(du.cross(dv) > 0.0, "{s:?}");

@@ -1,23 +1,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, PI, Real, ZERO};
-use geom::{v2, Bounds, Frame, V2, V3};
+use geom::{v2, Bounds, Frame, Tree, V2, V3};
 use nurbs::{BCurve, BSurface, Patch};
 
-/// A spline surface made ready for searches.
 #[derive(Drop)]
 pub struct Sheet {
     pub s: BSurface,
-    /// Whether the surface closes on itself smoothly, each way.
     pub wraps: [bool; 2],
-    /// The points that whole edges of the parameters' rectangle shrink to: `poles[k]` at the first and the last value of
-    /// parameter `k`.
     pub poles: [[Option<V3>; 2]; 2],
     pub bounds: Bounds,
     close: Real,
     cells: Vec<Cell>,
+    tree: Tree<V2>,
 }
 
-/// A rectangle of parameters over which the surface turns little, and a box round it.
 #[derive(Drop)]
 pub struct Cell {
     pub u: [Real; 2],
@@ -47,10 +43,11 @@ impl Sheet {
                 divide(&piece, size * SMALLEST, close, &mut cells);
             }
         }
-        Sheet { s, wraps, poles, bounds, close, cells }
+        let middle = |c: &Cell| v2(HALF * (c.u[0] + c.u[1]), HALF * (c.v[0] + c.v[1]));
+        let tree = Tree::new(cells.iter().map(|c| (c.bounds, middle(c))).collect());
+        Sheet { s, wraps, poles, bounds, close, cells, tree }
     }
 
-    /// The length below which two of the surface's points are one.
     pub fn close(&self) -> Real {
         self.close
     }
@@ -63,7 +60,6 @@ impl Sheet {
         self.s.range(way)
     }
 
-    /// The parameters brought into the surface's range: round it where it closes, and to its edge where it does not.
     pub fn into_range(&self, q: V2) -> V2 {
         let fix = |x: Real, way: usize| {
             let [a, b] = self.s.range(way);
@@ -82,7 +78,6 @@ impl Sheet {
         self.s.patch(q.x, q.y, order)
     }
 
-    /// Newton's method for the foot of `p`, from `guess`, and its distance.
     pub fn foot(&self, p: V3, guess: V2) -> (V2, Real) {
         let mut q = self.into_range(guess);
         let mut last = INFINITY;
@@ -98,12 +93,10 @@ impl Sheet {
             let [a, b, c] = if valley { full } else { [e, f, h] };
             let mut step = match numeric::solve::two(a, b, b, c, g) {
                 Some([x, y]) => v2(-x, -y),
-                // Degenerate one way, as at a pole: go along the way that moves.
                 None if e >= h && e > 0.0 => v2(-g[0] / e, 0.0),
                 None if h > 0.0 => v2(0.0, -g[1] / h),
                 None => return (q, gap),
             };
-            // At an edge of the surface a step across it is no step, and the other way is solved by itself.
             for way in 0..2 {
                 let [lo, hi] = self.s.range(way);
                 let (x, dx) = if way == 0 { (q.x, step.x) } else { (q.y, step.y) };
@@ -117,7 +110,6 @@ impl Sheet {
             }
             let mut next = self.into_range(q + step);
             let mut there = self.s.point(next.x, next.y).dist(p);
-            // A step that goes up is halved until it does not.
             while there > gap && step.norm() > EPSILON * size[0].max(size[1]) {
                 step = step * 0.5;
                 next = self.into_range(q + step);
@@ -136,8 +128,6 @@ impl Sheet {
         }
     }
 
-    /// The foot of `p` on the surface run on past its edges by the same polynomials, by Newton's method from `guess`.
-    /// `None` where that leads away, or to a point that others near it are nearer than, as it can at a pole.
     pub fn beyond(&self, p: V3, guess: V2) -> Option<V2> {
         let size = [self.s.range(0), self.s.range(1)].map(|r| r[1] - r[0]);
         let mut q = guess;
@@ -167,28 +157,15 @@ impl Sheet {
         }
     }
 
-    /// The parameters of the surface's point nearest to `p`, and its distance.
     pub fn nearest(&self, p: V3) -> (V2, Real) {
         self.nearer(p, (v2(0.0, 0.0), INFINITY))
     }
 
-    /// The nearest point, given one and its distance: only cells that come nearer are searched.
     pub fn nearer(&self, p: V3, known: (V2, Real)) -> (V2, Real) {
         let mut best = known;
-        let mut order: Vec<(Real, usize)> = Vec::new();
-        for (i, c) in self.cells.iter().enumerate() {
-            let gap = c.bounds.dist2(p);
-            if gap < best.1 * best.1 {
-                order.push((gap, i));
-            }
-        }
-        order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (gap, i) in order {
-            if gap >= best.1 * best.1 {
-                break;
-            }
-            let c = &self.cells[i];
-            let found = self.foot(p, v2(HALF * (c.u[0] + c.u[1]), HALF * (c.v[0] + c.v[1])));
+        let mut near = self.tree.near(p);
+        while let Some(middle) = near.next(best.1 * best.1) {
+            let found = self.foot(p, middle);
             if found.1 < best.1 {
                 best = found;
             }
@@ -196,7 +173,6 @@ impl Sheet {
         best
     }
 
-    /// Which edge of the parameters' rectangle shrinks to this point: the parameter it is an edge of, and its value.
     pub fn pole(&self, p: V3) -> Option<(usize, Real)> {
         for way in 0..2 {
             for end in 0..2 {
@@ -208,8 +184,6 @@ impl Sheet {
         None
     }
 
-    /// The parameters of a point of the surface, tried first from a guess. At a pole any value of the other parameter
-    /// gives the point, and the guess's is kept.
     pub fn invert(&self, p: V3, guess: Option<V2>) -> V2 {
         if let Some(g) = guess {
             if let Some((way, x)) = self.pole(p) {
@@ -224,7 +198,6 @@ impl Sheet {
     }
 }
 
-/// The point that an edge of the rectangle shrinks to, if its control points are all within `close` of one.
 fn pole(s: &BSurface, way: usize, end: usize, close: Real) -> Option<V3> {
     let [n, m] = s.size;
     let i = if end == 0 { 0 } else { s.size[way] - 1 };
@@ -239,7 +212,6 @@ fn divide(s: &BSurface, smallest: Real, close: Real, out: &mut Vec<Cell>) {
     let bounds = s.bounds(u, v);
     let turn = [0, 1].map(|way| turning(s, way, close));
     if bounds.diagonal() > smallest && (turn[0] > TURNING || turn[1] > TURNING) {
-        // Halved along the lines that turn the most.
         if turn[0] >= turn[1] {
             let mid = HALF * (u[0] + u[1]);
             divide(&s.between([u[0], mid], v), smallest, close, out);
@@ -254,8 +226,6 @@ fn divide(s: &BSurface, smallest: Real, close: Real, out: &mut Vec<Cell>) {
     out.push(Cell { u, v, bounds });
 }
 
-/// The widest angle between a leg of the control net along `way` and the chord of its line. Legs no longer than `close`,
-/// as at a pole, are points and have no direction.
 fn turning(s: &BSurface, way: usize, close: Real) -> Real {
     let [n, m] = s.size;
     let at = |i: usize, j: usize| nurbs::drop(if way == 0 { s.points[j * m + i] } else { s.points[i * m + j] });
@@ -273,13 +243,10 @@ fn turning(s: &BSurface, way: usize, close: Real) -> Real {
     widest
 }
 
-/// The surface that a curve sweeps as it turns about a frame's z, from the angle `lo` to `hi`: u is the turn and v runs
-/// along the curve. Each control point turns through a rational arc.
 pub fn revolved(c: &BCurve, f: &Frame, lo: Real, hi: Real) -> BSurface {
     let unit = crate::Curve::Circle { f: Frame::WORLD, r: ONE }.to_spline(lo, hi);
     let mut points = Vec::with_capacity(unit.points.len() * c.points.len());
     for a in &unit.points {
-        // The arc's point over its weight: (cos, sin) stretched to the corner between two ends.
         let (cos, sin, w) = (a[0] / a[3], a[1] / a[3], a[3]);
         for h in &c.points {
             let p = f.local(nurbs::drop(*h));

@@ -10,7 +10,6 @@ use std::num::casts::FloatCast;
 
 pub type Real = MaybeNan<f64>;
 
-/// The distance from 1 to the next number.
 pub const EPSILON: Real = 2.220446049250313e-16;
 pub const MIN_POSITIVE: Real = 2.2250738585072014e-308;
 pub const MAX: Real = 1.7976931348623157e308;
@@ -19,23 +18,19 @@ pub const PI: Real = 3.141592653589793;
 pub const TAU: Real = 6.283185307179586;
 pub const FRAC_PI_2: Real = 1.5707963267948966;
 
-// A literal counts as an `f64` where nothing before it says otherwise, so the commonest have names.
 pub const ZERO: Real = 0.0;
 pub const HALF: Real = 0.5;
 pub const ONE: Real = 1.0;
 pub const TWO: Real = 2.0;
 
-/// The nearest number to a whole one.
 pub fn real<N: FloatCast<Real>>(n: N) -> Real {
     n.cast()
 }
 
-/// The same number as an `f64`. What is no number comes out as any of the values that stand for that.
 pub fn plain(x: Real) -> f64 {
     f64::from_bits(x.to_bits())
 }
 
-/// What is before the point, and the nearest end of the integers' range where they end sooner.
 pub fn whole<N>(x: Real) -> N
 where
     Real: FloatCast<N>,
@@ -43,7 +38,6 @@ where
     x.cast()
 }
 
-/// What the library can do for an `f64` and not for a `Real`.
 pub trait Elementary: Copy {
     fn sin(self) -> Real;
     fn cos(self) -> Real;
@@ -51,23 +45,18 @@ pub trait Elementary: Copy {
     fn tan(self) -> Real;
     fn asin(self) -> Real;
     fn acos(self) -> Real;
-    /// The angle of the point whose ordinate this is.
     fn atan2(self, abscissa: Real) -> Real;
     fn to_radians(self) -> Real;
     fn to_degrees(self) -> Real;
-    /// What is left of it less whole multiples of the other, from nought to that.
     fn rem_euclid(self, other: Real) -> Real;
     fn hypot(self, other: Real) -> Real;
     fn cbrt(self) -> Real;
     fn powi(self, exponent: i32) -> Real;
     fn powf(self, exponent: Real) -> Real;
-    /// 1 with this sign.
     fn signum(self) -> Real;
-    /// This size, with the sign of the other.
     fn with_sign_of(self, other: Real) -> Real;
     fn is_finite(self) -> bool;
     fn total_cmp(&self, other: &Real) -> Ordering;
-    /// The least number above.
     fn next_up(self) -> Real;
     fn next_down(self) -> Real;
 }

@@ -5,20 +5,17 @@ use geom::{Bounds, Frame, V3};
 use nurbs::{hermite, lift, BCurve};
 use shape::{near, Curve, Surface};
 
-/// Two surfaces whose common curves are looked for.
 #[derive(Drop)]
 pub struct Pair<'a> {
     pub a: &'a Surface,
     pub b: &'a Surface,
     fa: Field<'a>,
     fb: Field<'a>,
-    /// The box that the answers matter in, and its diagonal.
     pub within: Bounds,
     size: Real,
     s: &'a Search,
 }
 
-/// A curve at a point of it: its unit tangent and its curvature vector.
 #[derive(Clone, Copy)]
 pub struct Jet {
     pub x: V3,
@@ -26,25 +23,19 @@ pub struct Jet {
     pub k: V3,
 }
 
-/// What two surfaces do at a point where they face the same way.
 #[derive(Drop)]
 pub struct Contact {
     pub x: V3,
-    /// The second derivatives of their distance along its two main directions, and those.
     bend: [Real; 2],
     axes: [V3; 2],
 }
 
-/// Where a trace ended.
 #[derive(Clone, Copy, PartialEq)]
 pub enum End {
-    /// At one of the stops.
     At(usize),
-    /// Outside of the box, or of the part that was asked for.
     Out,
 }
 
-/// The places of a piece where it is held against the surfaces, as in `nurbs::fit`.
 const PLACES: [Real; 3] = [HALF, Real::new(0.25), Real::new(0.75)];
 
 impl<'a> Pair<'a> {
@@ -52,7 +43,6 @@ impl<'a> Pair<'a> {
         Pair { a, b, fa: Field::of(a), fb: Field::of(b), within, size: within.diagonal(), s }
     }
 
-    /// The point of both surfaces nearest to `p`, by Newton's method.
     pub fn onto(&self, p: V3) -> Option<V3> {
         let mut x = p;
         let mut last = INFINITY;
@@ -74,8 +64,6 @@ impl<'a> Pair<'a> {
         }
     }
 
-    /// The curve at a point of both, run the way of `way`. Both surfaces bend away from their normals by their second
-    /// forms, and the curve's own second derivative has to follow both.
     pub fn jet(&self, x: V3, way: V3) -> Option<Jet> {
         let (_, p, n) = self.fa.foot(x)?;
         let (_, q, m) = self.fb.foot(x)?;
@@ -87,8 +75,6 @@ impl<'a> Pair<'a> {
         if t.is_finite() && k.is_finite() { Some(Jet { x, t, k }) } else { None }
     }
 
-    /// Where the surfaces' distance, along the first of them, has no slope: the place near `p` where they face the same
-    /// way. `None` if they touch at none.
     pub fn contact(&self, p: V3) -> Option<Contact> {
         let mut x = self.a.point(self.fa.foot(p)?.1);
         let mut last = INFINITY;
@@ -97,7 +83,6 @@ impl<'a> Pair<'a> {
             let (h, v, m) = self.fb.foot(x)?;
             let side = if n.dot(m) < 0.0 { -ONE } else { ONE };
             let (f, g) = (self.a.curvature(u), self.b.curvature(v));
-            // The second derivatives of the distance in the tangent plane, by e and f.
             let e = f.along;
             let o = n.cross(e);
             let c = g.along;
@@ -111,7 +96,6 @@ impl<'a> Pair<'a> {
             let (sin, cos) = turn.sin_cos();
             let axes = [e * cos + o * sin, o * cos - e * sin];
             let bend = axes.map(|a| second(a, a));
-            // Along a way in which they do not part over the whole box, they touch everywhere.
             let mut step = V3::ZERO;
             let mut level = true;
             for k in 0..2 {
@@ -138,17 +122,13 @@ impl<'a> Pair<'a> {
         HALF * bend.abs() * self.size * self.size <= self.s.tol.merge
     }
 
-    /// The contact that `p`, a point of both, is at, to within the tolerance.
     pub fn touching(&self, p: V3) -> Option<Contact> {
         let c = self.contact(p)?;
-        // Within this far of a contact, the surfaces are within the tolerance of each other.
         let least = c.bend.iter().filter(|b| !self.straight(**b)).fold(INFINITY, |m, b| m.min(b.abs()));
         let reach = if least.is_finite() { (TWO * self.s.tol.merge / least).sqrt() } else { ZERO };
         if c.x.dist(p) <= reach + self.s.tol.merge { Some(c) } else { None }
     }
 
-    /// The ways the curve leaves from a point where one of the surfaces comes to a point: those of that cone's sides that
-    /// are in the other one's tangent plane.
     fn pointed(&self, p: V3) -> Option<Vec<V3>> {
         for (s, other) in [(self.a, &self.fb), (self.b, &self.fa)] {
             for cone in s.apexes() {
@@ -164,8 +144,6 @@ impl<'a> Pair<'a> {
         None
     }
 
-    /// The curve at a point of it, in each of the ways it leaves from there: two at most points, four where it crosses
-    /// itself, and none where the surfaces only touch.
     pub fn leaving(&self, p: V3) -> Vec<Jet> {
         if let Some(ways) = self.pointed(p) {
             return ways.into_iter().filter_map(|d| self.limit(p, d)).collect();
@@ -180,7 +158,6 @@ impl<'a> Pair<'a> {
         if self.straight(c.bend[0]) || self.straight(c.bend[1]) || c.bend[0] * c.bend[1] > 0.0 {
             return Vec::new();
         }
-        // The ways in which the distance has no second derivative either.
         let tan = (-c.bend[0] / c.bend[1]).sqrt();
         let (d, e) = ((c.axes[0] + c.axes[1] * tan).unit(), (c.axes[0] - c.axes[1] * tan).unit());
         [d, -d, e, -e].into_iter().filter_map(|d| self.limit(c.x, d)).collect()
@@ -194,7 +171,6 @@ impl<'a> Pair<'a> {
         Some(Jet { x, t: d, k: j.k - d * j.k.dot(d) })
     }
 
-    /// The quintic from one jet to another, by its length.
     fn piece(&self, a: &Jet, b: &Jet) -> (BCurve, Real) {
         let rule = numeric::quad::gauss(numeric::cheb::DEGREE);
         let mut long = a.x.dist(b.x);
@@ -211,7 +187,6 @@ impl<'a> Pair<'a> {
         }
     }
 
-    /// How far a piece strays from the surfaces.
     fn strays(&self, c: &BCurve, long: Real) -> Real {
         let mut worst: Real = ZERO;
         for t in PLACES {
@@ -244,7 +219,6 @@ impl<'a> Pair<'a> {
         let mut step = HALF * self.size;
         loop {
             let here = jets[jets.len() - 1];
-            // Found by halving: the next point and the piece to it.
             let (next, c, long, off) = loop {
                 if step <= self.size * EPSILON.sqrt() {
                     return None;
@@ -269,7 +243,6 @@ impl<'a> Pair<'a> {
                     continue;
                 }
                 let t = path.nearest(p, 0.0, long);
-                // A stop at the very start of a piece ended the one before.
                 if path.point(t).dist(p) <= merge && t > merge && stop.map_or(true, |s| t < s.0) {
                     stop = Some((t, i));
                 }
@@ -301,7 +274,6 @@ impl<'a> Pair<'a> {
         }
     }
 
-    /// The curve where it comes in to `p` the way of `way`.
     fn arriving(&self, p: V3, way: V3) -> Option<Jet> {
         match self.pointed(p).is_some() || self.touching(p).is_some() {
             true => {
@@ -312,8 +284,6 @@ impl<'a> Pair<'a> {
         }
     }
 
-    /// The curve through the jets, as a line, a circle or an ellipse where it is one, with its range and whether it is run
-    /// along its parameter.
     pub fn curve(&self, at: &[Real], jets: &[Jet]) -> (Curve, [Real; 2], bool) {
         let fit = self.s.tol.fit;
         let (a, z) = (jets[0], jets[jets.len() - 1]);
@@ -344,14 +314,12 @@ impl<'a> Pair<'a> {
         (Curve::spline(join(at, jets)), [ZERO, long], true)
     }
 
-    /// The range of a round curve that the jets run over, if they all lie on it.
     fn matches(&self, c: &Curve, jets: &[Jet]) -> Option<([Real; 2], bool)> {
         let first = c.refine(jets[0].x, c.nearest(jets[0].x, 0.0, shape::TURN));
         let along = c.tangent(first).dot(jets[0].t) > 0.0;
         let mut t = first;
         for (i, j) in jets.iter().enumerate() {
             if i > 0 {
-                // Each step of the trace turns by less than half round, the way it is run.
                 let next = near(c.nearest(j.x, 0.0, shape::TURN), t);
                 t = if along && next <= t { next + shape::TURN } else if !along && next >= t { next - shape::TURN } else { next };
             }
@@ -364,7 +332,6 @@ impl<'a> Pair<'a> {
     }
 }
 
-/// The curve through jets, each a length along it.
 fn join(at: &[Real], jets: &[Jet]) -> BCurve {
     let flat = |v: V3| [v.x, v.y, v.z, ZERO];
     let rows: Vec<[nurbs::H; 3]> = jets.iter().map(|j| [lift(j.x, 1.0), flat(j.t), flat(j.k)]).collect();

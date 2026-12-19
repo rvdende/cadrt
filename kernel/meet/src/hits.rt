@@ -5,12 +5,9 @@ use geom::Bounds;
 use numeric::cheb::{self, Contact};
 use shape::Curve;
 
-/// Where a stretch of a curve meets a field's thing.
 #[derive(Clone, Default, Drop)]
 pub struct Hits {
-    /// The parameters of the points where it crosses or touches, or where it joins or leaves.
     pub at: Vec<Real>,
-    /// The stretches that lie in the thing.
     pub along: Vec<[Real; 2]>,
 }
 
@@ -40,7 +37,6 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
     let pieces = cheb::pieces(&s.rule, &breaks, s.tol.fit, &skip, &|t| to.gap(c.point(t)));
     let mut out = Hits::default();
     for k in cheb::contacts(&pieces, s.tol.merge) {
-        // An end whose far side was not looked at, for being out of reach, is as good as a break.
         let lo = if k.signs[0] == 0.0 { Some(k.range[0]) } else { breaks.iter().copied().find(|&x| x >= k.range[0]) };
         let hi = if k.signs[1] == 0.0 {
             Some(k.range[1])
@@ -63,8 +59,6 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
     out
 }
 
-/// The place of a short contact, found from the distance itself: the polynomials only told it from others. It is where
-/// the distance changes its sign, or where its slope does.
 fn settle(c: &Curve, to: &Field, k: &Contact) -> Real {
     let gap = |t: Real| to.gap(c.point(t));
     let slope = |t: Real| to.slope(c.point(t), c.jet(t, 1)[1]);
@@ -97,7 +91,6 @@ mod tests {
             for (t, x) in h.at.iter().zip([ONE, Real::new(3.0), Real::new(7.0), Real::new(9.0)]) {
                 assert!((t - x).abs() < 1e-12, "{h:?}");
             }
-            // Touching the top, and lying in it.
             let (l, r) = Curve::segment(v3(-5.0, 3.0, 1.0), v3(5.0, 3.0, 1.0));
             let h = hits(&l, r, &Field::of(t), &all, &s);
             // The distance there grows as the fourth power, its slope as the third: the place is good to a third of the digits.

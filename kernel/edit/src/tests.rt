@@ -17,7 +17,6 @@ fn blocks() {
     near(mass(&push(&b, &[(top, -ONE)]).unwrap()).volume, 12.0);
     let all: Vec<(usize, Real)> = (0..6).map(|i| (i, HALF)).collect();
     near(mass(&push(&b, &all).unwrap()).volume, 60.0);
-    // Four sides that meet before they reach the top: a hipped roof.
     let sides: Vec<usize> = (0..6).filter(|&i| i != top && b.faces()[i].surface.normal(geom::v2(0.0, 0.0)).dot(f.z).abs() < 0.5).collect();
     let roof = draft(&b, &sides, PI * 0.25, f.z, f.o).unwrap();
     assert_eq!(roof.faces().len(), 5);
@@ -32,7 +31,6 @@ fn drilled() {
     let wall = d.face_at(v3(3.0, 2.0, 1.0)).unwrap();
     near(mass(&delete(&d, &[wall]).unwrap()).volume, 32.0);
     near(mass(&push(&d, &[(wall, -HALF)]).unwrap()).volume, Real::new(32.0) - Real::new(4.5) * PI);
-    // An end moved back across the hole.
     let end = d.face_at(v3(4.0, 0.5, 1.0)).unwrap();
     near(mass(&move_faces(&d, &[end], &Affine::shift(v3(-2.0, 0.0, 0.0))).unwrap()).volume, Real::new(16.0) - PI);
 }

@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Splines through given points and derivatives, and splines fitted to a function.
 
 use numeric::{EPSILON, Elementary, HALF, ONE, Real, TWO, ZERO, real};
 use crate::basis::{basis, clamped, greville, span, ANY};
 use crate::{mix, BCurve, BSurface, H};
 
-/// A curve that moves: its control points and their first two derivatives by the parameter it moves with.
 pub type Section = [Vec<H>; 3];
 
 /// The quintic with continuous second derivatives that has the value and the two derivatives `jets[i]` at `at[i]`.
@@ -18,14 +16,12 @@ pub fn hermite(at: &[Real], jets: &[[H; 3]]) -> BCurve {
     BCurve { degree: 5, knots: clamped(at, 5, 3), points }
 }
 
-/// The rows of control points of the quintic through the sections.
 fn blossoms(at: &[Real], rows: &[Section]) -> Vec<Vec<H>> {
     let last = at.len() - 1;
     let mut out = Vec::with_capacity(3 * at.len());
     for i in 0..last + 1 {
         let before = if i == 0 { at[0] } else { at[i - 1] };
         let after = if i == last { at[last] } else { at[i + 1] };
-        // At the ends the three windows of knots reach only one way.
         for (a, b) in [(before, before), (before, after), (after, after)] {
             let (a, b) = (a - at[i], b - at[i]);
             let row = (0..rows[i][0].len())
@@ -40,7 +36,6 @@ fn blossoms(at: &[Real], rows: &[Section]) -> Vec<Vec<H>> {
     out
 }
 
-/// The surface that passes through the sections: u runs along them, and v from one to the next.
 pub fn skin(degree: usize, knots: &[Real], at: &[Real], rows: &[Section]) -> BSurface {
     let net = blossoms(at, rows);
     let (n, m) = (rows[0][0].len(), net.len());
@@ -57,8 +52,6 @@ pub fn skin(degree: usize, knots: &[Real], at: &[Real], rows: &[Section]) -> BSu
 /// middle; the other two catch an error that is odd about it.
 const PLACES: [Real; 3] = [Real::new(0.25), HALF, Real::new(0.75)];
 
-/// Places between `from` and the last of `breaks` at which to take jets, so that the quintic between two in a row
-/// passes `close`. Halving stops where the parameter's rounding would show.
 fn places<J: Clone + Drop>(breaks: &[Real], jet: &dyn Fn(Real) -> J, close: &dyn Fn(Real, &J, Real, &J) -> bool) -> (Vec<Real>, Vec<J>) {
     let whole = breaks[breaks.len() - 1] - breaks[0];
     let mut at = vec![breaks[0]];
@@ -80,8 +73,6 @@ fn places<J: Clone + Drop>(breaks: &[Real], jet: &dyn Fn(Real) -> J, close: &dyn
     (at, jets)
 }
 
-/// A quintic within `tol` of `f`, which gives a homogeneous point and its first two derivatives. `breaks` holds the ends
-/// and any place where `f` is not smooth.
 pub fn fit(breaks: &[Real], tol: Real, f: &dyn Fn(Real) -> [H; 3]) -> BCurve {
     let close = |a: Real, ja: &[H; 3], b: Real, jb: &[H; 3]| {
         let c = hermite(&[a, b], &[*ja, *jb]);
@@ -94,7 +85,6 @@ pub fn fit(breaks: &[Real], tol: Real, f: &dyn Fn(Real) -> [H; 3]) -> BCurve {
     hermite(&at, &jets)
 }
 
-/// A surface within `tol` of the sweep of a curve whose control points move as `f` says.
 pub fn skin_fit(degree: usize, knots: &[Real], breaks: &[Real], tol: Real, f: &dyn Fn(Real) -> Section) -> BSurface {
     let close = |a: Real, ja: &Section, b: Real, jb: &Section| {
         PLACES.iter().all(|&t| {
@@ -112,7 +102,6 @@ pub fn skin_fit(degree: usize, knots: &[Real], breaks: &[Real], tol: Real, f: &d
     skin(degree, knots, &at, &rows)
 }
 
-/// The spline of this degree on these knots that has `f`'s values at the Greville points.
 pub fn interpolate(degree: usize, knots: &[Real], f: &dyn Fn(Real) -> H) -> BCurve {
     let at = greville(knots, degree);
     let points = solve(degree, knots, &at, at.iter().map(|&x| f(x)).collect());
@@ -128,7 +117,6 @@ fn solve(degree: usize, knots: &[Real], at: &[Real], values: Vec<H>) -> Vec<H> {
             let n = basis::<ANY>(knots, degree, s, x, 0);
             let mut row = vec![ZERO; 2 * degree + 1];
             for j in 0..degree + 1 {
-                // The function s - p + j, in the band about i.
                 let c = s + j;
                 if c >= i && c - i <= 2 * degree {
                     row[c - i] = n[0][j];
@@ -140,7 +128,6 @@ fn solve(degree: usize, knots: &[Real], at: &[Real], values: Vec<H>) -> Vec<H> {
     numeric::solve::banded(rows, degree, values)
 }
 
-/// The tensor product of the same.
 pub fn interpolate_surface(degree: [usize; 2], knots: [Vec<Real>; 2], f: &dyn Fn(Real, Real) -> H) -> BSurface {
     let (us, vs) = (greville(&knots[0], degree[0]), greville(&knots[1], degree[1]));
     let mut rows = Vec::with_capacity(us.len() * vs.len());
@@ -161,8 +148,6 @@ pub fn interpolate_surface(degree: [usize; 2], knots: [Vec<Real>; 2], f: &dyn Fn
     BSurface { degree, knots, size: [us.len(), m], points }
 }
 
-/// The knots with those of their spans halved that hold one of the places, or `None` where nothing is left to halve:
-/// there were no such places, or the halves would be lost in rounding.
 fn halved(knots: &[Real], places: &[Real]) -> Option<Vec<Real>> {
     let whole = knots[knots.len() - 1] - knots[0];
     let mut out = Vec::with_capacity(2 * knots.len());
@@ -176,13 +161,10 @@ fn halved(knots: &[Real], places: &[Real]) -> Option<Vec<Real>> {
     if out.len() == knots.len() { None } else { Some(out) }
 }
 
-/// The places halfway between the Greville points, where what is interpolated at those strays most.
 fn between(at: &[Real]) -> Vec<Real> {
     at.windows(2).map(|w| HALF * (w[0] + w[1])).collect()
 }
 
-/// A curve within `tol` of `f`, of which only the values are known. The knots to begin with hold the places where `f` is
-/// not smooth, as often as it lacks derivatives there.
 pub fn fit_values(degree: usize, mut knots: Vec<Real>, tol: Real, f: &dyn Fn(Real) -> H) -> BCurve {
     loop {
         let c = interpolate(degree, &knots, f);
@@ -195,7 +177,6 @@ pub fn fit_values(degree: usize, mut knots: Vec<Real>, tol: Real, f: &dyn Fn(Rea
     }
 }
 
-/// The same for a surface. What it strays between the rows of points that it passes tells which way to refine.
 pub fn fit_surface(degree: [usize; 2], mut knots: [Vec<Real>; 2], tol: Real, f: &dyn Fn(Real, Real) -> H) -> BSurface {
     loop {
         let s = interpolate_surface(degree, knots.clone(), f);
@@ -274,7 +255,6 @@ mod tests {
         // A piece of length h is off by h⁶ / 46080 at most, and halving leaves none shorter than half of what would do.
         let h = (Real::new(46080.0) * tol).powf(ONE / 6.0);
         assert!(real(c.breaks().len()) <= TWO * Real::new(6.0) / h + 1.0, "{}", c.breaks().len());
-        // Second derivatives run on across the breaks.
         for b in &c.breaks()[1..3] {
             assert!(c.jet(b - 1e-9, 2)[2].dist(c.jet(b + 1e-9, 2)[2]) < 1e-3);
         }

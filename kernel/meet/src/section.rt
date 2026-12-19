@@ -7,29 +7,20 @@ use geom::{v2, Bounds, V2, V3};
 use numeric::cheb::{turns, Rect};
 use shape::{Curve, Surface, TURN};
 
-/// A stretch of a curve that two faces share, between two of their points.
 #[derive(Clone, Drop)]
 pub struct Arc {
     pub curve: Curve,
     pub range: [Real; 2],
-    /// The points at its ends, by their places in the list.
     pub ends: [usize; 2],
 }
 
-/// The curves two faces share.
 #[derive(Clone, Default, Drop)]
 pub struct Sections {
     pub arcs: Vec<Arc>,
-    /// Curves whose trace broke off. They are missing from the arcs.
     pub lost: usize,
 }
 
-/// Where the insides of two faces meet, if not along a surface they share.
-///
-/// `points` holds every point that an edge of one shares with the other face. An open curve ends at two of those. The
-/// points where curves start that go round, or cross, are added to it.
 pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search) -> Sections {
-    // A spline is the one to walk on, as the distance from another kind costs little.
     if matches!(b.surface, Surface::Spline(_)) && !matches!(a.surface, Surface::Spline(_)) {
         return sections(b, a, points, s);
     }
@@ -52,7 +43,6 @@ pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search) -> Sec
     }
     let pair = Pair::new(&a.surface, &b.surface, within, s);
     let wanted = |x: V3| inside(a, x, s) && inside(b, x, s);
-    // A place where the curve crosses itself is an end of four arcs.
     let mut seeds = Vec::new();
     for x in starts(a, b, &within, s) {
         match pair.touching(x) {
@@ -75,7 +65,6 @@ pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search) -> Sec
             points.push(x);
         }
     }
-    // The ways in which an arc already found leaves each point.
     let mut done: Vec<(usize, V3)> = Vec::new();
     let mut seen: Vec<Arc> = Vec::new();
     for i in 0..points.len() {
@@ -135,7 +124,6 @@ fn overlap(a: &Bounds, b: &Bounds) -> Bounds {
     }
 }
 
-/// The curves' closed forms, where they are in planes and have one.
 fn flat_pair(a: &Region, b: &Region, within: &Bounds, s: &Search) -> Option<Vec<Curve>> {
     let (at, size) = (within.middle(), within.diagonal());
     let (a, b) = match (&a.surface, &b.surface) {
@@ -153,7 +141,6 @@ fn flat_pair(a: &Region, b: &Region, within: &Bounds, s: &Search) -> Option<Vec<
     let all = planes(a, b, at, size, s.tol.merge)?;
     for p in &all {
         let curves = flat(p, a, at, size, s.tol.merge, 0.0)?;
-        // Half of how wide what they enclose is, from which the surfaces' angle there tells how far they overlap.
         let half = match &curves[..] {
             [Curve::Circle { r, .. }] | [Curve::Ellipse { b: r, .. }] => *r,
             [Curve::Line { o, d }, Curve::Line { o: q, .. }] => HALF * (*q - *o).cross(*d).norm(),
@@ -191,7 +178,6 @@ fn flat_pair(a: &Region, b: &Region, within: &Bounds, s: &Search) -> Option<Vec<
 /// Points enough to tell one conic from another: they share four at most.
 const PLACES: usize = 5;
 
-/// Adds the points where two of the curves cross each other.
 fn crossings(c: &Curve, d: &Curve, a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search) {
     let Some(f) = d.plane() else { return };
     let p = Surface::Plane(f);
@@ -208,21 +194,16 @@ fn crossings(c: &Curve, d: &Curve, a: &Region, b: &Region, points: &mut Vec<V3>,
     }
 }
 
-/// The face holds the point, clear of its edges.
 fn inside(r: &Region, x: V3, s: &Search) -> bool {
     r.has(x) == Side::In && r.nearest_edge(x).map_or(true, |e| e.0 > s.tol.merge)
 }
 
-/// The face holds the point, or it is at an edge. A trace can be on what its surface runs on as beyond its edges.
 fn near_in(r: &Region, x: V3, s: &Search) -> bool {
     (r.has(x) != Side::Out && r.surface.off(x, None) <= s.tol.merge) || r.nearest_edge(x).is_some_and(|e| e.0 <= s.tol.merge)
 }
 
-/// The arcs of a whole curve that lie in both faces: between two of the points next to each other on it, all of an arc is
-/// in a face or none is.
 fn cut(c: &Curve, a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search, out: &mut Vec<Arc>) {
     let mut on: Vec<(Real, usize)> = Vec::new();
-    // Two sides of a cone meet at its apex.
     if let (Curve::Line { .. }, Some(apex)) = (c, apex(a, b)) {
         if c.point(c.nearest_whole(apex)).dist(apex) <= s.tol.merge
             && !points.iter().any(|&p| s.same(p, apex))
@@ -242,7 +223,6 @@ fn cut(c: &Curve, a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search, out:
     on.sort_by(|a, b| a.0.total_cmp(&b.0));
     if round {
         match on.first() {
-            // A point may have been found at either end of the turn.
             Some(&(t, i)) => on.push((t + TURN, i)),
             None => {
                 let x = c.point(0.0);
@@ -378,7 +358,6 @@ mod tests {
         let z = Frame::WORLD.at(v3(0.0, 0.0, -4.0));
         let x = Frame::toward(v3(-4.0, 0.0, 0.0), V3::X, V3::Y);
         let a = make::cylinder(&z, 1.0, 8.0).unwrap();
-        // A thinner one through it: two loops. One as thick: four half ellipses between two points.
         let b = make::cylinder(&x, 0.5, 8.0).unwrap();
         let (s, p) = run(&a, side(&a), &b, side(&b));
         assert_eq!((s.arcs.len(), p.len()), (2, 2), "{:?}", s.arcs);
@@ -395,11 +374,9 @@ mod tests {
         let b = make::ball(&f.at(v3(2.0, 1.0, 0.0)), 1.5).unwrap();
         let (s, _) = run(&a, 0, &b, 0);
         assert!(s.arcs.len() == 1 && matches!(s.arcs[0].curve, Curve::Circle { .. }), "{:?}", s.arcs);
-        // A ball that only just reaches into another: a ring a ten-thousandth wide.
         let b = make::ball(&f.at(f.o + V3::X * (Real::new(3.5) - 1e-8)), 1.5).unwrap();
         let (s, _) = run(&a, 0, &b, 0);
         assert!(s.arcs.len() == 1, "{:?}", s.arcs);
-        // The plane that touches a ring twice cuts it in two circles that cross there.
         let t = make::torus(&Frame::WORLD, 3.0, 1.0).unwrap();
         let p2 = make::cylinder(&Frame::on(V3::ZERO, v3(1.0, 0.0, Real::new(8.0).sqrt())), 6.0, 1.0).unwrap();
         let cap = (0..3).find(|&i| p2.faces()[i].surface.is_plane() && p2.faces()[i].flip).unwrap();

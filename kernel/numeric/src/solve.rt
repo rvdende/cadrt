@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Small dense linear systems and banded ones.
 
 use crate::real::{ONE, Real, TWO, ZERO};
 
-/// Solves `a · x = b` by elimination with partial pivots, for each column of `b`. `a` has `n` rows of `n`, and `b` has
-/// `n` rows. `None` where the matrix is singular to rounding.
 pub fn dense(mut a: Vec<Real>, mut b: Vec<Real>, n: usize) -> Option<Vec<Real>> {
     let m = if n == 0 { 0 } else { b.len() / n };
     for i in 0..n {
@@ -51,7 +48,6 @@ pub fn dense(mut a: Vec<Real>, mut b: Vec<Real>, n: usize) -> Option<Vec<Real>> 
     Some(b)
 }
 
-/// `[a b; c d] · x = r`, or `None` where the determinant is nothing beside its terms.
 pub fn two(a: Real, b: Real, c: Real, d: Real, r: [Real; 2]) -> Option<[Real; 2]> {
     let det = a * d - b * c;
     if det == 0.0 || crate::tol::negligible(det, a.abs() * d.abs() + b.abs() * c.abs()) {
