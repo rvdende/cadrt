@@ -6,7 +6,7 @@ State on 2026-12-19. [DESIGN.md](DESIGN.md) says what the parts are for.
 
 | Suite | Passed | Note |
 |---|---|---|
-| brep-bench (624 cases) | 313 | By the bench's own harness: 313 pass, none is wrong, 309 are refused as not built yet, 2 are missing. What is refused needs fillets, chamfers, lofts, sweeps and swept volumes |
+| brep-bench (624 cases) | 443 | By the bench's own harness: 443 pass, none is wrong, 1 is built without a settled number to hold it against, 178 are refused, 2 are missing. Three of those refused are not followed where faces meet (below); the rest are not built yet: swept volumes, sweeps along paths, smooth lofts, fillets of varying radius or other sections |
 | brep-conformance | not run | no adapter yet |
 
 ## Parts
@@ -21,12 +21,13 @@ State on 2026-12-19. [DESIGN.md](DESIGN.md) says what the parts are for.
 | `measure` | Volume, area, moments. Distance, sections, meshes and the rest are missing |
 | `edit` | Faces moved, replaced, drafted, pushed and deleted. Free-form faces cannot be pushed yet |
 | `step` | Files written, AP214. Reading is missing |
+| `trial` | Tests that need several crates, each against a volume in closed form, on frames that are aslant |
 | `skin` | Solids grown and shrunk, shells, sheets thickened; corners rounded or sharp. An offset that folds over itself is refused |
-| fillets, chamfers | Not started |
+| `blend` | Fillets by a rolling ball and chamfers, mitred or closed flat, along any edges. A fillet's radius is the same all along; a chamfer's widths may change. At an inside corner where edges that stand out meet one that does not the ball rolls about what is there, as the spec of a rolling ball has it |
 
 ## Speed
 
-Against cadrs on one quiet core of gray, over the 202 shared cases, each timed alternately and the least of two kept: geometric mean
+Measured when 202 cases passed, and not since: against cadrs on one quiet core of gray, over those cases, each timed alternately and the least of two kept: geometric mean
 0.81 of cadrs's time, 34 cases more than twice as slow, totals 7.1 s against 4.9 s (13.5 s before searches had a tree of
 boxes and polynomials stopped allocating). Against [concrete](https://github.com/Paulllux/concrete) (C++, MIT) 2.8 times as
 slow; the gap is widest where it has closed forms for quadrics and patches and we trace.
@@ -53,7 +54,7 @@ No undefined behaviour, which in plain Rattle includes every index in bounds and
 - `geom`, all of it. Its one contract so far: `V3::at` requires an index below 3.
 - `numeric`, but for `cheb`, `roots` and `solve`, whose bounds of indices are open.
 
-The other ten crates say `proved = False`. **An unproved crate is less safe than the Rust was:** plain Rattle leaves
+The other twelve crates say `proved = False`. **An unproved crate is less safe than the Rust was:** plain Rattle leaves
 bounds and overflows to the proof and checks nothing at run time, where Rust would have stopped with an error.
 
 **Nothing is proved yet of what a function returns.** That an interval encloses the real result, the boundary's
@@ -65,17 +66,19 @@ What an unproved crate does, and what every function returns.
 
 ## Reviews
 
-None yet.
+Three reviews of the kernel for what is fitted to cases, or breaks on input that was not foreseen, are in [AUDIT.md](AUDIT.md), with what
+has been fixed and what is open.
 
 ## Next
 
 1. Contracts: interval arithmetic encloses the real result, then the boundary's invariant and the engine's rule. Open goals of
    safety, crate by crate, from `numeric` up.
-2. Fillets and chamfers, sweeps along paths, swept volumes, on the engine.
+2. Fillets of varying radius, swept volumes, sweeps along paths, smooth lofts, on the engine.
 3. The conformance adapter.
 
 ## Known faults
 
-- `measure` gives a wrong volume for a face of a torus that crosses its own axis (`boolean/elbow-tighter-than-its-tube`:
-  the solid and its STEP file are right).
-- Offsets past a surface's radius of curvature need the moved face cut where it crosses itself.
+- Offsets past a surface's radius of curvature need the moved face cut where it crosses itself: refused
+  (`offset/elliptic-cylinder-shrunk-past-its-curvature`, `offset/l-block-rounded-inside-grown-past-its-round`).
+- `edit/rounded-box-top-rim-chain-deleted` is refused: curves where extended faces meet are not followed.
+- `measure` and the methods that halve until they fit give up without a word at their least step.

@@ -44,7 +44,9 @@ Each is a Rattle crate under `kernel/`, and uses only those above it.
 | `engine` | Arranging, asking and sewing |
 | `make` | Primitives, extrusion, revolution, sweeps, lofts |
 | `measure` | Volume, area, moments, distance, sections, meshes |
-| `modify` | Fillets, chamfers, offsets, shells, drafts, edits of faces, swept volumes |
+| `skin` | Offsets, shells, sheets thickened |
+| `blend` | Fillets and chamfers |
+| `edit` | Faces moved, replaced, drafted, deleted |
 | `step` | ISO 10303-21 files, written and read |
 
 ## Geometry
@@ -59,7 +61,7 @@ other is traced: its points by Newton's method on both surfaces, its tangent and
 joined by quintic Hermite pieces that are halved until they are within the fitting tolerance.
 
 **Tolerance.** A model has one length `δ`, below which two points are one. It is the larger of `2⁻³⁰` of the model's size
-and the rounding of its largest coordinate (`numeric/src/tol.rs` derives both). Nothing else in the kernel decides that two
+and the rounding of its largest coordinate (`numeric/src/tol.rt` derives both). Nothing else in the kernel decides that two
 things coincide, and no operation has a tolerance of its own.
 
 **Charts.** A face has no seam. Each surface maps a face one-to-one into the plane: a cylinder's or a cone's side and a
@@ -80,9 +82,9 @@ invariant then states:
 So no operation can return an open or inconsistently oriented shell. A result that touches itself has separate edges on
 each side of the contact.
 
-## What is proved
+## What is to be proved
 
-The specification is over the reals, and the proofs are in AnTT.
+The specification is over the reals, and the proofs are in AnTT. [PROGRESS.md](PROGRESS.md) says which of these are done.
 
 - **The engine's rule** (`engine/specs`). Take any oracle and any line in general position. If the candidates cover the
   places where the oracle changes along the line, the regions kept are crossed exactly where it changes. So counting their
