@@ -20,7 +20,8 @@ pub struct Pair<'a> {
 pub struct Jet {
     pub x: V3,
     pub t: V3,
-    pub k: V3,
+    /// How it bends, if the surfaces tell that.
+    pub k: Option<V3>,
 }
 
 #[derive(Drop)]
@@ -74,16 +75,15 @@ impl<'a> Pair<'a> {
         let c = n.dot(m);
         let [r, s] = numeric::solve::two(1.0, c, c, 1.0, [-self.a.bend(p, t), -self.fb.form(x, q, self.size)?.bend(t, t)])?;
         let k = n * r + m * s;
-        if t.is_finite() && k.is_finite() { Some(Jet { x, t, k }) } else { None }
+        if t.is_finite() && k.is_finite() { Some(Jet { x, t, k: Some(k) }) } else { None }
     }
 
-    /// The curve at a point of both surfaces. Where the parameters of one stall its curvature may have no bound: there none
-    /// is told, and whatever is fitted from there has to be short enough not to need it.
+    /// The curve at a point of both surfaces. Where the parameters of one stall its curvature may have no bound.
     fn end(&self, p: V3, way: V3) -> Option<Jet> {
         self.jet(p, way).or_else(|| {
             let t = self.fa.foot(p)?.2.cross(self.fb.foot(p)?.2).unit();
             let t = if t.dot(way) < 0.0 { -t } else { t };
-            if t.is_finite() { Some(Jet { x: p, t, k: V3::ZERO }) } else { None }
+            if t.is_finite() { Some(Jet { x: p, t, k: None }) } else { None }
         })
     }
 
@@ -221,12 +221,11 @@ impl<'a> Pair<'a> {
         [d, -d, e, -e].into_iter().filter_map(|d| self.limit(c.x, d)).collect()
     }
 
-    /// The curve at a crossing, the way of `d`. The normals tell nothing there, so its curvature is taken from a point
-    /// beside it: a third of the digits away, where what rounding does to it and what the distance does are alike.
+    /// The curve at a crossing, the way of `d`, if there is any of it beside: a third of the digits away, where what
+    /// rounding does and what the distance does are alike. How it bends the normals do not tell there.
     fn limit(&self, x: V3, d: V3) -> Option<Jet> {
         let beside = self.onto(x + d * (self.size * EPSILON.cbrt()))?;
-        let j = self.jet(beside, d)?;
-        Some(Jet { x, t: d, k: j.k - d * j.k.dot(d) })
+        self.jet(beside, d).map(|_| Jet { x, t: d, k: None })
     }
 
     fn piece(&self, a: &Jet, b: &Jet) -> (BCurve, Real) {
@@ -234,7 +233,7 @@ impl<'a> Pair<'a> {
         let mut long = a.x.dist(b.x);
         let mut last = INFINITY;
         loop {
-            let c = join(&[0.0, long], &[*a, *b]);
+            let c = join(&[0.0, long], &bent(a, b, long));
             let next: Real = rule.iter().map(|&(x, w)| w * long * c.jet(long * x, 1)[1].norm()).fold(ZERO, |a, b| a + b);
             let moved = (next - long).abs();
             if !(numeric::nears(moved, last) && moved > EPSILON * long) {
@@ -282,6 +281,7 @@ impl<'a> Pair<'a> {
     ) -> Result<(Vec<Real>, Vec<Jet>, End), V3> {
         let merge = self.s.tol.merge;
         let room = self.within.grow(merge);
+        let clear = (merge * self.size).sqrt();
         let mut at = vec![ZERO];
         let mut jets = vec![*start];
         let mut step = HALF * self.size;
@@ -290,10 +290,11 @@ impl<'a> Pair<'a> {
             let first = jets.len() == 1;
             let (next, c, long, off) = loop {
                 if step <= self.size * EPSILON.sqrt() {
-                    let goes_on = !first || keep(here.x + here.t * (TWO * merge));
+                    // Beside an edge it is kept for as far as the two count as one, and at a slant that is farther.
+                    let goes_on = at[at.len() - 1] > clear || [TWO * merge, clear].iter().all(|&d| keep(start.x + start.t * d));
                     return if goes_on { Err(here.x) } else { Ok((at, jets, End::Out)) };
                 }
-                let ahead = here.x + here.t * step + here.k * (HALF * step * step);
+                let ahead = here.x + here.t * step + here.k.unwrap_or(V3::ZERO) * (HALF * step * step);
                 let next = self.onto(ahead).and_then(|x| self.jet(x, here.t));
                 if let Some(next) = next {
                     let (c, long) = self.piece(&here, &next);
@@ -370,17 +371,25 @@ impl<'a> Pair<'a> {
         }
     }
 
-    pub fn curve(&self, at: &[Real], jets: &[Jet]) -> (Curve, [Real; 2], bool) {
+    pub fn curve(&self, at: &[Real], found: &[Jet]) -> (Curve, [Real; 2], bool) {
+        let mut jets = found.to_vec();
+        for i in 1..jets.len() {
+            let [a, b] = bent(&jets[i - 1], &jets[i], at[i] - at[i - 1]);
+            (jets[i - 1], jets[i]) = (a, b);
+        }
+        let jets = &jets[..];
+        let bends = |j: &Jet| j.k.unwrap_or(V3::ZERO);
         let fit = self.s.tol.fit;
         let (a, z) = (jets[0], jets[jets.len() - 1]);
         let long = at[at.len() - 1];
-        if jets.iter().all(|j| shape::off_chord(j.x, a.x, z.x) <= fit && j.k.norm() * long * long <= fit) {
+        if jets.iter().all(|j| shape::off_chord(j.x, a.x, z.x) <= fit && bends(j).norm() * long * long <= fit) {
             let (c, r) = Curve::segment(a.x, z.x);
             return (c, r, true);
         }
         let mid = jets[jets.len() / 2];
-        let r = ONE / mid.k.norm();
-        let flat = Frame::toward(mid.x + mid.k * (r * r), mid.t.cross(mid.k).unit(), a.x - mid.x);
+        let k = bends(&mid);
+        let r = ONE / k.norm();
+        let flat = Frame::toward(mid.x + k * (r * r), mid.t.cross(k).unit(), a.x - mid.x);
         if jets.iter().all(|j| flat.local(j.x).z.abs() <= fit) {
             let round = Curve::Circle { f: flat, r };
             let mut all = vec![round];
@@ -418,8 +427,24 @@ impl<'a> Pair<'a> {
     }
 }
 
+/// Two ends of a stretch of this length, each with the bend that the rest of them leaves it where none is known: that of
+/// the polynomial of the lowest degree through them.
+fn bent(a: &Jet, b: &Jet, long: Real) -> [Jet; 2] {
+    let one = |a: &Jet, b: &Jet| {
+        let off = b.x - a.x - a.t * long;
+        let turn = (b.t - a.t) * long;
+        let k = match b.k {
+            Some(k) => off * 12.0 - turn * 6.0 + k * (long * long),
+            None => off * 6.0 - turn * 2.0,
+        };
+        Some(k / (long * long))
+    };
+    let back = |j: &Jet| Jet { t: -j.t, ..*j };
+    [Jet { k: a.k.or_else(|| one(a, b)), ..*a }, Jet { k: b.k.or_else(|| one(&back(b), &back(a))), ..*b }]
+}
+
 fn join(at: &[Real], jets: &[Jet]) -> BCurve {
     let flat = |v: V3| [v.x, v.y, v.z, ZERO];
-    let rows: Vec<[nurbs::H; 3]> = jets.iter().map(|j| [lift(j.x, 1.0), flat(j.t), flat(j.k)]).collect();
+    let rows: Vec<[nurbs::H; 3]> = jets.iter().map(|j| [lift(j.x, 1.0), flat(j.t), flat(j.k.unwrap_or(V3::ZERO))]).collect();
     hermite(at, &rows)
 }
