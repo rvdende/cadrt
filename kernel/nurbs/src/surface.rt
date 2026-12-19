@@ -175,6 +175,12 @@ impl BSurface {
         self.each(0, &|c| c.between(u[0], u[1])).each(1, &|c| c.between(v[0], v[1]))
     }
 
+    /// The surface run on past its edges, unless its weights do not stay above nought there.
+    pub fn past(&self, u: [Real; 2], v: [Real; 2]) -> Option<BSurface> {
+        let s = self.each(0, &|c| c.past(u[0], u[1])).each(1, &|c| c.past(v[0], v[1]));
+        BSurface::new(s.degree, s.knots, s.points)
+    }
+
     /// The ends of the longest stretches between knots, of those that halving gives, that one polynomial tells to `fit`. It is
     /// held against each piece that it goes over, so a stretch hides nothing from a rule of that order.
     pub fn stretches(&self, way: usize, fit: Real) -> Vec<Real> {

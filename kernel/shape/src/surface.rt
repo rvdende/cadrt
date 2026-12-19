@@ -433,6 +433,30 @@ impl Surface {
         }
     }
 
+    /// The surface run on by `by` past each edge that it ends at, but no farther than its last span is long: how a surface
+    /// goes on is told by how it was, over about as much of it.
+    pub fn past(&self, by: Real) -> Surface {
+        let Surface::Spline(sheet) = self else { return self.clone() };
+        let rule = numeric::cheb::Rule::new();
+        let to = [0, 1].map(|way| {
+            let range = sheet.range(way);
+            let breaks = sheet.s.breaks(way);
+            let spans = [breaks[1] - breaks[0], breaks[breaks.len() - 1] - breaks[breaks.len() - 2]];
+            [0, 1].map(|end| {
+                if sheet.wraps[way] || sheet.poles[way][end].is_some() {
+                    return range[end];
+                }
+                let speed = |t: Real| {
+                    if way == 0 { sheet.patch(range[end], t, 1).u.norm() } else { sheet.patch(t, range[end], 1).v.norm() }
+                };
+                let least = rule.extent(sheet.range(1 - way), sheet.close() / (range[1] - range[0]), &speed)[0];
+                let step = if least * spans[end] > by { by / least } else { spans[end] };
+                range[end] + if end == 0 { -step } else { step }
+            })
+        });
+        sheet.s.past(to[0], to[1]).map_or_else(|| self.clone(), Surface::spline)
+    }
+
     pub fn offset(&self, d: Real) -> Option<Surface> {
         Some(match self {
             Surface::Plane(f) => Surface::Plane(f.at(f.o + f.z * d)),

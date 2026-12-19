@@ -155,6 +155,33 @@ impl BCurve {
         BCurve { degree: p, knots, points }
     }
 
+    /// The curve run on to `[a, b]`, past its own ends, as the polynomials of its first and last spans go on. Each control
+    /// point near an end is the span's blossom at `degree` knots that follow each other, and has those at the end moved one
+    /// by one.
+    pub fn past(&self, a: Real, b: Real) -> BCurve {
+        let mut c = self.clamp();
+        let (p, n) = (c.degree, c.points.len() - 1);
+        for r in 1..p + 1 {
+            for i in (n - p + r..n + 1).rev() {
+                let k = (b - c.knots[i]) / (c.knots[i + p - r + 1] - c.knots[i]);
+                c.points[i] = mix(c.points[i - 1], ONE - k, c.points[i], k);
+            }
+        }
+        for k in &mut c.knots[n + 1..] {
+            *k = b;
+        }
+        for r in 1..p + 1 {
+            for i in 0..p - r + 1 {
+                let k = (c.knots[i + p + 1] - a) / (c.knots[i + p + 1] - c.knots[i + r]);
+                c.points[i] = mix(c.points[i + 1], ONE - k, c.points[i], k);
+            }
+        }
+        for k in &mut c.knots[..p + 1] {
+            *k = a;
+        }
+        c
+    }
+
     pub fn written(&self, degree: usize, knots: &[Real]) -> BCurve {
         crate::interpolate(degree, knots, &|x| self.homogeneous(x, 0)[0])
     }

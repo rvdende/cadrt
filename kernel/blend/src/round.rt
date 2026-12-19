@@ -70,7 +70,14 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing) -> Made<Vec<P
     for u in chosen.iter().flat_map(|&e| creases.near.users[e].iter()) {
         kept[u.0] = true;
     }
-    let near = Near::new(parts, kept, [r, r], false, false);
+    // Where a blend ends in a face across it the ball goes on until it is past that face, less than its width away.
+    let mut on = parts.clone();
+    for f in 0..kept.len() {
+        if kept[f] {
+            on.faces[f].surface = parts.faces[f].surface.past(r * 2.0);
+        }
+    }
+    let near = Near::new(&on, kept, [r, r], false, false);
     let mut roll = Roll { creases, near: &near, up, r, arcs: Vec::new(), limits: Vec::new() };
     let mut d = Drawing::new(Parts::new());
     d.past = (0..parts.faces.len()).map(|f| roll.runs_on(f)).collect();
