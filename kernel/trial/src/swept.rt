@@ -3,6 +3,7 @@ use crate::engine::{holds, made, on, skew};
 use ::swept::{swept, Screw};
 use geom::{v2, Frame};
 use make::{ball, block, cylinder, extrude, polygon, torus};
+use numeric::quad::gauss;
 use numeric::{Elementary, PI, Real, TAU, TWO, ZERO};
 
 /// A convex body adds its shadow times the way.
@@ -66,6 +67,27 @@ fn a_bar_turned() {
         holds(swept(&bar, &[Screw::turn(&f, angle)]), plan * h);
     }
     holds(swept(&bar, &[Screw::turn(&f, TAU)]), PI * (top - r * r) * h);
+}
+
+/// Across the axis, so that its ends are balls' skins where it swings, and the hole it leaves is round its nearer end. At
+/// each height it is a bar.
+#[test]
+fn a_pin_swung() {
+    let f = skew();
+    let [r, a, c] = [4.0, 5.0, 1.5].map(|x: f64| Real::new(x));
+    let pin = made(cylinder(&Frame::toward(f.point(r, ZERO, ZERO), f.x, f.y), c, a));
+    let far = r + a;
+    let over = |angle: Real| {
+        let plan = |b: Real| {
+            let top = far * far + b * b;
+            a * b * 2.0 + b.atan2(far) * top - b * far + angle * (top - r * r) / 2.0
+        };
+        let half = PI / 2.0;
+        gauss(40).iter().fold(ZERO, |sum, &(x, w)| sum + plan(c * (half * x).cos()) * c * (half * x).cos() * PI * w)
+    };
+    for angle in [1.0, 2.5, 4.0].map(|x: f64| Real::new(x)) {
+        holds(swept(&pin, &[Screw::turn(&f, angle)]), over(angle));
+    }
 }
 
 /// One motion after another, the second from where the first one ended.

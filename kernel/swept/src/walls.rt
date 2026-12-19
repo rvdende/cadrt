@@ -118,7 +118,7 @@ impl Walls {
                 return Err(why);
             }
             for a in found.arcs {
-                for path in self.lasting(&a.curve, a.range, &[&slip], &way) {
+                for path in self.lasting(&a.curve, a.range, &[(&slip, face.flip)], &way) {
                     out.push(Ridge { path, on: vec![f] });
                 }
             }
@@ -139,8 +139,8 @@ impl Walls {
                 // Above nought where the second face turns away from the first.
                 let out_ = -k.dot(n.cross(if along { d } else { -d })) * bounds.diagonal();
                 if out_ >= -merge && side(n) == 0.0 && side(k) == 0.0 {
-                    let [a, b] = [f, g].map(|f| Field::slip(&b.faces()[f].surface, way, rate));
-                    for path in self.lasting(&e.curve, [from, t], &[&a, &b], &way) {
+                    let [one, other] = [f, g].map(|f| Field::slip(&b.faces()[f].surface, way, rate));
+                    for path in self.lasting(&e.curve, [from, t], &[(&one, b.faces()[f].flip), (&other, b.faces()[g].flip)], &way) {
                         out.push(Ridge { path, on: vec![f, g] });
                     }
                 } else if out_ >= -merge && side(n) * side(k) <= 0.0 && w.cross(d).norm() > merge {
@@ -155,11 +155,11 @@ impl Walls {
     /// The parts of a curve along which the faces that it is on neither move into what is beside it nor leave it, and where
     /// what is there is outside just before and just after: how fast the slip grows along the way tells, and it is nought
     /// where the curve goes the way that it is carried and what it sweeps turns back.
-    fn lasting(&self, c: &Curve, range: [Real; 2], slips: &[&Field], way: &Twist) -> Vec<Path> {
+    fn lasting(&self, c: &Curve, range: [Real; 2], slips: &[(&Field, bool)], way: &Twist) -> Vec<Path> {
         let tol = self.search.tol;
-        let grows = |f: &Field, t: Real| {
+        let grows = |&(f, flip): &(&Field, bool), t: Real| {
             let p = c.point(t);
-            f.foot(p).map_or(ZERO / ZERO, |x| way.at(p).dot(x.2) / f.rate())
+            f.foot(p).map_or(ZERO / ZERO, |x| way.at(p).dot(if flip { -x.2 } else { x.2 }) / f.rate())
         };
         let mut cuts = range.to_vec();
         let breaks = Path { curve: c.clone(), range, along: true }.breaks();
@@ -179,7 +179,7 @@ impl Walls {
         for t in cuts {
             if c.length(from, t) > tol.merge {
                 let mid = HALF * (from + t);
-                let along = way.at(c.point(mid)).cross(c.tangent(mid)).norm() / slips[0].rate() <= tol.merge;
+                let along = way.at(c.point(mid)).cross(c.tangent(mid)).norm() / slips[0].0.rate() <= tol.merge;
                 if !along && slips.iter().all(|f| grows(f, mid) >= -tol.merge) {
                     out.push(Path { curve: c.clone(), range: [from, t], along: true });
                 }
