@@ -8,6 +8,8 @@ use shape::Curve;
 #[derive(Clone, Default, Drop)]
 pub struct Hits {
     pub at: Vec<Real>,
+    /// Of each of those, how far along the curve the two count as one there: its place is no surer than that.
+    pub over: Vec<[Real; 2]>,
     pub along: Vec<[Real; 2]>,
 }
 
@@ -74,14 +76,17 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
         match (lo, hi) {
             (Some(a), Some(b)) if a < b && c.length(a, b) > TWO * s.tol.merge => {
                 out.along.push([a, b]);
-                if k.signs[0] != 0.0 {
-                    out.at.push(a);
-                }
-                if k.signs[1] != 0.0 {
-                    out.at.push(b);
+                for (sign, t) in k.signs.into_iter().zip([a, b]) {
+                    if sign != 0.0 {
+                        out.at.push(t);
+                        out.over.push([t, t]);
+                    }
                 }
             }
-            _ => out.at.push(settle(c, to, &k, s.tol.fit)),
+            _ => {
+                out.at.push(settle(c, to, &k, s.tol.fit));
+                out.over.push(k.range);
+            }
         }
     }
     out

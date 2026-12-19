@@ -96,6 +96,7 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
     let merge = s.tol.merge;
     let mut points = Points::new(merge);
     let place: Vec<usize> = parts.vertices.iter().map(|&p| points.add(p)).collect();
+    let places = points.all.len();
     let mut lines: Vec<Line> = parts
         .edges
         .iter()
@@ -141,7 +142,7 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
         if lines[e].edge_of.iter().any(|&g| g == f || apart(g, f)) || lines[e].inside.contains(&f) {
             continue;
         }
-        let (at, along) = strike(&lines[e], &regions[f], &boxes[f], s);
+        let (at, along) = strike(&lines[e], &regions[f], &boxes[f], &points.all[..places], s);
         for p in at {
             let v = points.add(p);
             on[f].insert(v);
@@ -229,7 +230,7 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
         if lines[e].inside.iter().any(|&g| g == f || apart(g, f)) {
             continue;
         }
-        for p in strike(&lines[e], &regions[f], &boxes[f], s).0 {
+        for p in strike(&lines[e], &regions[f], &boxes[f], &points.all[..places], s).0 {
             let v = points.add(p);
             on[f].insert(v);
             for &g in &lines[e].inside {
@@ -303,9 +304,20 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
     Arrangement { points: points.all, pieces, faces: faces.into_iter().map(|f| f.0).collect(), boxes, lost }
 }
 
-fn strike(l: &Line, r: &Region, within: &Bounds, s: &Search) -> (Vec<V3>, bool) {
+/// Where a curve meets a face. Where it touches it for a stretch, a corner drawn in that stretch is the place, if it is on both.
+fn strike(l: &Line, r: &Region, within: &Bounds, places: &[V3], s: &Search) -> (Vec<V3>, bool) {
+    let merge = s.tol.merge;
     let h = hits(&l.curve, l.range, &Field::of(&r.surface), within, s);
-    (h.at.iter().map(|&t| l.curve.point(t)).filter(|&x| meets(r, x, s.tol.merge)).collect(), !h.along.is_empty())
+    let place = |(&t, over): (&Real, &[Real; 2])| {
+        let x = l.curve.point(t);
+        let on = |p: V3| l.curve.point(l.curve.nearest(p, over[0], over[1])).dist(p) <= merge && meets(r, p, merge);
+        let part = l.curve.bounds(over[0], over[1]);
+        if part.diagonal() <= merge {
+            return x;
+        }
+        places.iter().copied().filter(|&p| part.grow(merge).has(p) && on(p)).min_by(|p, q| p.dist(x).total_cmp(&q.dist(x))).unwrap_or(x)
+    };
+    (h.at.iter().zip(&h.over).map(place).filter(|&x| meets(r, x, merge)).collect(), !h.along.is_empty())
 }
 
 fn meets(r: &Region, x: V3, merge: Real) -> bool {
