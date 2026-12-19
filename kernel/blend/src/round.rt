@@ -116,11 +116,22 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
     fn touches(&self, f: usize, q: V3, on: &[Origin]) -> bool {
         let r = &self.near.regions[f];
         let x = r.surface.point(r.surface.invert(q, None));
-        let past = |[i, j]: [usize; 2]| {
-            let e = self.near.parts.faces[f].loops[i][j].edge;
-            self.near.other(e, f).map_or(true, |g| !self.heeds(g, q, on))
+        if r.has(x) != Side::Out {
+            return true;
+        }
+        let Some((far, [i, j], t)) = r.nearest_edge(x) else { return false };
+        let (near, merge) = (self.near, self.near.tol.merge);
+        let u = near.parts.faces[f].loops[i][j];
+        let edge = &near.parts.edges[u.edge];
+        let y = edge.curve.point(t);
+        let corner = edge.ends.iter().copied().find(|&v| near.parts.vertices[v].dist(y) <= merge);
+        let beyond = |o: &Use| {
+            let e = &near.parts.edges[o.edge];
+            let meets = o.edge == u.edge || corner.is_some_and(|v| e.ends.contains(&v));
+            meets && (x - y).dot(near.into(f, o.edge, o.along, e.curve.nearest(y, e.range[0], e.range[1]))) < -merge
         };
-        r.has(x) != Side::Out || r.nearest_edge(x).is_some_and(|e| e.0 <= self.near.tol.merge || past(e.1))
+        let past = |o: &Use| near.other(o.edge, f).map_or(true, |g| !self.heeds(g, q, on));
+        far <= merge || near.parts.faces[f].loops.iter().flatten().all(|o| !beyond(o) || past(o))
     }
 
     /// Whether the ball about `q` that touches these may not cut into face `g`.
