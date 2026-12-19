@@ -5,6 +5,7 @@ use crate::sheet::{nearest_pole, revolved, Pole, Sheet};
 use crate::{near, wrap, Curve, TURN};
 use geom::{v2, Affine, Bounds, Frame, V2, V3};
 use nurbs::{BSurface, Patch};
+use std::cell::Cell;
 use std::sync::Arc;
 
 /// A surface with two parameters. Its own normal is `S_u × S_v`, outward for the round ones.
@@ -465,17 +466,22 @@ impl Surface {
         let middle = self.invert(c.point(HALF * (range[0] + range[1])), None);
         let j = self.patch(middle.x, middle.y, 1);
         let mut out = Vec::new();
+        let last = Cell::new(middle);
         for way in 0..2 {
-            let last = knots[way].len() - 1;
-            let wide = knots[way][last] - knots[way][0];
+            let (first, last_knot) = (if sheet.wraps[way] { 0 } else { 1 }, knots[way].len() - 1);
+            if first == last_knot {
+                continue;
+            }
+            let wide = knots[way][last_knot] - knots[way][0];
             let round = |x: Real| if sheet.wraps[way] { x - ((x - [middle.x, middle.y][way]) / wide).round() * wide } else { x };
             let at = |t: Real| {
-                let q = self.invert(c.point(t), None);
+                let q = self.invert(c.point(t), Some(last.get()));
+                last.set(q);
                 (round([q.x, q.y][way]), sheet.stretch(q))
             };
             let fit = (wide * PART).max(fit / [j.u, j.v][way].norm());
             let pieces = cheb::pieces(rule, &range, fit, &|_, _| false, &at);
-            for k in &knots[way][if sheet.wraps[way] { 0 } else { 1 }..last] {
+            for k in &knots[way][first..last_knot] {
                 let k = round(*k);
                 let level = |p: &Piece| Piece { range: p.range, c: p.c.iter().map(|x| x - k).collect() };
                 let met = cheb::contacts(&pieces.iter().map(level).collect::<Vec<Piece>>(), fit);

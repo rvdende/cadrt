@@ -208,11 +208,12 @@ pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: Real, touch: Re
                     Vec::new()
                 });
             }
+            // At least as square to the axis as the cone's side is, it cuts one half of the cone.
+            if h * c > 0.0 && (c.abs() - sin) * size >= -tol {
+                return Some(Vec::new());
+            }
             if (c.abs() - sin) * size <= tol {
                 return open(plane, f, *sin, *cos, at, size).map(|c| vec![c]);
-            }
-            if h * c > 0.0 {
-                return Some(Vec::new());
             }
             let x = (f.z * c.signum() - n * c.abs()).unit();
             let out = (n * c.signum() - f.z * c.abs()).unit();
@@ -282,6 +283,21 @@ mod tests {
             }
         }
         assert!(found > 30, "{found}");
+    }
+
+    #[test]
+    fn past_the_tip() {
+        let (sin, cos) = (Real::new(0.6), Real::new(0.8));
+        let s = Surface::Cone { f: Frame::WORLD, sin, cos };
+        for (h, count) in [(ONE, 1), (-ONE, 0)] {
+            for lean in [-1e-11, 0.0, 1e-11] {
+                let n = v3(-cos, 0.0, sin + Real::new(lean));
+                let p = Frame::on(v3(0.0, 0.0, h), n);
+                let found = flat(&p, &s, V3::ZERO, 10.0, 1e-9, 1e-9).unwrap();
+                assert_eq!(found.len(), count);
+                assert!(found.iter().all(|c| s.off(c.point(0.5), None) < 1e-9 && c.point(0.0).norm() < 1e3));
+            }
+        }
     }
 
     #[test]
