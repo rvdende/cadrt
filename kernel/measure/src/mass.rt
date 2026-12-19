@@ -54,10 +54,8 @@ fn add(a: &mut Sums, b: &Sums, w: Real) {
 }
 
 /// What is summed over the face's parameters: by the divergence theorem, `∭ x dV` is `∬ x² / 2 n_x dA`, and so on.
-fn density(s: &Surface, q: V2) -> Sums {
-    let j = s.patch(q.x, q.y, 1);
-    let n = j.u.cross(j.v);
-    let p = j.p;
+fn density([p, u, v]: [V3; 3]) -> Sums {
+    let n = u.cross(v);
     [
         n.norm(),
         p.dot(n) / 3.0,
@@ -248,8 +246,30 @@ fn column(s: &Surface, r: &Rows, a: Real, b: Real, rule: &[(Real, Real)]) -> Sum
     for k in breaks.windows(2) {
         let h = k[1] - k[0];
         if h > 0.0 {
+            let ends = [r.at(a, k[0]), r.at(a, k[1])];
+            let across = (0..2).find(|&way| [ends[0].x, ends[0].y][way] == [ends[1].x, ends[1].y][way]);
+            let strip = match (s, across) {
+                (Surface::Spline(sheet), Some(way)) => {
+                    let mid = ends[0].lerp(ends[1], 0.5);
+                    let here = sheet.into_range(mid);
+                    let (x, y) = if way == 0 { (here.x, here.y) } else { (here.y, here.x) };
+                    Some((way, here - mid, sheet.s.strip(way, x, y)))
+                }
+                _ => None,
+            };
             for &(y, wy) in rule {
-                add(&mut out, &density(s, r.at(a, k[0] + h * y)), wy * h * area * turned);
+                let q = r.at(a, k[0] + h * y);
+                let place = match &strip {
+                    Some((way, shift, line)) => {
+                        let [p, side, along] = line.at(if *way == 0 { q.y + shift.y } else { q.x + shift.x });
+                        if *way == 0 { [p, side, along] } else { [p, along, side] }
+                    }
+                    None => {
+                        let j = s.patch(q.x, q.y, 1);
+                        [j.p, j.u, j.v]
+                    }
+                };
+                add(&mut out, &density(place), wy * h * area * turned);
             }
         }
     }

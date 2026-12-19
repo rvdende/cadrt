@@ -24,6 +24,37 @@ pub struct BSurface {
     pub points: Vec<H>,
 }
 
+/// A line of a surface in one span, as control points of it and of how it changes to its side.
+#[derive(Drop)]
+pub struct Strip<'a> {
+    knots: &'a [Real],
+    span: usize,
+    points: Vec<[H; 2]>,
+}
+
+impl Strip<'_> {
+    /// The point, and its derivatives to the side and along.
+    pub fn at(&self, y: Real) -> [V3; 3] {
+        let q = self.points.len() - 1;
+        if q < COMMON { self.sums::<COMMON>(y) } else { self.sums::<ANY>(y) }
+    }
+
+    fn sums<const N: usize>(&self, y: Real) -> [V3; 3] {
+        let n = basis::<N>(self.knots, self.points.len() - 1, self.span, y, 1);
+        let mut h = [[ZERO; 4]; 3];
+        for (j, c) in self.points.iter().enumerate() {
+            for d in 0..4 {
+                h[0][d] += n[0][j] * c[0][d];
+                h[1][d] += n[0][j] * c[1][d];
+                h[2][d] += n[1][j] * c[0][d];
+            }
+        }
+        let part = |h: H| geom::v3(h[0], h[1], h[2]);
+        let (w, p) = (h[0][3], part(h[0]) / h[0][3]);
+        [p, (part(h[1]) - p * h[1][3]) / w, (part(h[2]) - p * h[2][3]) / w]
+    }
+}
+
 impl BSurface {
     pub fn new(degree: [usize; 2], knots: [Vec<Real>; 2], points: Vec<H>) -> Option<BSurface> {
         let mut size = [0, 0];
@@ -93,6 +124,26 @@ impl BSurface {
         let svv = (part(h[0][2]) - sv * (TWO * h[0][1][3]) - s * h[0][2][3]) / w;
         let suv = (part(h[1][1]) - sv * h[1][0][3] - su * h[0][1][3] - s * h[1][1][3]) / w;
         Patch { p: s, u: su, v: sv, uu: suu, uv: suv, vv: svv }
+    }
+
+    /// The line where the parameter of one way is `x`, within the span of the other that has `y`.
+    pub fn strip(&self, way: usize, x: Real, y: Real) -> Strip<'_> {
+        let [p, q] = [self.degree[way], self.degree[1 - way]];
+        let s = [span(&self.knots[way], p, x), span(&self.knots[1 - way], q, y)];
+        let n = basis::<ANY>(&self.knots[way], p, s[0], x, 1);
+        let mut points = vec![[[ZERO; 4]; 2]; q + 1];
+        for i in 0..p + 1 {
+            for j in 0..q + 1 {
+                let (a, b) = (s[0] - p + i, s[1] - q + j);
+                let c = &self.points[if way == 0 { a * self.size[1] + b } else { b * self.size[1] + a }];
+                for k in 0..2 {
+                    for d in 0..4 {
+                        points[j][k][d] += n[k][i] * c[d];
+                    }
+                }
+            }
+        }
+        Strip { knots: &self.knots[1 - way], span: s[1], points }
     }
 
     pub fn point(&self, u: Real, v: Real) -> V3 {
