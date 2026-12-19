@@ -68,6 +68,7 @@ impl Curve {
             Curve::Line { .. } => Bounds::of(&[self.point(a), self.point(b)]),
             Curve::Circle { f, r } => arc_bounds(f, *r, *r, a, b),
             Curve::Ellipse { f, a: p, b: q } => arc_bounds(f, *p, *q, a, b),
+            Curve::Spline(_) if !(a < b) => Bounds::of(&[self.point(a)]),
             Curve::Spline(c) => c.bounds(a, b),
         }
     }
@@ -164,6 +165,7 @@ impl Curve {
         match self {
             Curve::Line { .. } => b - a,
             Curve::Circle { r, .. } => r * (b - a),
+            _ if !(a < b) => ZERO,
             _ => {
                 let mut breaks = vec![a];
                 if let Curve::Spline(c) = self {

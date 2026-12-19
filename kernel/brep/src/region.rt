@@ -48,6 +48,17 @@ const GOLDEN: Real = 0.381_966_011_250_105_1;
 const TERMS: usize = ORDER / 2 + 1;
 
 impl Path {
+    /// Its ends, and the places between them where it goes from one polynomial to the next.
+    pub fn breaks(&self) -> Vec<Real> {
+        let [a, b] = self.range;
+        let mut out = vec![a];
+        if let Curve::Spline(c) = &self.curve {
+            out.extend(c.breaks().into_iter().filter(|&t| t > a && t < b));
+        }
+        out.push(b);
+        out
+    }
+
     pub fn from(&self) -> V3 {
         self.curve.point(self.range[if self.along { 0 } else { 1 }])
     }

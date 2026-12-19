@@ -140,7 +140,7 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
         for p in at {
             let v = points.add(p);
             on[f].insert(v);
-            for &g in &lines[e].edge_of {
+            for &g in lines[e].edge_of.iter().chain(&lines[e].inside) {
                 on[g].insert(v);
             }
         }

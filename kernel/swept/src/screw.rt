@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, ONE, Real, ZERO};
+use numeric::cheb::{contacts, pieces, smooth, Rule};
+use numeric::{Elementary, HALF, ONE, Real, TWO, ZERO};
 use brep::Path;
 use geom::{Affine, Bounds, Frame, Twist, V3};
 use make::{helical, sheet, spun, trail};
 use numeric::tol::noise;
+use numeric::Tol;
 use shape::{revolved, Curve, Surface, TURN};
 
 /// A motion that looks the same to the body at every moment of it: turning about an axis by `angle` while rising along it by
@@ -80,7 +82,7 @@ impl Screw {
     }
 
     /// The way of a point, over a range of nought to the angle, or to how far it slides; nothing if it stays where it is.
-    pub fn trail(&self, p: V3, tol: numeric::Tol) -> Option<(Curve, [Real; 2])> {
+    pub fn trail(&self, p: V3, tol: Tol) -> Option<(Curve, [Real; 2])> {
         if self.angle == 0.0 {
             return Some(Curve::segment(p, p + self.axis.z * self.rise));
         }
@@ -94,12 +96,76 @@ impl Screw {
         Some((trail(p, &[ZERO, self.angle], &helical(self.axis, self.rise / self.angle), tol.fit), [ZERO, self.angle]))
     }
 
+    /// The curve that tells which ways a path crosses: every point of a way has one place in it. They are told apart by where
+    /// they cross a plane square to the axis, or a half plane that ends in it where the motion does not rise.
+    pub fn flat(&self, p: &Path, fit: Real) -> Curve {
+        let wind = if self.rise == 0.0 { ZERO } else { self.angle / self.rise };
+        let at = |t: Real| {
+            let j = p.curve.jet(t, 2);
+            let [x, v, a] = [self.axis.local(j[0]), self.axis.along(j[1]), self.axis.along(j[2])];
+            if self.rise == 0.0 {
+                let r = x.x.hypot(x.y);
+                let [dr, ddr] = if r == 0.0 {
+                    let side = if t > HALF * (p.range[0] + p.range[1]) { -ONE } else { ONE };
+                    let long = side * v.x.hypot(v.y);
+                    [long, if long == 0.0 { ZERO } else { (v.x * a.x + v.y * a.y) / long }]
+                } else {
+                    let dr = (x.x * v.x + x.y * v.y) / r;
+                    [dr, (v.x * v.x + v.y * v.y + x.x * a.x + x.y * a.y - dr * dr) / r]
+                };
+                return [[r, x.z, ZERO, ONE], [dr, v.z, ZERO, ZERO], [ddr, a.z, ZERO, ZERO]];
+            }
+            let [w, dw, ddw] = [-x.z * wind, -v.z * wind, -a.z * wind];
+            let (s, c) = w.sin_cos();
+            let turned = |x: Real, y: Real, h: Real| [c * x - s * y, s * x + c * y, ZERO, h];
+            [
+                turned(x.x, x.y, ONE),
+                turned(v.x - dw * x.y, v.y + dw * x.x, ZERO),
+                turned(a.x - dw * v.y * TWO - ddw * x.y - dw * dw * x.x, a.y + dw * v.x * TWO + ddw * x.x - dw * dw * x.y, ZERO),
+            ]
+        };
+        Curve::spline(nurbs::fit(&p.breaks(), fit, &at))
+    }
+
+    /// How far along its way a point is, as a part of the motion.
+    pub fn when(&self, p: V3) -> Real {
+        let x = self.axis.local(p);
+        if self.rise == 0.0 { x.y.atan2(x.x) / self.angle } else { x.z / self.rise }
+    }
+
+    /// A path in parts that neither close nor pass the axis of a motion that does not rise.
+    pub fn parts(&self, p: &Path, rule: &Rule, tol: Tol) -> Vec<Path> {
+        let mut cuts = p.range.to_vec();
+        if self.rise == 0.0 {
+            for k in 0..2 {
+                let off = |t: Real| {
+                    let x = self.axis.local(p.curve.point(t));
+                    smooth([x.x, x.y][k])
+                };
+                let found = contacts(&pieces(rule, &p.breaks(), tol.fit, &|_, _| false, &off), tol.merge);
+                cuts.extend(found.iter().map(|c| c.at).filter(|&t| self.off(p.curve.point(t)) <= tol.merge));
+            }
+        }
+        cuts.sort_by(|a, b| a.total_cmp(b));
+        let mut ends = vec![p.range[0]];
+        for t in cuts {
+            if p.curve.length(ends[ends.len() - 1], t) > tol.merge && p.curve.length(t, p.range[1]) > tol.merge {
+                ends.push(t);
+            }
+        }
+        if ends.len() == 1 && p.from().dist(p.to()) <= tol.merge {
+            ends.push(HALF * (p.range[0] + p.range[1]));
+        }
+        ends.push(p.range[1]);
+        ends.windows(2).map(|w| Path { range: [w[0], w[1]], ..p.clone() }).collect()
+    }
+
     /// The surface that a curve sweeps.
-    pub fn sheet(&self, p: &Path, tol: numeric::Tol) -> Surface {
+    pub fn sheet(&self, p: &Path, tol: Tol) -> Surface {
         if self.angle == 0.0 {
             return make::between(p, &p.moved(&self.at(1.0)), tol.merge);
         }
-        let rule = numeric::cheb::Rule::new();
+        let rule = Rule::new();
         let keeps = |f: &dyn Fn(V3) -> Real| {
             let first = f(p.from());
             rule.within(p.range, [-tol.merge, tol.merge], tol.fit, &|t| f(p.curve.point(t)) - first)
@@ -125,7 +191,7 @@ impl Screw {
     }
 
     /// The way that a point of space goes as the body sees it, over the same range as `trail`.
-    pub fn seen(&self, p: V3, tol: numeric::Tol) -> Option<(Curve, [Real; 2])> {
+    pub fn seen(&self, p: V3, tol: Tol) -> Option<(Curve, [Real; 2])> {
         Screw { axis: self.axis.flipped(), ..*self }.trail(p, tol)
     }
 
