@@ -87,8 +87,7 @@ impl Drawing {
     }
 
     pub fn cover(&mut self, s: &Surface, near: &Near) -> Option<usize> {
-        let most = near.thick[0].max(near.thick[1]);
-        cover(&mut self.parts, s, &make::room(&near.bounds.grow(most)));
+        cover(&mut self.parts, s, &near.room);
         if self.parts.faces.len() == self.group.len() {
             return None;
         }

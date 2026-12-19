@@ -21,6 +21,8 @@ pub struct Near<'a> {
     pub users: Vec<Vec<(usize, bool)>>,
     pub meeting: Vec<Vec<usize>>,
     pub bounds: Bounds,
+    /// How far out surfaces are drawn.
+    pub room: Bounds,
     boxes: Vec<Bounds>,
 }
 
@@ -63,7 +65,8 @@ impl<'a> Near<'a> {
         let most = thick[0].max(thick[1]);
         let grown = bounds.grow(most);
         let tol = Tol::of(grown.diagonal(), grown.reach());
-        Near { parts, kept, thick, sharp, sheet, tol, rule: Rule::new(), regions, users, meeting, bounds, boxes }
+        let room = make::room(&grown);
+        Near { parts, kept, thick, sharp, sheet, tol, rule: Rule::new(), regions, users, meeting, bounds, room, boxes }
     }
 
     pub fn within(&self, range: [Real; 2], bounds: [Real; 2], f: &dyn Fn(Real) -> Real) -> bool {
