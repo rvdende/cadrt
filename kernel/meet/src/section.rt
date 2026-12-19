@@ -2,7 +2,7 @@
 use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, Real, ZERO, real};
 use crate::trace::{End, Jet, Pair};
 use crate::{flat, hits, levels, planes, Field, Search};
-use brep::{Region, Side};
+use brep::{Path, Region, Side};
 use geom::{v2, Bounds, Frame, Twist, V2, V3};
 use numeric::cheb::{turns, Rect};
 use shape::{Curve, Surface, TURN};
@@ -21,9 +21,9 @@ pub struct Sections {
     pub lost: Vec<V3>,
 }
 
-pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search) -> Sections {
+pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, both: &[Path], s: &Search) -> Sections {
     if matches!(b.surface, Surface::Spline(_)) && !matches!(a.surface, Surface::Spline(_)) {
-        return sections(b, a, points, s);
+        return sections(b, a, points, both, s);
     }
     let within = overlap(&a.bounds().grow(s.tol.merge), &b.bounds().grow(s.tol.merge));
     let mut out = Sections::default();
@@ -42,7 +42,7 @@ pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search) -> Sec
         }
         return out;
     }
-    traced(a, Some(b), &|| Field::of(&b.surface), within, points, s, &mut out);
+    traced(a, Some(b), &|| Field::of(&b.surface), within, points, both, s, &mut out);
     out
 }
 
@@ -62,7 +62,7 @@ pub fn slips(a: &Region, way: &Twist, rate: Real, points: &mut Vec<V3>, s: &Sear
         }
         return out;
     }
-    traced(a, None, &|| Field::slip(&a.surface, *way, rate), within, points, s, &mut out);
+    traced(a, None, &|| Field::slip(&a.surface, *way, rate), within, points, &[], s, &mut out);
     out
 }
 
@@ -116,6 +116,7 @@ fn traced<'a>(
     field: &dyn Fn() -> Field<'a>,
     within: Bounds,
     points: &mut Vec<V3>,
+    both: &[Path],
     s: &Search,
     out: &mut Sections,
 ) {
@@ -132,16 +133,25 @@ fn traced<'a>(
     }
     let pair = Pair::with(&a.surface, field(), within, s);
     let wanted = |x: V3| inside(a, x, s) && b.map_or(true, |b| inside(b, x, s));
+    // Along a curve where the two are tangent they count as one for some way to its sides. What is found there is that curve.
+    let to = field();
+    let beside = |x: V3| {
+        both.iter().any(|p| {
+            let y = p.curve.point(p.curve.nearest(x, p.range[0], p.range[1]));
+            let between = a.surface.point(a.surface.invert((x + y) * HALF, None));
+            x.dist(y) > s.tol.merge && to.gap(x).abs().max(to.gap(between).abs()) <= s.tol.merge
+        })
+    };
     let mut seeds = Vec::new();
     for x in starts(a, &field(), &within, &shared, s) {
         match pair.touching(x) {
             Some(c) => {
-                if !pair.crossing(&c).is_empty() && !points.iter().any(|&p| s.same(p, c.x)) && near(c.x) {
+                if !pair.crossing(&c).is_empty() && !points.iter().any(|&p| s.same(p, c.x)) && near(c.x) && !beside(c.x) {
                     points.push(c.x);
                 }
             }
             None => {
-                if let Some(x) = pair.onto(x) {
+                if let Some(x) = pair.onto(x).filter(|&x| !beside(x)) {
                     seeds.push(x);
                 }
             }
@@ -477,7 +487,7 @@ mod tests {
                 }
             }
         }
-        let out = sections(&p, &q, &mut points, &s);
+        let out = sections(&p, &q, &mut points, &[], &s);
         for c in &out.arcs {
             for k in 0..33 {
                 let x = c.curve.point(c.range[0] + (c.range[1] - c.range[0]) * real(k) / 32.0);

@@ -68,7 +68,7 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
                     out.at.push(b);
                 }
             }
-            _ => out.at.push(settle(c, to, &k)),
+            _ => out.at.push(settle(c, to, &k, s.tol.fit)),
         }
     }
     out
@@ -103,28 +103,19 @@ fn passes(c: &Curve, to: &Field, range: [Real; 2], s: &Search) -> Vec<Real> {
 }
 
 /// Where a contact is: a crossing where the distance changes its sign, and a touch where it turns back. Where the curve
-/// ends in the contact with nothing left but rounding, whose sign tells nothing, it is at that end.
-fn settle(c: &Curve, to: &Field, k: &Contact) -> Real {
-    let gap = |t: Real| {
-        let p = c.point(t);
-        (to.gap(p), p.largest())
-    };
-    let slope = |t: Real| {
-        let d = c.jet(t, 1)[1];
-        (to.slope(c.point(t), d), d.norm())
-    };
+/// ends in the contact and on the surface, as near as anything is fitted, it is at that end.
+fn settle(c: &Curve, to: &Field, k: &Contact, fit: Real) -> Real {
+    let gap = |t: Real| to.gap(c.point(t));
+    let slope = |t: Real| to.slope(c.point(t), c.jet(t, 1)[1]);
     let [lo, hi] = k.range;
+    if let Some(i) = (0..2).find(|&i| k.signs[i] == 0.0 && gap(k.range[i]).abs() <= fit) {
+        return k.range[i];
+    }
     let crosses = k.signs[0] * k.signs[1] < 0.0;
-    let both: [&dyn Fn(Real) -> (Real, Real); 2] = if crosses { [&gap, &slope] } else { [&slope, &gap] };
+    let both: [&dyn Fn(Real) -> Real; 2] = if crosses { [&gap, &slope] } else { [&slope, &gap] };
     for f in both {
-        let ends = [f(lo), f(hi)];
-        for i in 0..2 {
-            if k.signs[i] == 0.0 && numeric::negligible(ends[i].0, ends[i].1) {
-                return k.range[i];
-            }
-        }
-        if ends[0].0 * ends[1].0 < 0.0 {
-            return numeric::roots::between(&|t| f(t).0, lo, hi);
+        if f(lo) * f(hi) < 0.0 {
+            return numeric::roots::between(&|t| f(t), lo, hi);
         }
     }
     k.at

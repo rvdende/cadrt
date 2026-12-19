@@ -197,7 +197,13 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
         }
         let shared: Vec<usize> = on[f].intersection(&on[g]).copied().collect();
         let mut known: Vec<V3> = shared.iter().map(|&v| points.all[v]).collect();
-        let found = sections(a, b, &mut known, s);
+        let has = |l: &Line, f: usize| l.edge_of.contains(&f) || l.inside.contains(&f);
+        let both: Vec<Path> = lines[..drawn]
+            .iter()
+            .filter(|l| has(l, f) && has(l, g))
+            .map(|l| Path { curve: l.curve.clone(), range: l.range, along: true })
+            .collect();
+        let found = sections(a, b, &mut known, &both, s);
         lost.extend(found.lost);
         let mut number = shared;
         for &p in &known[number.len()..] {
