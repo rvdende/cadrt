@@ -13,8 +13,8 @@ pub fn combine(bodies: &[&Body], rule: &dyn Fn(&[bool]) -> bool) -> Made<Body> {
     let group: Vec<usize> = bodies.iter().enumerate().flat_map(|(i, b)| vec![i; b.faces().len()]).collect();
     let solids: Vec<Solid> = bodies.iter().map(|b| Solid::new(b, tol)).collect();
     build(&Candidates::new(&parts, &group), tol, &|p, n| {
-        let sides: Vec<[bool; 2]> = solids.iter().map(|s| s.sides(p, n)).collect();
-        [0, 1].map(|k| rule(&sides.iter().map(|s| s[k]).collect::<Vec<bool>>()))
+        let sides: Vec<[bool; 2]> = solids.iter().map(|s| s.sides(p, n)).collect::<Option<Vec<[bool; 2]>>>()?;
+        Some([0, 1].map(|k| rule(&sides.iter().map(|s| s[k]).collect::<Vec<bool>>())))
     })
 }
 

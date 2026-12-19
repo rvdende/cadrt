@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Real, ZERO};
+use numeric::{plain, Real};
 use crate::arrange::{arrange, Arrangement, Candidates, Run};
 use crate::sew::sew;
 use crate::split::{alike, paths, split};
@@ -9,7 +9,8 @@ use meet::Search;
 use numeric::Tol;
 use std::collections::HashMap;
 
-pub type Oracle<'a> = dyn Fn(V3, V3) -> [bool; 2] + 'a;
+/// Whether there is to be solid in front of and behind a point, along a normal, where that can be told.
+pub type Oracle<'a> = dyn Fn(V3, V3) -> Option<[bool; 2]> + 'a;
 
 #[derive(Drop)]
 pub struct Kept {
@@ -21,7 +22,7 @@ pub struct Kept {
 /// A point of a region that stands for all of it. Other faces may touch the region along a curve without crossing it, and
 /// on such a curve the sides tell nothing. Those curves have no area, so we take a point that the fewest faces touch: one
 /// that none does, or the first of two that agree.
-fn fair(a: &Arrangement, face: usize, r: &Region, merge: Real) -> (V2, V3) {
+fn fair(a: &Arrangement, face: usize, r: &Region, merge: Real) -> Made<(V2, V3)> {
     let mut best: Option<(usize, V2, V3)> = None;
     for q in r.inners() {
         let p = r.surface.point(q);
@@ -43,7 +44,7 @@ fn fair(a: &Arrangement, face: usize, r: &Region, merge: Real) -> (V2, V3) {
             break;
         }
     }
-    best.map_or((V2 { x: ZERO, y: ZERO }, V3::ZERO), |b| (b.1, b.2))
+    best.map(|b| (b.1, b.2)).ok_or_else(|| Refusal::Failed("a region with no inside".to_string()))
 }
 
 pub fn regions(c: &Candidates, tol: Tol) -> Made<Vec<(usize, V3, V3)>> {
@@ -52,7 +53,7 @@ pub fn regions(c: &Candidates, tol: Tol) -> Made<Vec<(usize, V3, V3)>> {
     for (i, f) in a.faces.iter().enumerate() {
         for loops in split(f, &a.pieces, &a.points)? {
             let region = Region::new(&f.region.surface, f.region.flip, paths(&loops, &a.pieces));
-            let (q, p) = fair(&a, i, &region, tol.merge);
+            let (q, p) = fair(&a, i, &region, tol.merge)?;
             out.push((i, p, region.surface.normal(q)));
         }
     }
@@ -74,14 +75,17 @@ pub fn build(c: &Candidates, tol: Tol, oracle: &Oracle) -> Made<Body> {
     for (i, f) in a.faces.iter().enumerate() {
         for loops in split(f, &a.pieces, &a.points)? {
             let region = Region::new(&f.region.surface, f.region.flip, paths(&loops, &a.pieces));
-            let (q, p) = fair(&a, i, &region, tol.merge);
+            let (q, p) = fair(&a, i, &region, tol.merge)?;
             let mut key: Vec<usize> = loops.iter().flatten().map(|r| r.piece).collect();
             key.sort_unstable();
             let same = seen.entry(key).or_default();
             if same.iter().any(|r| alike(&region, r, p, tol.merge)) {
                 continue;
             }
-            let [front, back] = oracle(p, region.surface.normal(q));
+            let Some([front, back]) = oracle(p, region.surface.normal(q)) else {
+                let at = format!("({}, {}, {})", plain(p.x), plain(p.y), plain(p.z));
+                return Err(Refusal::Failed(format!("what is solid about {at} cannot be told")));
+            };
             same.push(region);
             if front == back {
                 continue;

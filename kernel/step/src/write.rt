@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::{Elementary, ONE, Real, ZERO, plain};
 use crate::lumps;
-use brep::{Body, Face};
+use brep::{Body, Face, Made, Refusal};
 use geom::{Frame, V3};
 use nurbs::{BCurve, BSurface, H};
 use shape::{Curve, Surface};
@@ -13,7 +13,7 @@ struct File {
     last: usize,
 }
 
-pub fn write(b: &Body, name: &str) -> String {
+pub fn write(b: &Body, name: &str) -> Made<String> {
     let mut f = File { text: String::new(), last: 0 };
     let name = clean(name);
     let product = head(&mut f, &name);
@@ -51,7 +51,8 @@ pub fn write(b: &Body, name: &str) -> String {
         let list = refs(&list.iter().map(|&i| faces[i]).collect::<Vec<usize>>());
         f.add(&format!("CLOSED_SHELL('',{list})"))
     };
-    for l in lumps(b) {
+    let lumps = lumps(b).ok_or_else(|| Refusal::Failed("a void is in none of the body's solids".to_string()))?;
+    for l in lumps {
         let outer = shell(&mut f, &l.outer);
         let item = if l.voids.is_empty() {
             f.add(&format!("MANIFOLD_SOLID_BREP('{name}',#{outer})"))
@@ -70,11 +71,11 @@ pub fn write(b: &Body, name: &str) -> String {
     }
     let shape = f.add(&format!("ADVANCED_BREP_SHAPE_REPRESENTATION('{name}',{},#{context})", refs(&items)));
     f.add(&format!("SHAPE_DEFINITION_REPRESENTATION(#{product},#{shape})"));
-    format!(
+    Ok(format!(
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('{name}','',(''),(''),'cadrt','cadrt','');\n\
          FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
         f.text
-    )
+    ))
 }
 
 fn head(f: &mut File, name: &str) -> usize {
@@ -342,7 +343,7 @@ mod tests {
         ];
         for (name, b) in all {
             let m = measure::mass(&b);
-            std::fs::write(format!("{dir}/{name}.step"), write(&b, name)).unwrap();
+            std::fs::write(format!("{dir}/{name}.step"), write(&b, name).unwrap()).unwrap();
             println!("{name} {} {}", plain(m.volume), plain(m.area));
         }
     }

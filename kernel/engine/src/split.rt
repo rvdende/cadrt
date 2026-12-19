@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, HALF, INFINITY, ONE, Real, real};
+use numeric::{Elementary, HALF, INFINITY, ONE, PART, Real, ZERO};
 use crate::arrange::{Cut, Piece, Run};
 use brep::{Made, Path, Refusal, Region, Side};
 use geom::V3;
@@ -10,12 +10,12 @@ use std::collections::HashMap;
 /// to the left of a loop but one region. `flip` says that left is as seen from below the surface.
 pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Run>>> {
     let mut out: HashMap<usize, Vec<(Real, usize)>> = HashMap::new();
-    let reach = reach(runs, pieces);
+    let (reach, ends) = reach(runs, pieces);
     let heading = |r: Run, end: usize| {
         let v = r.end(pieces, end);
         let p = &pieces[r.piece];
         let from = if r.along == (end == 0) { 0 } else { 1 };
-        let a = surface.heading(points[v], beside(p, from, reach[&v]));
+        let a = surface.heading(points[v], beside(p, from, ends[&(r.piece, from)], reach[&v]));
         if flip { -a } else { a }
     };
     for (i, &r) in runs.iter().enumerate() {
@@ -55,40 +55,45 @@ pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], poin
     Ok(loops)
 }
 
-/// How far from each vertex to look at the order of the curves about it. No two cross before their next vertex, so the
-/// order is the same at any distance that each of them reaches while it still runs outward.
-fn reach(runs: &[Run], pieces: &[Piece]) -> HashMap<usize, Real> {
+/// How far from each vertex to look at the order of the curves about it, and how far along each curve from each of its ends
+/// that is at most. No two cross before their next vertex, so the order is the same at any distance that every curve
+/// passes only once: while it keeps within an eighth of a turn of how it sets out, it only goes farther off.
+fn reach(runs: &[Run], pieces: &[Piece]) -> (HashMap<usize, Real>, HashMap<(usize, usize), Real>) {
+    let rule = numeric::cheb::Rule::new();
     let mut out: HashMap<usize, Real> = HashMap::new();
+    let mut last: HashMap<(usize, usize), Real> = HashMap::new();
     for r in runs {
         let p = &pieces[r.piece];
-        let mut far = HALF * p.curve.length(p.range[0], p.range[1]);
         for end in 0..2 {
-            let from = p.curve.tangent(p.range[end]);
-            while !(0..4).all(|k| {
-                let t = at(p, end, far * real(k + 1) / 4.0);
-                p.curve.tangent(t).dot(from) >= HALF.sqrt()
-            }) {
-                far *= 0.5;
+            if last.contains_key(&(r.piece, end)) {
+                continue;
             }
-        }
-        for v in p.ends {
-            let x = out.entry(v).or_insert(far);
+            let a = p.range[end];
+            let from = p.curve.tangent(a) * if end == 0 { ONE } else { -ONE };
+            let mut b = HALF * (p.range[0] + p.range[1]);
+            let keeps = |b: Real| {
+                let scale = p.curve.point(b).dist(p.curve.point(a)) * PART;
+                let ahead = |s: Real| {
+                    let d = p.curve.jet(a + (b - a) * s, 1)[1] * (b - a);
+                    d.dot(from) - d.norm() * HALF.sqrt()
+                };
+                p.curve.is_line() || rule.within([ZERO, ONE], [-scale, INFINITY], scale, &ahead)
+            };
+            while b != a && !keeps(b) {
+                b = HALF * (a + b);
+            }
+            last.insert((r.piece, end), b);
+            let far = p.curve.point(b).dist(p.curve.point(a));
+            let x = out.entry(p.ends[end]).or_insert(far);
             *x = x.min(far);
         }
     }
-    out
+    (out, last)
 }
 
-fn at(p: &Piece, end: usize, far: Real) -> Real {
-    let [a, b] = p.range;
-    let speed = p.curve.jet(p.range[end], 1)[1].norm();
-    let part = (far / speed).min(HALF * (b - a));
-    if end == 0 { a + part } else { b - part }
-}
-
-fn beside(p: &Piece, end: usize, far: Real) -> V3 {
+fn beside(p: &Piece, end: usize, last: Real, far: Real) -> V3 {
     let o = p.curve.point(p.range[end]);
-    let (a, b) = (p.range[end], HALF * (p.range[0] + p.range[1]));
+    let (a, b) = (p.range[end], last);
     let f = |s: Real| p.curve.point(a + (b - a) * s).dist(o) - far;
     if f(1.0) <= 0.0 {
         return p.curve.point(b);

@@ -10,6 +10,7 @@ pub struct Sheet {
     pub poles: [[Option<V3>; 2]; 2],
     pub bounds: Bounds,
     close: Real,
+    stretches: [Vec<Real>; 2],
     cells: Vec<Cell>,
     tree: Tree<V2>,
 }
@@ -26,7 +27,8 @@ impl Sheet {
         let whole = [s.range(0), s.range(1)];
         let bounds = s.bounds(whole[0], whole[1]);
         let size = bounds.diagonal();
-        let close = numeric::Tol::of(size, bounds.reach()).merge;
+        let tol = numeric::Tol::of(size, bounds.reach());
+        let close = tol.merge;
         let wraps = [s.wraps(0, close), s.wraps(1, close)];
         let poles = [0, 1].map(|way| [0, 1].map(|end| pole(&s, way, end, close)));
         let mut cells = Vec::new();
@@ -36,9 +38,10 @@ impl Sheet {
                 divide(&piece, size * DRAWN, close, &mut cells);
             }
         }
+        let stretches = [0, 1].map(|way| s.stretches(way, tol.fit));
         let middle = |c: &Cell| v2(HALF * (c.u[0] + c.u[1]), HALF * (c.v[0] + c.v[1]));
         let tree = Tree::new(cells.iter().map(|c| (c.bounds, middle(c))).collect());
-        Sheet { s, wraps, poles, bounds, close, cells, tree }
+        Sheet { s, wraps, poles, bounds, close, stretches, cells, tree }
     }
 
     pub fn close(&self) -> Real {
@@ -47,6 +50,23 @@ impl Sheet {
 
     pub fn cells(&self) -> &[Cell] {
         &self.cells
+    }
+
+    /// Its parameters where it is not, so far as its fit tells, one smooth surface: each is a knot.
+    pub fn stretches(&self, way: usize) -> &[Real] {
+        &self.stretches[way]
+    }
+
+    /// Which stretch has `q`, and of how many where they close. At a pole many meet, and it is in none.
+    pub fn stretch(&self, q: V2) -> Option<[[usize; 2]; 2]> {
+        if self.poles.iter().flatten().flatten().any(|p| self.s.point(q.x, q.y).dist(*p) <= self.close) {
+            return None;
+        }
+        Some([(0, q.x), (1, q.y)].map(|(way, x)| {
+            let all = &self.stretches[way];
+            let inner = all.len() - 2;
+            [all[1..=inner].partition_point(|k| *k <= x), if self.wraps[way] { inner + 1 } else { 0 }]
+        }))
     }
 
     pub fn range(&self, way: usize) -> [Real; 2] {
@@ -109,7 +129,10 @@ impl Sheet {
                 there = self.s.point(next.x, next.y).dist(p);
             }
             let moved = (step.x / size[0]).abs().max((step.y / size[1]).abs());
-            if !(there <= gap) || moved >= last && there >= gap {
+            // Near the foot each step is far shorter than the last, while the distance stands still. Where neither falls, as
+            // about a pole, that is as near as it gets.
+            let still = numeric::negligible(gap - there, p.largest() + gap);
+            if !(there <= gap) || still && !(moved < HALF * last) {
                 return (q, gap);
             }
             q = next;

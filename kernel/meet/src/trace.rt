@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO};
+use numeric::cheb;
+use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, PART, Real, TWO, ZERO};
 use crate::{Field, Search};
 use geom::{Bounds, Frame, V3};
 use nurbs::{hermite, lift, BCurve};
@@ -55,7 +56,7 @@ impl<'a> Pair<'a> {
                 return None;
             }
             x = x - step;
-            if moved >= last || moved <= EPSILON * self.size {
+            if !(moved < last && moved > EPSILON * self.size) {
                 return Some(x);
             }
             last = moved;
@@ -71,6 +72,17 @@ impl<'a> Pair<'a> {
         let [r, s] = numeric::solve::two(1.0, c, c, 1.0, [-self.a.bend(p, t), -self.b.bend(q, t)])?;
         let k = n * r + m * s;
         if t.is_finite() && k.is_finite() { Some(Jet { x, t, k }) } else { None }
+    }
+
+    /// The curve at a point of both surfaces. Where the parameters of one stall its curvature may have no bound: there none
+    /// is told, and whatever is fitted from there has to be short enough not to need it.
+    fn end(&self, p: V3, way: V3) -> Option<Jet> {
+        self.jet(p, way).or_else(|| {
+            let [n, m] = [self.a, self.b].map(|s| s.normal(s.invert(p, None)));
+            let t = n.cross(m).unit();
+            let t = if t.dot(way) < 0.0 { -t } else { t };
+            if t.is_finite() { Some(Jet { x: p, t, k: V3::ZERO }) } else { None }
+        })
     }
 
     pub fn contact(&self, p: V3) -> Option<Contact> {
@@ -108,7 +120,7 @@ impl<'a> Pair<'a> {
             if !(moved <= self.size) {
                 return None;
             }
-            if moved >= last || moved <= EPSILON * self.size {
+            if !(moved < last && moved > EPSILON * self.size) {
                 return if level && h.abs() <= self.s.tol.merge { Some(Contact { x, bend, axes }) } else { None };
             }
             x = self.a.point(self.fa.foot(x + step)?.1);
@@ -127,17 +139,23 @@ impl<'a> Pair<'a> {
         if c.x.dist(p) <= reach + self.s.tol.merge { Some(c) } else { None }
     }
 
+    /// The ways the curve leaves a pole of one surface that is on the other. About a pole a surface is a fan of lines, with
+    /// or without a tip, and the curve goes along those that the other surface's normal is square to.
     fn pointed(&self, p: V3) -> Option<Vec<V3>> {
         for (s, other) in [(self.a, &self.fb), (self.b, &self.fa)] {
-            for cone in s.apexes() {
-                let Surface::Cone { f, .. } = &cone else { continue };
-                if f.o.dist(p) > self.s.tol.merge {
-                    continue;
+            let Some(pole) = s.singular(p, self.s.tol.merge) else { continue };
+            let m = other.foot(p)?.2;
+            let slope = |t: Real| cheb::smooth(s.ray(pole, t).dot(m));
+            let breaks = s.fan(pole);
+            let pieces = cheb::pieces(&self.s.rule, &breaks, numeric::tol::noise(1.0), &|_, _| false, &slope);
+            let mut out: Vec<V3> = Vec::new();
+            for k in cheb::contacts(&pieces, numeric::tol::noise(1.0)) {
+                let d = s.ray(pole, k.at);
+                if !out.iter().any(|o| o.dist(d) <= PART) {
+                    out.push(d);
                 }
-                let plane = Frame::on(f.o, other.foot(p)?.2);
-                let sides = crate::flat(&plane, &cone, f.o, self.size, self.s.tol.merge, 0.0)?;
-                return Some(sides.iter().map(|c| c.tangent(0.0)).collect());
             }
+            return Some(out);
         }
         None
     }
@@ -149,7 +167,7 @@ impl<'a> Pair<'a> {
         let Some(c) = self.touching(p) else {
             return [V3::X, V3::Y, V3::Z]
                 .iter()
-                .filter_map(|&w| self.jet(p, w))
+                .filter_map(|&w| self.end(p, w))
                 .max_by(|a, b| a.t.dot(a.t).total_cmp(&b.t.dot(b.t)))
                 .map_or(Vec::new(), |j| vec![j, Jet { t: -j.t, ..j }]);
         };
@@ -177,7 +195,7 @@ impl<'a> Pair<'a> {
             let c = join(&[0.0, long], &[*a, *b]);
             let next: Real = rule.iter().map(|&(x, w)| w * long * c.jet(long * x, 1)[1].norm()).fold(ZERO, |a, b| a + b);
             let moved = (next - long).abs();
-            if moved >= last || moved <= EPSILON * long {
+            if !(moved < last && moved > EPSILON * long) {
                 return (c, long);
             }
             last = moved;
@@ -207,10 +225,12 @@ impl<'a> Pair<'a> {
     }
 
     /// Follows the curve from a jet until it comes to one of the stops or leaves the box. `stops[from]` is the start, if it
-    /// is one of them. After the first piece `keep` is asked whether the curve is wanted.
+    /// is one of them. After the first piece `keep` is asked whether the curve is wanted, and where there is none, whether it
+    /// would be: a surface may end there.
     ///
     /// A step is as long as lets its quintic keep to both surfaces. A step onto another branch does not: the two quintics
-    /// at whose ends it would be a jump have nothing of either surface between them.
+    /// at whose ends it would be a jump have nothing of either surface between them. Past a stop there may be no surface to
+    /// step onto, so where a step fails those stops that are about that far off are tried as its end.
     pub fn follow(
         &self,
         start: &Jet,
@@ -225,9 +245,11 @@ impl<'a> Pair<'a> {
         let mut step = HALF * self.size;
         loop {
             let here = jets[jets.len() - 1];
+            let first = jets.len() == 1;
             let (next, c, long, off) = loop {
                 if step <= self.size * EPSILON.sqrt() {
-                    return None;
+                    let goes_on = !first || keep(here.x + here.t * (TWO * merge));
+                    return if goes_on { None } else { Some((at, jets, End::Out)) };
                 }
                 let ahead = here.x + here.t * step + here.k * (HALF * step * step);
                 let next = self.onto(ahead).and_then(|x| self.jet(x, here.t));
@@ -238,9 +260,25 @@ impl<'a> Pair<'a> {
                         break (next, c, long, off);
                     }
                 }
+                for (i, &p) in stops.iter().enumerate() {
+                    let d = p - here.x;
+                    if first && from == Some(i) || d.norm() > step || d.norm() <= HALF * step || d.dot(here.t) <= 0.0 {
+                        continue;
+                    }
+                    let Some(end) = self.arriving(p, d) else { continue };
+                    let (c, long) = self.piece(&here, &end);
+                    if !self.strays(&c, long).is_finite() {
+                        continue;
+                    }
+                    if first && !keep(c.point(HALF * long)) {
+                        return Some((at, jets, End::Out));
+                    }
+                    at.push(at[at.len() - 1] + long);
+                    jets.push(end);
+                    return Some((at, jets, End::At(i)));
+                }
                 step *= 0.5;
             };
-            let first = jets.len() == 1;
             let path = Curve::spline(c);
             let reach = path.bounds(0.0, long).grow(merge);
             let mut stop: Option<(Real, usize)> = None;
@@ -286,7 +324,7 @@ impl<'a> Pair<'a> {
                 let out = self.leaving(p).into_iter().max_by(|a, b| (-a.t.dot(way)).total_cmp(&-b.t.dot(way)))?;
                 Some(Jet { x: p, t: -out.t, k: out.k })
             }
-            false => self.jet(p, way),
+            false => self.end(p, way),
         }
     }
 

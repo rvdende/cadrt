@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, Real, TWO, ZERO, real};
+use numeric::cheb::Rule;
+use numeric::{Elementary, INFINITY, ONE, Real, TWO, ZERO, real};
 use crate::basis::{basis, breaks, span, ANY, COMMON, DEGREE};
 use crate::{drop, lift, BCurve, H};
-use geom::{Affine, Bounds, V3};
+use geom::{v3, Affine, Bounds, V3};
 
 #[derive(Clone, Copy)]
 pub struct Patch {
@@ -174,6 +175,52 @@ impl BSurface {
         self.each(0, &|c| c.between(u[0], u[1])).each(1, &|c| c.between(v[0], v[1]))
     }
 
+    /// The ends of the longest stretches between knots, of those that halving gives, that one polynomial tells to `fit`. It is
+    /// held against each piece that it goes over, so a stretch hides nothing from a rule of that order.
+    pub fn stretches(&self, way: usize, fit: Real) -> Vec<Real> {
+        if way == 0 {
+            return self.swapped().stretches(1, fit);
+        }
+        let all = self.breaks(1);
+        let rule = Rule::new();
+        let [n, m] = self.size;
+        let p = self.degree[1];
+        let row = |x: Real| -> Vec<H> {
+            let s = span(&self.knots[1], p, x);
+            let b = basis::<ANY>(&self.knots[1], p, s, x, 0);
+            let sum = |i: usize| [0, 1, 2, 3].map(|d| (0..p + 1).map(|j| b[0][j] * self.points[i * m + s - p + j][d]).fold(ZERO, |a, b| a + b));
+            (0..n).map(sum).collect()
+        };
+        let inside = |w: &[Real], t: Real| w[0] + (w[1] - w[0]) * t;
+        let held: Vec<Vec<(Real, Vec<H>)>> =
+            all.windows(2).map(|w| rule.nodes.iter().map(|&t| (inside(w, t), row(inside(w, t)))).collect()).collect();
+        let least = self.points.iter().fold(INFINITY, |a, h| a.min(h[3]));
+        let reach = self.points.iter().fold(ZERO, |a, &h| a.max(drop(h).norm()));
+        let one = |from: usize, to: usize| {
+            let ends = [all[from], all[to]];
+            let given: Vec<Vec<H>> = rule.nodes.iter().map(|&t| row(inside(&ends, t))).collect();
+            held[from..to].iter().flatten().all(|(x, there)| {
+                let parts = rule.parts((*x - ends[0]) / (ends[1] - ends[0]));
+                (0..n).all(|i| {
+                    let off = [0, 1, 2, 3].map(|d| parts.iter().zip(&given).map(|(w, g)| *w * g[i][d]).fold(-there[i][d], |a, b| a + b));
+                    v3(off[0], off[1], off[2]).norm() + off[3].abs() * reach <= fit * least
+                })
+            })
+        };
+        let mut out = vec![all[0]];
+        let mut todo = vec![[0, all.len() - 1]];
+        while let Some([a, b]) = todo.pop() {
+            if b - a == 1 || one(a, b) {
+                out.push(all[b]);
+            } else {
+                let mid = (a + b) / 2;
+                todo.push([mid, b]);
+                todo.push([a, mid]);
+            }
+        }
+        out
+    }
+
     pub fn iso(&self, way: usize, x: Real) -> BCurve {
         let other = 1 - way;
         let s = span(&self.knots[other], self.degree[other], x);
@@ -208,5 +255,24 @@ impl BSurface {
             let long = p.norm().max(q.norm()) * (b - a);
             long <= tol || p.unit().cross(q.unit()).norm() * long <= tol && p.dot(q) > 0.0
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stretches_part_at_a_narrow_bump() {
+        let knots: Vec<Real> = [ZERO; 3].into_iter().chain((0..65).map(real)).chain([real(64); 3]).collect();
+        let sheet = |bump: Real| {
+            let points = (0..2).flat_map(|i| (0..67).map(move |j| lift(v3(real(i), real(j), if j == 40 { bump } else { ZERO }), 1.0)));
+            BSurface::new([1, 3], [[0.0, 0.0, 1.0, 1.0].map(|x| Real::new(x)).to_vec(), knots.clone()], points.collect()).unwrap()
+        };
+        let flat = sheet(ZERO).stretches(1, 1e-9);
+        let bumped = sheet(Real::new(1e-4)).stretches(1, 1e-9);
+        assert!(flat.len() < 20, "{flat:?}");
+        assert!((37..42).all(|k| bumped.contains(&real(k))), "{bumped:?}");
+        assert_eq!(sheet(ONE).stretches(0, 1e-9), [ZERO, ONE]);
     }
 }

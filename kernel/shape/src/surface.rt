@@ -173,6 +173,35 @@ impl Surface {
         }
     }
 
+    /// The points where all the lines of one parameter meet, so that Newton's method on the parameters finds nothing.
+    pub fn singularities(&self) -> Vec<V3> {
+        match self {
+            Surface::Cone { f, .. } => vec![f.o],
+            Surface::Torus { .. } => self.poles().iter().flatten().map(|&v| self.point(v2(0.0, v))).collect(),
+            Surface::Spline(s) => s.poles.iter().flatten().filter_map(|p| *p).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn singular(&self, p: V3, close: Real) -> Option<(usize, Real, bool)> {
+        if matches!(self, Surface::Sphere { .. }) { None } else { self.pole(p, close) }
+    }
+
+    /// The direction in which a line leaves a pole.
+    pub fn ray(&self, pole: (usize, Real, bool), t: Real) -> V3 {
+        let (way, x, high) = pole;
+        let d = if way == 0 { self.patch(x, t, 1).u } else { self.patch(t, x, 1).v };
+        if high { -d.unit() } else { d.unit() }
+    }
+
+    /// The parameters of the lines that leave a pole, parted where those may turn a corner.
+    pub fn fan(&self, pole: (usize, Real, bool)) -> Vec<Real> {
+        match self {
+            Surface::Spline(s) => s.s.breaks(1 - pole.0),
+            _ => vec![ZERO, TURN],
+        }
+    }
+
     pub fn tip(&self) -> Option<Real> {
         match self {
             Surface::Torus { major, minor, .. } if major <= minor => Some((-major / minor).acos()),

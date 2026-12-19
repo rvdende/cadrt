@@ -22,10 +22,10 @@ fn made(body: &Body, near: &Near, behind: bool, d: Drawing, rule: &dyn Fn(bool, 
         let by = near.sides(p, n);
         let fixed = by.map(|x| if rule(x, true) == rule(x, false) { Some(rule(x, true)) } else { None });
         if let [Some(a), Some(b)] = fixed {
-            return [a, b];
+            return Some([a, b]);
         }
-        let own = solid.sides(p, n);
-        [0, 1].map(|k| rule(by[k], own[k]))
+        let own = solid.sides(p, n)?;
+        Some([0, 1].map(|k| rule(by[k], own[k])))
     })
 }
 
@@ -68,5 +68,5 @@ pub fn thicken(sheet: &Parts, front: Real, back: Real, sharp: bool) -> Made<Body
             draw(&near, behind, &mut d)?;
         }
     }
-    engine::build(&d.candidates(), near.tol, &|p, n| near.sides(p, n))
+    engine::build(&d.candidates(), near.tol, &|p, n| Some(near.sides(p, n)))
 }

@@ -276,8 +276,8 @@ impl Region {
 
     fn halves(&self, s: &Step) -> Option<[Step; 2]> {
         let mid = HALF * (s.t[0] + s.t[1]);
-        let curve = &self.loops[s.ring][s.path?].curve;
-        if mid == s.t[0] || mid == s.t[1] || s.stray <= noise(s.a.norm() + s.b.norm()) {
+        let Path { curve, range, .. } = &self.loops[s.ring][s.path?];
+        if (s.t[1] - s.t[0]).abs() <= (range[1] - range[0]) * PART || s.stray <= noise(s.a.norm() + s.b.norm()) {
             return None;
         }
         let m = self.place(curve.point(mid));
@@ -310,25 +310,11 @@ impl Region {
         let Some(longest) = self.lines.iter().filter(|s| s.path.is_some()).max_by(|p, q| length(p).total_cmp(&length(q))) else {
             return ONE;
         };
-        let mut s = *longest;
-        let mut step = HALF;
-        // As near as it takes for the point to be left of this edge and of no other: there the two sides differ by one.
-        // The stretch is halved till it strays less than that.
-        while step > EPSILON {
-            while s.stray >= step * length(&s) {
-                let Some([half, _]) = self.halves(&s) else { break };
-                s = half;
-            }
-            let side = (s.b - s.a).left() * if self.flip { -step } else { step };
-            let mid = s.a.lerp(s.b, 0.5);
-            if let (Some(l), Some(r)) = (self.wind(mid + side), self.wind(mid - side)) {
-                if l == r + 1.0 {
-                    return ONE - l;
-                }
-            }
-            step *= 0.5;
-        }
-        ZERO
+        let wound = |l: V2, r: V2| match (self.wind(l), self.wind(r)) {
+            (Some(l), Some(r)) => l == r + 1.0,
+            _ => false,
+        };
+        self.flank(*longest, &wound).and_then(|l| self.wind(l)).map_or(ZERO, |l| ONE - l)
     }
 
     pub fn side(&self, x: V2) -> Side {
@@ -379,10 +365,12 @@ impl Region {
         best
     }
 
+    /// A point inside the region, or of its edge where it has no inside.
     pub fn inner(&self) -> V2 {
-        self.inners()[0]
+        self.inners().first().copied().unwrap_or_else(|| self.params(self.lines[0].a))
     }
 
+    /// Points inside the region, those farthest from its edges first.
     pub fn inners(&self) -> Vec<V2> {
         if self.lines.is_empty() {
             return (1..5).map(|k| self.params(v2(0.5, 0.0).lerp(v2(0.0, 0.5), real(k) / 5.0))).collect();
@@ -394,8 +382,7 @@ impl Region {
             high = high.max(s.a.y);
         }
         let mut found: Vec<(Real, V2)> = Vec::new();
-        let mut rows = 4;
-        while rows <= 1 << 12 {
+        for rows in [ORDER, ORDER * ORDER] {
             for i in 0..rows {
                 let y = low + (high - low) * (real(i) + GOLDEN) / real(rows);
                 let mut cuts: Vec<Real> = Vec::new();
@@ -422,9 +409,29 @@ impl Region {
                 found.sort_by(|a, b| b.0.total_cmp(&a.0));
                 return found.into_iter().map(|f| f.1).collect();
             }
-            rows *= 4;
         }
-        vec![self.params(self.lines[0].a.lerp(self.lines[0].b, 0.5))]
+        // All of it is thinner than the rows are apart. Beside an edge there is some of it, however near the next one is.
+        self.lines.iter().filter(|s| s.path.is_some()).find_map(|s| self.flank(*s, &|x, _| self.side(x) == Side::In)).map_or(Vec::new(), |x| vec![self.params(x)])
+    }
+
+    /// A point to the left of a step of an edge, the farthest of those tried that is found good with the one opposite. The
+    /// step is halved till it strays less than the point is off it.
+    fn flank(&self, s: Step, good: &dyn Fn(V2, V2) -> bool) -> Option<V2> {
+        let mut s = s;
+        let mut part = HALF;
+        while part > EPSILON {
+            while s.stray >= part * s.a.dist(s.b) {
+                let Some([half, _]) = self.halves(&s) else { break };
+                s = half;
+            }
+            let side = (s.b - s.a).left() * if self.flip { -part } else { part };
+            let mid = s.a.lerp(s.b, 0.5);
+            if good(mid + side, mid - side) {
+                return Some(mid + side);
+            }
+            part *= HALF;
+        }
+        None
     }
 
     pub fn window(&self) -> ([Real; 2], [Real; 2]) {
@@ -441,16 +448,29 @@ impl Region {
         let mut out = [[INFINITY, -INFINITY]; 2];
         let mut round = [false, false];
         let inner = self.inner();
+        let around = self.around_edges();
+        let rule = numeric::cheb::Rule::new();
+        let j = self.surface.patch(inner.x, inner.y, 1);
+        let fit = [j.u, j.v].map(|d| numeric::Tol::of(around.diagonal(), around.reach()).fit / d.norm());
         for l in &self.loops {
             let mut last: Option<V2> = None;
             let mut start = None;
             for p in l {
-                for t in p.sample(self.size() * DRAWN) {
+                let mut before = None;
+                for t in p.sample(around.diagonal() * DRAWN) {
                     let guess = last.unwrap_or(inner);
                     let q = self.surface.invert(p.curve.point(t), Some(guess));
-                    for (k, x) in [q.x, q.y].into_iter().enumerate() {
-                        out[k] = [out[k][0].min(x), out[k][1].max(x)];
+                    if let Some(from) = before {
+                        for k in 0..2 {
+                            let at = |t: Real| {
+                                let q = self.surface.invert(p.curve.point(t), Some(q));
+                                [q.x, q.y][k]
+                            };
+                            let [lo, hi] = rule.extent([from, t], fit[k], &at);
+                            out[k] = [out[k][0].min(lo), out[k][1].max(hi)];
+                        }
                     }
+                    before = Some(t);
                     start = start.or(Some(q));
                     last = Some(q);
                 }
@@ -499,23 +519,40 @@ impl Region {
         self.surface.poles().map(|p| p.is_some_and(holds))
     }
 
-    fn size(&self) -> Real {
-        self.loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds())).diagonal()
+    fn around_edges(&self) -> Bounds {
+        self.loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds()))
     }
 
+    /// A box that holds the region. It reaches no farther than its edges do but where the surface itself turns back: at a
+    /// pole, or where the normal is along one of the box's own directions.
     pub fn bounds(&self) -> Bounds {
-        let edges = self.loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds()));
-        match &self.surface {
-            Surface::Plane(_) => edges,
-            Surface::Cylinder { .. } | Surface::Cone { .. } => {
-                let (u, v) = self.window();
-                self.surface.bounds(u, v)
-            }
-            _ => {
-                let (u, v) = self.window();
-                edges.join(&self.surface.bounds(u, v))
+        let mut out = self.around_edges();
+        if self.loops.is_empty() || matches!(self.surface, Surface::Spline(_)) {
+            let (u, v) = self.window();
+            return out.join(&self.surface.bounds(u, v));
+        }
+        let mut turns: Vec<V3> = self.surface.poles().iter().flatten().map(|&v| self.surface.point(v2(0.0, v))).collect();
+        for e in [V3::X, V3::Y, V3::Z] {
+            match &self.surface {
+                Surface::Sphere { f, r } => turns.extend([f.o + e * *r, f.o - e * *r]),
+                Surface::Torus { f, major, minor } => {
+                    let flat = Frame::toward(f.o, f.z, e).x;
+                    let out = flat.dot(e);
+                    for (way, up) in [(ONE, ONE), (ONE, -ONE), (-ONE, ONE), (-ONE, -ONE)] {
+                        if major + minor * out * way * up >= 0.0 {
+                            turns.push(f.o + flat * (major * way) + e * (minor * up));
+                        }
+                    }
+                }
+                _ => {}
             }
         }
+        for p in turns {
+            if self.has(p) != Side::Out {
+                out = out.with(p);
+            }
+        }
+        out
     }
 }
 

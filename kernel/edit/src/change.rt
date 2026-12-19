@@ -87,7 +87,7 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
     let mut group = vec![0; active.len()];
     for h in &halves {
         cover(&mut own, &h.old, &within);
-        group.resize(own.faces.len(), 1);
+        group.resize(own.faces.len(), group.len() + 1);
     }
     let before = |p: V3, n: V3, front: bool| Place {
         inner: halves.iter().map(|h| inner(&h.old, h.flip, p, n, front, tol.merge)).collect(),
@@ -127,11 +127,15 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
     };
     let old = Solid::new(body, tol);
     engine::build(&Candidates::new(&parts, &group), tol, &|p, n| {
-        let was = old.sides(p, n);
-        [0, 1].map(|k| {
+        let was = old.sides(p, n)?;
+        let mut out = was;
+        for k in 0..2 {
             let now = solid(&seen, &left, &after(p, n, k == 0));
-            if now == solid(&seen, &all, &before(p, n, k == 0)) { was[k] } else { now }
-        })
+            if now != solid(&seen, &all, &before(p, n, k == 0)) {
+                out[k] = now?;
+            }
+        }
+        Some(out)
     })
 }
 

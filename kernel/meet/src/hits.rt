@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{HALF, ONE, Real, TWO, ZERO};
+use numeric::{Elementary, HALF, ONE, PART, Real, TWO, ZERO};
 use crate::{Field, Search};
 use geom::Bounds;
-use numeric::cheb::{self, Contact};
+use numeric::cheb::{self, Contact, Piece};
 use shape::Curve;
 
 #[derive(Clone, Default, Drop)]
@@ -14,7 +14,8 @@ pub struct Hits {
 /// The meetings within `within`. Points closer than the model's tolerance are one.
 ///
 /// A curve's pieces between its knots and a surface are analytic, so where one stays in the other for any length it does
-/// so for the whole piece. A contact that is shorter is a point, however long the two take to part to the tolerance.
+/// so for the whole piece, between where its feet pass from one piece of the surface to the next. A contact that is
+/// shorter is a point, however long the two take to part to the tolerance.
 pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search) -> Hits {
     let within = within.grow(s.tol.merge);
     let mut breaks = vec![range[0]];
@@ -34,9 +35,14 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
         let m = part.middle();
         to.off(m) > HALF * part.diagonal() + s.tol.merge
     };
-    let pieces = cheb::pieces(&s.rule, &breaks, s.tol.fit, &skip, &|t| to.gap(c.point(t)));
+    let pieces = cheb::pieces(&s.rule, &breaks, s.tol.fit, &skip, &|t| to.seen(c.point(t)));
     let mut out = Hits::default();
     for k in cheb::contacts(&pieces, s.tol.merge) {
+        let mut breaks = breaks.clone();
+        if c.length(k.range[0], k.range[1]) > TWO * s.tol.merge {
+            breaks.extend(passes(c, to, k.range, s));
+            breaks.sort_by(|a, b| a.total_cmp(b));
+        }
         let lo = if k.signs[0] == 0.0 { Some(k.range[0]) } else { breaks.iter().copied().find(|&x| x >= k.range[0]) };
         let hi = if k.signs[1] == 0.0 {
             Some(k.range[1])
@@ -54,6 +60,28 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
                 }
             }
             _ => out.at.push(settle(c, to, &k)),
+        }
+    }
+    out
+}
+
+/// Where a curve that lies in a spline surface passes from one of its pieces to the next.
+fn passes(c: &Curve, to: &Field, range: [Real; 2], s: &Search) -> Vec<Real> {
+    let Field::Surface(on @ shape::Surface::Spline(sheet), _) = to else { return Vec::new() };
+    let mut out = Vec::new();
+    for way in 0..2 {
+        let knots = sheet.stretches(way);
+        let wide = knots[knots.len() - 1] - knots[0];
+        let at = |t: Real| {
+            let q = on.invert(c.point(t), None);
+            ([q.x, q.y][way], sheet.stretch(q))
+        };
+        let fit = wide * PART;
+        let pieces = cheb::pieces(&s.rule, &range, fit, &|_, _| false, &at);
+        for k in &knots[1..knots.len() - 1] {
+            let level = |p: &Piece| Piece { range: p.range, c: p.c.iter().map(|x| x - *k).collect() };
+            let met = cheb::contacts(&pieces.iter().map(level).collect::<Vec<Piece>>(), fit);
+            out.extend(met.iter().filter(|m| m.signs[0] * m.signs[1] < 0.0).map(|m| m.at));
         }
     }
     out

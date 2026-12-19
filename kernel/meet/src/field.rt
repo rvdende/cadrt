@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Real, ZERO};
+use numeric::{cheb::{self, Seen}, Real, ZERO};
 use geom::{V2, V3};
 use shape::{Curve, Surface};
 use std::cell::Cell;
@@ -47,6 +47,15 @@ impl Field<'_> {
                 let n = on.normal(q).cross(curve.tangent(t));
                 Some(((p - x).dot(n), q, n))
             }
+        }
+    }
+
+    /// The distance, and the piece of a spline surface that it is taken to.
+    pub fn seen(&self, p: V3) -> Seen {
+        let d = self.gap(p);
+        match self {
+            Field::Surface(Surface::Spline(s), guess) => (d, guess.get().and_then(|q| s.stretch(q))),
+            _ => cheb::smooth(d),
         }
     }
 

@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use brep::{Body, Made, Path, Refusal};
+use engine::{common, cut, join};
+use geom::{v2, v3, Affine, Frame, V3};
+use make::{arc, ball, block, circle, cone, cylinder, extrude, line, polygon, pyramid, revolve, torus, Wire};
+use measure::mass;
+use numeric::{Elementary, HALF, ONE, PI, Real, TWO, ZERO, real};
+use shape::TURN;
+
+fn skew() -> Frame {
+    Frame::toward(v3(1.0, 2.0, 3.0), v3(0.3, -0.2, 1.0), v3(1.0, 1.0, 0.0))
+}
+
+fn made(b: Made<Body>) -> Body {
+    match b {
+        Ok(b) => b,
+        Err(Refusal::Invalid(why) | Refusal::Failed(why) | Refusal::Unsupported(why)) => {
+            eprintln!("REFUSED {why}");
+            panic!("refused")
+        }
+    }
+}
+
+fn holds(b: Made<Body>, volume: Real) {
+    let got = mass(&made(b)).volume;
+    if (got - volume).abs() > volume * 1e-8 {
+        eprintln!("VOLUME {} not {}", numeric::plain(got), numeric::plain(volume));
+        panic!("volume")
+    }
+}
+
+fn volume(b: &Body) -> Real {
+    mass(b).volume
+}
+
+fn on(f: &Frame, l: Vec<Path>) -> Wire {
+    Wire::on(f, vec![l]).unwrap()
+}
+
+/// The frame of a plane through the axis of `f`.
+fn meridian(f: &Frame) -> Frame {
+    Frame { o: f.o, x: f.x, y: f.z, z: -f.y }
+}
+
+/// A box about the half of space ahead of the plane through `o` square to `n`, as far as `far`.
+fn half(o: V3, n: V3, far: Real) -> Body {
+    let f = Frame::on(o, n);
+    block(&f.at(f.point(-far, -far, 0.0)), [far * 2.0, far * 2.0, far]).unwrap()
+}
+
+/// Solids that stand on a face along an edge, so that the edge is a slit in the face.
+#[test]
+fn standing_on_an_edge() {
+    let f = skew();
+    let base = block(&f.at(f.point(-10.0, -10.0, -1.0)), [20.0, 20.0, 1.0]).unwrap();
+    let m = meridian(&f);
+    let prism = extrude(&on(&m.at(m.point(0.0, 0.0, -3.0)), polygon(&[v2(0.0, 0.0), v2(1.0, 2.0), v2(-1.0, 2.0)])), m.z * 6.0).unwrap();
+    holds(join(&[&base, &prism]), volume(&base) + 12.0);
+    let ring = on(&m, polygon(&[v2(5.0, 0.0), v2(6.0, 2.0), v2(4.0, 2.0)]));
+    for part in [HALF, ONE] {
+        let r = revolve(&ring, &f, TURN * part).unwrap();
+        holds(join(&[&base, &r]), volume(&base) + volume(&r));
+    }
+}
+
+/// Cuts by a plane through the axis, which meet the surface in curves through its poles.
+#[test]
+fn halves_through_the_axis() {
+    let f = skew();
+    let shapes = [
+        ball(&f, 2.0).unwrap(),
+        torus(&f, 1.0, 2.0).unwrap(),
+        cone(&f, 2.0, 0.0, 3.0).unwrap(),
+        ball(&Frame::WORLD, 2.0).unwrap().moved(&Affine { x: V3::X, y: V3::Y * 1.5, z: V3::Z * 2.0, t: f.o }),
+    ];
+    for (i, b) in shapes.iter().enumerate() {
+        let f = if i == 3 { Frame::WORLD.at(f.o) } else { f };
+        for a in [ZERO, Real::new(0.7)] {
+            let n = f.x * a.cos() + f.y * a.sin();
+            holds(common(&[b, &half(f.o, n, 20.0)]), volume(b) / 2.0);
+        }
+    }
+    let m = meridian(&f);
+    let lens = vec![arc(v2(-1.0, 0.0), 2.0, -PI / 3.0, PI * 2.0 / 3.0), line(v2(0.0, Real::new(3.0).sqrt()), v2(0.0, -Real::new(3.0).sqrt()))];
+    let lemon = revolve(&on(&m, lens.clone()), &f, TURN).unwrap();
+    holds(common(&[&lemon, &half(f.o, f.x, 20.0)]), volume(&lemon) / 2.0);
+    holds(revolve(&on(&m, lens), &f, PI), volume(&lemon) / 2.0);
+}
+
+#[test]
+fn oblique_cone_through_its_tip() {
+    let f = skew();
+    let c = pyramid(&on(&f, circle(v2(0.0, 0.0), 1.0)), f.point(1.0, 0.0, 3.0)).unwrap();
+    assert!((volume(&c) / PI - 1.0).abs() < 1e-9);
+    holds(common(&[&c, &half(f.o, f.y, 20.0)]), PI / 2.0);
+    let slanted = half(f.point(1.0, 0.0, 3.0), f.x + f.y * 0.3, 20.0);
+    let (a, b) = (common(&[&c, &slanted]), cut(&c, &[&slanted]));
+    assert!((volume(&made(a)) + volume(&made(b)) - PI).abs() < 1e-8);
+}
+
+/// A cylinder cut aslant, then stretched: its side becomes a spline that has to reach its highest edge.
+#[test]
+fn cut_aslant_and_stretched() {
+    let c = cylinder(&Frame::WORLD, 5.0, 20.0).unwrap();
+    for k in 0..7 {
+        let a = real(k) * 0.9;
+        let d = v3(a.cos(), a.sin(), 0.0);
+        let b = made(cut(&c, &[&half(v3(0.0, 0.0, 10.0), V3::Z - d, 60.0)]));
+        holds(Ok(b.clone()), PI * 250.0);
+        let s = b.moved(&Affine { x: V3::X * 2.0, y: V3::Y, z: V3::Z, t: V3::ZERO });
+        holds(Ok(s.clone()), PI * 500.0);
+        let top = half(v3(0.0, 0.0, 14.9), V3::Z, 60.0);
+        let [x, y] = [&b, &s].map(|b| volume(&made(common(&[b, &top]))));
+        assert!((x * 2.0 - y).abs() < 1e-7);
+    }
+}
+
+/// A long bar with one round side lies along the edge of a block, with only that edge in common.
+#[test]
+fn touching_along_an_edge_with_a_round_side() {
+    let b = block(&Frame::WORLD, [10.0, 100.0, 10.0]).unwrap();
+    let f = Frame { o: v3(10.0, 0.0, 10.0), x: V3::X, y: V3::Z, z: -V3::Y };
+    let rise = PI / 3.0;
+    let o = v2(0.5, rise.sin());
+    let start = v2(0.0, 0.0);
+    let end = v2(1.0, 0.0);
+    let profile = vec![arc(o, 1.0, -rise * 2.0, rise), line(end, start)];
+    let seg = extrude(&on(&f, profile), V3::Y * 100.0).unwrap();
+    let area = rise / 2.0 - rise.sin() / 2.0;
+    holds(Ok(seg.clone()), area * 100.0);
+    holds(join(&[&b, &seg.moved(&Affine::turn(f.o, V3::Y, -ONE))]), area * 100.0 + 1e4);
+}
+
+/// A profile whose curve sets out with no speed.
+#[test]
+fn cut_of_a_side_that_stalls() {
+    let p = [v2(0.0, 0.0), v2(0.0, 0.0), v2(0.0, 4.0), v2(4.0, 4.0)].map(|p| nurbs::lift(p.flat(), 1.0)).to_vec();
+    let mut l = make::spline(&nurbs::BCurve::bezier(p));
+    l.push(line(v2(4.0, 4.0), v2(4.0, 0.0)));
+    l.push(line(v2(4.0, 0.0), v2(0.0, 0.0)));
+    let b = extrude(&on(&skew(), l), skew().z * 3.0).unwrap();
+    let f = skew();
+    let tool = half(f.point(0.0, 0.0, 1.0), f.z, 30.0);
+    holds(cut(&b, &[&tool]), volume(&b) / 3.0);
+}
+
+/// Two faces at an angle too small to see along the short edge between them, and plain over their own length.
+#[test]
+fn slight_kink_over_a_short_edge() {
+    let f = skew();
+    let bent = polygon(&[v2(-100.0, -1.0), v2(100.0, -1.0), v2(100.0, 1e-4), v2(0.0, 0.0), v2(-100.0, 1e-4)]);
+    let b = extrude(&on(&f, bent), f.z * 0.1).unwrap();
+    let c = made(cut(&b, &[&block(&f.at(f.point(50.0, -2.0, -1.0)), [1.0, 1.5, 3.0]).unwrap()]));
+    assert_eq!(c.faces().len(), b.faces().len() + 4);
+}
+
+#[test]
+fn overlap_with_part_of_a_side() {
+    let points = [(0.0, 0.0), (2.0, 0.0), (4.0, 0.0), (6.0, 0.0), (8.0, 0.0), (9.0, 2.0), (6.0, 4.0)];
+    let points = points.map(|(x, y)| nurbs::lift(v3(Real::new(x), Real::new(y), 0.0), 1.0)).to_vec();
+    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0, 4.0].map(|x| Real::new(x)).to_vec();
+    let mut l = make::spline(&nurbs::BCurve::new(3, knots, points).unwrap());
+    l.push(line(v2(6.0, 4.0), v2(0.0, 4.0)));
+    l.push(line(v2(0.0, 4.0), v2(0.0, 0.0)));
+    let b = extrude(&on(&Frame::WORLD, l), V3::Z * 2.0).unwrap();
+    let under = block(&Frame::WORLD.at(v3(-1.0, -1.0, 0.5)), [10.0, 1.0, 1.0]).unwrap();
+    holds(join(&[&b, &under]), volume(&b) + 10.0);
+}

@@ -69,8 +69,8 @@ pub fn blended(body: &Body, d: &Drawing, cuts: &[Patch], fills: &[Patch], tol: n
         })
     };
     engine::build(&d.candidates(), tol, &|p, n| {
-        let own = solid.sides(p, n);
+        let own = solid.sides(p, n)?;
         let (less, more) = (any(cuts, p, n), any(fills, p, n));
-        [0, 1].map(|k| own[k] && !less[k] || more[k])
+        Some([0, 1].map(|k| own[k] && !less[k] || more[k]))
     })
 }

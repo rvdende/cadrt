@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, HALF, ONE, plain, Real, ZERO};
+use numeric::{Elementary, HALF, ONE, plain, Real, TWO, ZERO};
 use crate::arrange::{Arrangement, Piece, Run};
 use crate::ask::Kept;
 use crate::split::trace;
 use brep::{Body, Edge, Made, Parts, Refusal, Use};
-use geom::V3;
+use geom::{Bounds, V3};
 use numeric::Tol;
 use shape::{Curve, Surface};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -23,7 +23,7 @@ pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Body> {
     let mut edge: HashMap<[usize; 3], usize> = HashMap::new();
     for (p, users) in users {
         let piece = &a.pieces[p];
-        let couples = couples(a, &faces, piece, users)?;
+        let couples = couples(a, &faces, piece, users, tol)?;
         for pair in couples {
             let e = parts.edge(piece.curve.clone(), piece.range, piece.ends);
             for u in pair {
@@ -45,8 +45,10 @@ pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Body> {
 /// The uses of a piece two by two, each two with the solid between them.
 ///
 /// Where the solid touches itself along an edge, four or more faces meet there. Going round the piece, we come from a face
-/// into the solid behind it and leave by the next one.
-fn couples(a: &Arrangement, faces: &[Kept], p: &Piece, users: Vec<([usize; 3], bool)>) -> Made<Vec<[[usize; 3]; 2]>> {
+/// into the solid behind it and leave by the next one. The faces are in the order they set out in. Those that set out alike
+/// are in the order they bend in, so we look at them where that can first be seen: as far off as it takes the one that
+/// bends the most to leave its tangent by what we tell points apart by.
+fn couples(a: &Arrangement, faces: &[Kept], p: &Piece, users: Vec<([usize; 3], bool)>, tol: Tol) -> Made<Vec<[[usize; 3]; 2]>> {
     let ahead = users.iter().filter(|u| u.1).count();
     if 2 * ahead != users.len() {
         let p = p.mid();
@@ -59,8 +61,7 @@ fn couples(a: &Arrangement, faces: &[Kept], p: &Piece, users: Vec<([usize; 3], b
     let (x, way) = (p.curve.point(t), p.curve.tangent(t));
     let e = way.across();
     let f = way.cross(e);
-    let far = HALF * p.curve.length(p.range[0], p.range[1]);
-    let mut round: Vec<(Real, [usize; 3], bool)> = users
+    let sides: Vec<(V3, V3, Real, [usize; 3], bool)> = users
         .iter()
         .map(|&(u, along)| {
             let face = &faces[u[0]];
@@ -68,10 +69,16 @@ fn couples(a: &Arrangement, faces: &[Kept], p: &Piece, users: Vec<([usize; 3], b
             let q = s.invert(x, None);
             let n = s.normal(q);
             let side = n.cross(way) * if along == face.flip { -ONE } else { ONE };
-            let bent = side - n * (HALF * far * s.bend(q, side));
-            (shape::wrap(bent.dot(f).atan2(bent.dot(e)), 0.0), u, along)
+            (side, n, s.bend(q, side), u, along)
         })
         .collect();
+    let most = sides.iter().map(|s| s.2.abs()).fold(ZERO, Real::max);
+    let far = if most > 0.0 { (TWO * tol.merge / most).sqrt() } else { ZERO };
+    let angle = |&(side, n, bend, u, along): &(V3, V3, Real, [usize; 3], bool)| {
+        let bent = side - n * (HALF * far * bend);
+        (shape::wrap(bent.dot(f).atan2(bent.dot(e)), 0.0), u, along)
+    };
+    let mut round: Vec<(Real, [usize; 3], bool)> = sides.iter().map(angle).collect();
     round.sort_by(|a, b| a.0.total_cmp(&b.0));
     let n = round.len();
     let mut out = Vec::new();
@@ -94,6 +101,8 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
             users.entry(r.piece).or_default().push((i, r.along));
         }
     }
+    let extent = |k: &Kept| k.loops.iter().flatten().fold(Bounds::EMPTY, |b, r| b.join(&a.pieces[r.piece].bounds())).diagonal();
+    let sizes: Vec<Real> = kept.iter().map(extent).collect();
     let mut root: Vec<usize> = (0..kept.len()).collect();
     let mut gone: BTreeSet<usize> = BTreeSet::new();
     for (&p, u) in &users {
@@ -103,7 +112,7 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
         }
         let (s, t) = (&a.faces[kept[i].face].region.surface, &a.faces[kept[j].face].region.surface);
         let mid = a.pieces[p].mid();
-        let size = a.pieces[p].curve.length(a.pieces[p].range[0], a.pieces[p].range[1]);
+        let size = sizes[i].max(sizes[j]);
         let one = kept[i].face == kept[j].face || s.same(t, mid, size, tol.merge) == Some(kept[i].flip == kept[j].flip);
         if !one {
             continue;

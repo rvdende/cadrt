@@ -230,6 +230,10 @@ pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: Real, touch: Re
             vec![Curve::Ellipse { f: Frame { o, x, y: n.cross(x), z: n }, a, b }]
         }
         Surface::Torus { f, major, minor } => {
+            if square(f.z) && height(f.o).abs() <= tol {
+                let out = n.cross(f.z) * *major;
+                return Some([out, -out].map(|d| Curve::Circle { f: plane.at(f.o + d), r: *minor }).to_vec());
+            }
             if !along(f.z) {
                 return None;
             }

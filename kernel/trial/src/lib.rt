@@ -3,6 +3,8 @@
 #![targets("x86_64-linux")]
 
 #[cfg(test)]
+mod engine;
+#[cfg(test)]
 mod make;
 #[cfg(test)]
 mod shape;

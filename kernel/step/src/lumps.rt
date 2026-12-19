@@ -9,10 +9,11 @@ pub struct Lump {
     pub voids: Vec<Vec<usize>>,
 }
 
-pub fn lumps(b: &Body) -> Vec<Lump> {
+/// The solids of a body, each with the voids that are in it. Nothing where a void is in none of them.
+pub fn lumps(b: &Body) -> Option<Vec<Lump>> {
     let shells = b.shells();
     if shells.len() == 1 {
-        return vec![Lump { outer: shells[0].clone(), voids: Vec::new() }];
+        return Some(vec![Lump { outer: shells[0].clone(), voids: Vec::new() }]);
     }
     let tol = b.tol();
     let mut outer: Vec<(Real, Option<Solid>, Lump)> = Vec::new();
@@ -30,12 +31,10 @@ pub fn lumps(b: &Body) -> Vec<Lump> {
     for v in voids {
         let r = b.region(v[0]);
         let p = r.surface.point(r.inner());
-        let home = outer.iter().position(|o| o.1.as_ref().is_some_and(|s| s.holds(p))).unwrap_or(0);
-        if let Some(o) = outer.get_mut(home) {
-            o.2.voids.push(v);
-        }
+        let home = outer.iter().position(|o| o.1.as_ref().is_some_and(|s| s.holds(p) == Some(true)))?;
+        outer[home].2.voids.push(v);
     }
-    outer.into_iter().map(|o| o.2).collect()
+    Some(outer.into_iter().map(|o| o.2).collect())
 }
 
 fn only(b: &Body, faces: &[usize]) -> Option<Body> {

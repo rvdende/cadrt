@@ -49,40 +49,32 @@ impl Solid {
             .collect()
     }
 
-    pub fn place(&self, p: V3) -> Place {
+    pub fn place(&self, p: V3) -> Option<Place> {
         if !self.bounds.has(p) {
-            return Place::Out;
+            return Some(Place::Out);
         }
         match self.touching(p).first() {
-            Some(&i) => Place::On(i),
-            None => if self.holds(p) { Place::In } else { Place::Out },
+            Some(&i) => Some(Place::On(i)),
+            None => self.holds(p).map(|inside| if inside { Place::In } else { Place::Out }),
         }
     }
 
     /// Whether a point that is on no face is inside.
     ///
     /// We go from it toward the inside of a face. The first face met on the way tells: we are inside if we leave through
-    /// it. Where it is met at an edge or at a slant too slight to judge, another face is tried.
-    pub fn holds(&self, p: V3) -> bool {
+    /// it. Where it is met at an edge or at a slant too slight to judge, another face is tried. Where
+    /// none will do there is no answer.
+    pub fn holds(&self, p: V3) -> Option<bool> {
         if !self.bounds.has(p) {
-            return false;
+            return Some(false);
         }
-        for &q in &self.inner {
-            if let Some(inside) = self.look(p, q) {
-                return inside;
-            }
-        }
-        for b in &self.boxes {
-            for q in b.corners() {
-                if let Some(inside) = self.look(p, q) {
-                    return inside;
-                }
-            }
-        }
-        false
+        // On the way to a face something must be met. On the way out of the solid's box there may be nothing.
+        let faces = self.inner.iter().find_map(|&q| self.look(p, q)?);
+        faces.or_else(|| self.boxes.iter().flat_map(|b| b.corners()).find_map(|q| self.look(p, q).map(|x| x.unwrap_or(false))))
     }
 
-    fn look(&self, p: V3, q: V3) -> Option<bool> {
+    /// What the first face met on the way from `p` to `q` and on tells, if any is met. Nothing if it cannot tell.
+    fn look(&self, p: V3, q: V3) -> Option<Option<bool>> {
         let merge = self.search.tol.merge;
         let d = (q - p).unit();
         if !d.is_finite() {
@@ -115,23 +107,23 @@ impl Solid {
             }
         }
         match first {
-            Some((_, says)) => says,
-            None => Some(false),
+            Some((_, says)) => says.map(Some),
+            None => Some(None),
         }
     }
 
-    pub fn sides(&self, p: V3, n: V3) -> [bool; 2] {
+    /// Whether the solid is in front of and behind a point, along `n`.
+    pub fn sides(&self, p: V3, n: V3) -> Option<[bool; 2]> {
         let mut out = [false, false];
         let on = self.touching(p);
         if on.is_empty() {
-            let inside = self.holds(p);
-            return [inside, inside];
+            return self.holds(p).map(|inside| [inside, inside]);
         }
         for i in on {
             let along = self.normal(i, p).dot(n) > 0.0;
             out[if along { 1 } else { 0 }] = true;
         }
-        out
+        Some(out)
     }
 }
 
@@ -157,11 +149,11 @@ mod tests {
             let r = p.x.hypot(p.y);
             let want = [(r - 3.0).hypot(p.z) < 1.0, p.z > 0.0 && r < Real::new(3.0) * (ONE - p.z / 4.0)];
             for (k, s) in [&t, &c].iter().enumerate() {
-                assert_eq!(s.place(x) == Place::In, want[k], "{k} {p:?}");
+                assert_eq!(s.place(x) == Some(Place::In), want[k], "{k} {p:?}");
                 seen[k] += want[k] as usize;
             }
         }
         assert!(seen[0] > 20 && seen[1] > 20);
-        assert!(matches!(t.place(f.point(4.0, 0.0, 0.0)), Place::On(_)));
+        assert!(matches!(t.place(f.point(4.0, 0.0, 0.0)), Some(Place::On(_))));
     }
 }
