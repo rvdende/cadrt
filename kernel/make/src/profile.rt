@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, HALF, ONE, Real, ZERO};
+use numeric::{HALF, ONE, Real, ZERO};
 use crate::{invalid, Made};
 use brep::{Path, Region, Side};
 use geom::{v2, Affine, Bounds, Frame, V2, V3};
@@ -139,7 +139,7 @@ impl Wire {
 
     pub fn halved(&self) -> Wire {
         let cut = |p: &Path| -> Vec<Path> {
-            let whole = p.curve.period().is_some_and(|t| p.range[1] - p.range[0] >= t * (ONE - EPSILON * 8.0));
+            let whole = p.curve.period().is_some_and(|t| p.range[1] - p.range[0] >= t - numeric::tol::noise(t));
             if !whole && p.from() != p.to() {
                 return vec![p.clone()];
             }
@@ -161,7 +161,7 @@ pub fn area(loops: &[Vec<Path>], n: V3) -> Real {
     let b = loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds()));
     let o = b.middle();
     let size = b.diagonal() * (b.diagonal() + b.reach());
-    let rule = numeric::quad::gauss(8);
+    let rule = numeric::quad::gauss(numeric::ORDER);
     let mut sum = ZERO;
     for p in loops.iter().flatten() {
         let f = |t: Real| {

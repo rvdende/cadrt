@@ -36,11 +36,6 @@ impl Chart {
     pub fn new(s: &Surface, loops: &[Vec<V3>]) -> Chart {
         let periods = s.periods();
         let flat = Chart { surface: s.clone(), kind: Kind::Flat, closed: false };
-        let turned = match s {
-            Surface::Sphere { f, r } => Surface::Sphere { f: clear(f, loops), r: *r },
-            _ => s.clone(),
-        };
-        let s = &turned;
         let unit = units(s);
         match (periods[0].is_some(), periods[1].is_some()) {
             (false, false) => flat,
@@ -63,11 +58,11 @@ impl Chart {
                 // angle is run backward to keep the orientation.
                 let (turn, out) = if way == 0 { ([-sign, ZERO], [ZERO, sign]) } else { ([ZERO, sign], [sign, ZERO]) };
                 let closed = poles[0].is_some() && poles[1].is_some();
-                Chart { surface: turned.clone(), kind: ring(turn, out, lo, hi, core, false), closed }
+                Chart { surface: s.clone(), kind: ring(turn, out, lo, hi, core, false), closed }
             }
             (true, true) => {
                 let tracks: Vec<Vec<V2>> = loops.iter().map(|l| track(s, l, unit)).collect();
-                Chart { surface: turned.clone(), kind: torus(&tracks), closed: false }
+                Chart { surface: s.clone(), kind: torus(&tracks), closed: false }
             }
         }
     }
@@ -165,27 +160,6 @@ fn cut_up(tracks: &[Vec<V2>]) -> Kind {
         }
     }
     ring(turn, out, best.1, best.1 + 1.0, 1.0, true)
-}
-
-fn clear(f: &Frame, loops: &[Vec<V3>]) -> Frame {
-    let mut best = (INFINITY, *f);
-    let steps = [ZERO, ONE, -ONE];
-    for x in steps {
-        for y in steps {
-            for z in steps {
-                let d = f.vector(x, y, z);
-                if d.norm() == 0.0 {
-                    continue;
-                }
-                let d = d.unit();
-                let close = loops.iter().flatten().map(|&p| (p - f.o).unit().dot(d)).fold(-ONE, Real::max);
-                if close < best.0 {
-                    best = (close, Frame::toward(f.o, d, f.x));
-                }
-            }
-        }
-    }
-    best.1
 }
 
 pub fn winding(s: &Surface, points: &[V3]) -> [Real; 2] {

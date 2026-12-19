@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, real, whole};
+use numeric::tol::noise;
+use numeric::{drawn_turn, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, ORDER, PI, Real, TWO, ZERO, real, whole};
 use crate::Chart;
-use geom::{v2, Affine, Bounds, V2, V3};
+use geom::{v2, Affine, Bounds, Frame, V2, V3};
 use shape::{Curve, Surface};
 
 #[derive(Clone, Drop)]
@@ -39,13 +40,12 @@ struct Step {
     stray: Real,
 }
 
-/// Edges are drawn with chords this near them, as a part of their size. Every decision that this could change looks
-/// at the curve itself, so it only sets how much is kept ready.
-const DRAWN: Real = ONE / 256.0;
-
 /// Where in a stretch we take a point: the golden section, of all ratios the one farthest from the simple ones. What
 /// other faces do at a point of a symmetric solid is likely to be special halfway, or a third or a quarter of the way.
 const GOLDEN: Real = 0.381_966_011_250_105_1;
+
+/// The terms of a Chebyshev series that an edge's distance from a chord is judged by. A stretch that needs more is halved.
+const TERMS: usize = ORDER / 2 + 1;
 
 impl Path {
     pub fn from(&self) -> V3 {
@@ -85,16 +85,16 @@ impl Path {
 
 impl Region {
     pub fn new(surface: &Surface, flip: bool, loops: Vec<Vec<Path>>) -> Region {
-        Region::drawn(surface, flip, loops, &|l| Chart::new(surface, l))
+        Region::drawn(surface, flip, loops, &Chart::new)
     }
 
     pub fn with(&self, loops: Vec<Vec<Path>>) -> Region {
         let free = self.loops.is_empty() || matches!(self.surface, Surface::Sphere { .. });
-        let chart = |l: &[Vec<V3>]| if free { Chart::whole(&self.surface, l) } else { self.chart.clone() };
+        let chart = |s: &Surface, l: &[Vec<V3>]| if free { Chart::whole(s, l) } else { self.chart.clone() };
         Region::drawn(&self.surface, self.flip, loops, &chart)
     }
 
-    fn drawn(surface: &Surface, flip: bool, loops: Vec<Vec<Path>>, chart: &dyn Fn(&[Vec<V3>]) -> Chart) -> Region {
+    fn drawn(surface: &Surface, flip: bool, loops: Vec<Vec<Path>>, chart: &dyn Fn(&Surface, &[Vec<V3>]) -> Chart) -> Region {
         let size = loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds())).diagonal();
         let drawn: Vec<Vec<Vec<(Real, V3)>>> = loops
             .iter()
@@ -113,13 +113,15 @@ impl Region {
                 points
             })
             .collect();
-        let chart = chart(&chained);
+        let chart = match surface {
+            Surface::Sphere { f, r } => chart(&Surface::Sphere { f: clear(f, *r, &loops), r: *r }, &chained),
+            _ => chart(surface, &chained),
+        };
         let mut out = Region { surface: surface.clone(), flip, loops, chart, lines: Vec::new(), base: ZERO };
         let mut lines = Vec::new();
         for (i, l) in drawn.iter().enumerate() {
             let first = lines.len();
             for (j, p) in l.iter().enumerate() {
-                let curve = &out.loops[i][j].curve;
                 let mut at: Vec<V2> = Vec::with_capacity(p.len());
                 let mut guess = None;
                 for &(t, x) in p {
@@ -128,7 +130,7 @@ impl Region {
                     at.push(out.chart.of(q));
                 }
                 for k in 1..p.len() {
-                    out.draw(curve, i, j, [p[k - 1].0, p[k].0], at[k - 1], at[k], &mut lines);
+                    out.draw(i, j, [p[k - 1].0, p[k].0], at[k - 1], at[k], &mut lines);
                 }
             }
             let n = lines.len();
@@ -165,9 +167,8 @@ impl Region {
             out.push(straight(a, b));
             return;
         }
-        // Chords of an arc that keep within the drawing's closeness to it: 1 - cos(h / 2) ≤ DRAWN.
         let turn = a.cross(b).atan2(a.dot(b));
-        let n: usize = whole((turn.abs() / (TWO * (ONE - DRAWN).acos())).ceil().max(1.0));
+        let n: usize = whole((turn.abs() / (drawn_turn())).ceil().max(1.0));
         let mut last = a;
         for i in 1..n + 1 {
             let (s, c) = (turn * real(i) / real(n)).sin_cos();
@@ -177,17 +178,48 @@ impl Region {
         }
     }
 
-    fn draw(&self, c: &Curve, ring: usize, path: usize, t: [Real; 2], a: V2, b: V2, out: &mut Vec<Step>) {
-        let mid = HALF * (t[0] + t[1]);
-        let m = self.place(c.point(mid));
-        // A parabola's own middle is its farthest from the chord. Twice that allows for one that is no parabola.
-        let stray = TWO * off(m, a, b);
-        if stray > Real::new(0.25) * a.dist(b) && mid != t[0] && mid != t[1] && a.dist(b) + stray > EPSILON {
-            self.draw(c, ring, path, [t[0], mid], a, m, out);
-            self.draw(c, ring, path, [mid, t[1]], m, b, out);
-        } else {
-            out.push(Step { ring, path: Some(path), t, a, b, stray });
+    fn draw(&self, ring: usize, path: usize, t: [Real; 2], a: V2, b: V2, out: &mut Vec<Step>) {
+        let s = self.step(ring, path, t, a, b);
+        match if s.stray > HALF * a.dist(b) { self.halves(&s) } else { None } {
+            Some([first, last]) => {
+                self.draw(ring, path, first.t, first.a, first.b, out);
+                self.draw(ring, path, last.t, last.a, last.b, out);
+            }
+            None => out.push(s),
         }
+    }
+
+    /// A stretch of an edge, with how far from its chord it may go.
+    ///
+    /// The stretch is `Σ cₖ Tₖ` over its range, and no `Tₖ` is more than two from the line through its ends. What is left
+    /// out of a smooth function's sum is of the size of the last terms kept. Across the chord that bounds it; past the
+    /// chord's ends it goes only if it turns back along it, which takes slopes `k² cₖ` that outdo the chord's own.
+    fn step(&self, ring: usize, path: usize, t: [Real; 2], a: V2, b: V2) -> Step {
+        let curve = &self.loops[ring][path].curve;
+        let straight = Step { ring, path: Some(path), t, a, b, stray: ZERO };
+        if curve.is_line() && matches!(self.surface, Surface::Plane(_)) {
+            return straight;
+        }
+        let mut c = [v2(0.0, 0.0); TERMS];
+        for i in 0..TERMS {
+            let x = (PI * (real(i) + HALF) / real(TERMS)).cos();
+            let y = self.place(curve.point(t[0] + (t[1] - t[0]) * (HALF + HALF * x)));
+            let mut now = [ONE, x];
+            for k in 0..TERMS {
+                c[k] = c[k] + y * (now[0] * TWO / real(TERMS));
+                now = [now[1], TWO * x * now[1] - now[0]];
+            }
+        }
+        let d = b - a;
+        let long = d.norm();
+        let along = if long > 0.0 { d * (ONE / long) } else { d };
+        let sum = |f: &dyn Fn(V2) -> Real, power: i32| {
+            let of = |k: usize| f(c[k]).abs() * real(k).powi(power);
+            (2..TERMS).chain(TERMS - 2..TERMS).map(of).fold(ZERO, |a, b| a + b)
+        };
+        let aside = if long > 0.0 { sum(&|c| along.cross(c), 0) } else { sum(&|c| c.norm(), 0) };
+        let back = if sum(&|c| along.dot(c), 2) < HALF * long { ZERO } else { sum(&|c| along.dot(c), 0) };
+        Step { stray: TWO * aside.max(back), ..straight }
     }
 
     pub fn place(&self, p: V3) -> V2 {
@@ -239,26 +271,25 @@ impl Region {
     fn halves(&self, s: &Step) -> Option<[Step; 2]> {
         let mid = HALF * (s.t[0] + s.t[1]);
         let curve = &self.loops[s.ring][s.path?].curve;
-        if mid == s.t[0] || mid == s.t[1] || s.stray == 0.0 {
+        if mid == s.t[0] || mid == s.t[1] || s.stray <= noise(s.a.norm() + s.b.norm()) {
             return None;
         }
         let m = self.place(curve.point(mid));
-        let half = |t: [Real; 2], a: V2, b: V2| {
-            let c = self.place(curve.point(HALF * (t[0] + t[1])));
-            Step { t, a, b, stray: TWO * off(c, a, b), ..*s }
-        };
-        Some([half([s.t[0], mid], s.a, m), half([mid, s.t[1]], m, s.b)])
+        let path = s.path?;
+        Some([self.step(s.ring, path, [s.t[0], mid], s.a, m), self.step(s.ring, path, [mid, s.t[1]], m, s.b)])
     }
 
-    pub fn enclosed(&self, ring: usize) -> Real {
+    /// Whether a loop runs round what it encloses with that on its left.
+    pub fn runs_left(&self, ring: usize) -> bool {
         let mut steps: Vec<Step> = self.lines.iter().filter(|s| s.ring == ring).copied().collect();
-        let Some(o) = steps.first().map(|s| s.a) else { return ZERO };
+        let Some(o) = steps.first().map(|s| s.a) else { return false };
         loop {
             let sum: Real = steps.iter().map(|s| HALF * (s.a - o).cross(s.b - o)).fold(ZERO, |a, b| a + b);
-            let miss: Real = steps.iter().map(|s| s.stray * s.a.dist(s.b)).fold(ZERO, |a, b| a + b);
+            // Between a stretch and its chord there is no more than there is this near the chord on one side of it.
+            let miss: Real = steps.iter().map(|s| s.stray * (s.a.dist(s.b) + TWO * s.stray)).fold(ZERO, |a, b| a + b);
             let halves: Vec<Step> = steps.iter().flat_map(|s| self.halves(s).map_or(vec![*s], |h| h.to_vec())).collect();
             if sum.abs() > miss || halves.len() == steps.len() {
-                return if self.flip { -sum } else { sum };
+                return (sum > 0.0) != self.flip;
             }
             steps = halves;
         }
@@ -267,18 +298,23 @@ impl Region {
     /// On a closed surface the loops alone do not say whether what is outside them all is in. The winding number is one
     /// more inside the region than outside it, so it is 1 just left of an edge exactly where that is out.
     fn settle(&self) -> Real {
-        let Some(longest) = self.lines.iter().filter(|s| s.path.is_some()).max_by(|p, q| p.a.dist(p.b).total_cmp(&q.a.dist(q.b))) else {
+        let length = |s: &Step| s.a.dist(s.b);
+        let Some(longest) = self.lines.iter().filter(|s| s.path.is_some()).max_by(|p, q| length(p).total_cmp(&length(q))) else {
             return ONE;
         };
-        let mid = longest.a.lerp(longest.b, 0.5);
-        let side = (longest.b - longest.a).left() * if self.flip { -ONE } else { ONE };
+        let mut s = *longest;
         let mut step = HALF;
         // As near as it takes for the point to be left of this edge and of no other: there the two sides differ by one.
+        // The stretch is halved till it strays less than that.
         while step > EPSILON {
-            let (l, r) = (self.wind(mid + side * step), self.wind(mid - side * step));
-            if let (Some(l), Some(r)) = (l, r) {
-                let clear = side.norm() * step > longest.stray;
-                if l == r + 1.0 && clear {
+            while s.stray >= step * length(&s) {
+                let Some([half, _]) = self.halves(&s) else { break };
+                s = half;
+            }
+            let side = (s.b - s.a).left() * if self.flip { -step } else { step };
+            let mid = s.a.lerp(s.b, 0.5);
+            if let (Some(l), Some(r)) = (self.wind(mid + side), self.wind(mid - side)) {
+                if l == r + 1.0 {
                     return ONE - l;
                 }
             }
@@ -470,6 +506,51 @@ impl Region {
     }
 }
 
+/// A ball's frame turned so that its pole is clear of every edge: at least half as far from them as any point is.
+///
+/// The ball is the six faces of a cube blown up, quartered where an edge-free point may still lie much farther out.
+fn clear(f: &Frame, r: Real, loops: &[Vec<Path>]) -> Frame {
+    let paths: Vec<(&Path, Bounds)> = loops.iter().flatten().map(|p| (p, p.bounds())).collect();
+    if paths.is_empty() {
+        return *f;
+    }
+    let room = |d: V3| {
+        let p = f.o + d * r;
+        paths.iter().fold(INFINITY, |best, (path, b)| {
+            if b.dist2(p) >= best * best {
+                return best;
+            }
+            let t = path.curve.nearest(p, path.range[0], path.range[1]);
+            best.min(path.curve.point(t).dist(p))
+        })
+    };
+    let mut best = (-ONE, *f);
+    let mut cells: Vec<(Real, [V3; 3])> = Vec::new();
+    let mut ahead: Vec<[V3; 3]> = Vec::new();
+    for (x, y, z) in [(f.x, f.y, f.z), (f.y, f.z, f.x), (f.z, f.x, f.y)] {
+        ahead.push([z, x, y]);
+        ahead.push([-z, y, x]);
+    }
+    loop {
+        for c in ahead.drain(..) {
+            let [m, u, v] = c;
+            let far = room(m.unit());
+            if far > best.0 {
+                best = (far, Frame::toward(f.o, m, f.x));
+            }
+            // Blowing the cube up takes no two of its points farther apart than `r` times what they were.
+            cells.push((far + r * (u + v).norm(), c));
+        }
+        let Some(k) = (0..cells.len()).max_by(|&a, &b| cells[a].0.total_cmp(&cells[b].0)) else { return best.1 };
+        let (most, [m, u, v]) = cells.swap_remove(k);
+        if !(HALF * most > best.0) {
+            return best.1;
+        }
+        let (u, v) = (u * HALF, v * HALF);
+        ahead.extend([m + u + v, m + u - v, m - u + v, m - u - v].map(|m| [m, u, v]));
+    }
+}
+
 fn off(x: V2, a: V2, b: V2) -> Real {
     let d = b - a;
     let l = d.dot(d);
@@ -498,6 +579,29 @@ mod tests {
             assert_eq!(r.has(v3(1.0, 0.0, z)), Side::Out);
         }
         assert_eq!(r.has(v3(1.0, 0.0, 2.0)), Side::In);
+    }
+
+    /// An edge that crosses its chord in the middle, and a point between the two.
+    #[test]
+    fn beside_a_wave() {
+        let up = Real::new(0.2);
+        let points = [v3(0.0, 0.0, 0.0), v3(1.0, up, 0.0), v3(2.0, -up, 0.0), v3(3.0, 0.0, 0.0)];
+        let wave = nurbs::BCurve::bezier(points.iter().map(|&p| nurbs::lift(p, 1.0)).collect());
+        let side = |a: V3, b: V3| {
+            let (curve, range) = Curve::segment(a, b);
+            Path { curve, range, along: true }
+        };
+        let low = [v3(0.0, -5.0, 0.0), v3(3.0, -5.0, 0.0)];
+        let back = Path { curve: Curve::spline(wave.clone()), range: [ZERO, ONE], along: false };
+        let l = vec![side(points[0], low[0]), side(low[0], low[1]), side(low[1], points[3]), back];
+        let r = Region::new(&Surface::Plane(Frame::WORLD), false, vec![l]);
+        for k in 1..20 {
+            let p = wave.point(real(k) / 20.0);
+            for off in [1e-3, 1e-6, 1e-9].map(Real::new) {
+                assert_eq!(r.has(p - V3::Y * off), Side::In, "{k}");
+                assert_eq!(r.has(p + V3::Y * off), Side::Out, "{k}");
+            }
+        }
     }
 
     #[test]

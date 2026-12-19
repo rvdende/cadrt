@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use numeric::{EPSILON, Elementary, HALF, ONE, Real, TWO, ZERO, real};
+use numeric::{EPSILON, Elementary, HALF, ONE, PART, Real, TWO, ZERO, real};
 use crate::basis::{basis, clamped, greville, span, ANY, DEGREE};
 use crate::{mix, BCurve, BSurface, H};
 
@@ -48,9 +48,12 @@ pub fn skin(degree: usize, knots: &[Real], at: &[Real], rows: &[Section]) -> BSu
     BSurface { degree: [degree, 5], knots: [knots.to_vec(), clamped(at, 5, 3)], size: [n, m], points }
 }
 
-/// Where a Hermite quintic is held against what it stands for. Its error runs as `t³ (1 - t)³`, so it is greatest in the
-/// middle; the other two catch an error that is odd about it.
-const PLACES: [Real; 3] = [Real::new(0.25), HALF, Real::new(0.75)];
+/// Where a Hermite quintic is held against what it stands for. Its error runs as `t³ (1 - t)³`, greatest in the middle, and
+/// the part of it that is odd about the middle as `t³ (1 - t)³ (2 t - 1)`, greatest where `(2 t - 1)² = 1 / 7`.
+pub fn quintic_places() -> [Real; 3] {
+    let aside = HALF / Real::new(7.0).sqrt();
+    [HALF - aside, HALF, HALF + aside]
+}
 
 fn places<J: Clone + Drop>(breaks: &[Real], jet: &dyn Fn(Real) -> J, close: &dyn Fn(Real, &J, Real, &J) -> bool) -> (Vec<Real>, Vec<J>) {
     let whole = breaks[breaks.len() - 1] - breaks[0];
@@ -60,7 +63,7 @@ fn places<J: Clone + Drop>(breaks: &[Real], jet: &dyn Fn(Real) -> J, close: &dyn
         let mut ahead = vec![(w[1], jet(w[1]))];
         while let Some((b, jb)) = ahead.pop() {
             let a = at[at.len() - 1];
-            if b - a <= whole * EPSILON.sqrt() || close(a, &jets[jets.len() - 1], b, &jb) {
+            if b - a <= whole * PART || close(a, &jets[jets.len() - 1], b, &jb) {
                 at.push(b);
                 jets.push(jb);
             } else {
@@ -76,7 +79,7 @@ fn places<J: Clone + Drop>(breaks: &[Real], jet: &dyn Fn(Real) -> J, close: &dyn
 pub fn fit(breaks: &[Real], tol: Real, f: &dyn Fn(Real) -> [H; 3]) -> BCurve {
     let close = |a: Real, ja: &[H; 3], b: Real, jb: &[H; 3]| {
         let c = hermite(&[a, b], &[*ja, *jb]);
-        PLACES.iter().all(|&t| {
+        quintic_places().iter().all(|&t| {
             let x = a + (b - a) * t;
             crate::drop(c.homogeneous(x, 0)[0]).dist(crate::drop(f(x)[0])) <= tol
         })
@@ -87,7 +90,7 @@ pub fn fit(breaks: &[Real], tol: Real, f: &dyn Fn(Real) -> [H; 3]) -> BCurve {
 
 pub fn skin_fit(degree: usize, knots: &[Real], breaks: &[Real], tol: Real, f: &dyn Fn(Real) -> Section) -> BSurface {
     let close = |a: Real, ja: &Section, b: Real, jb: &Section| {
-        PLACES.iter().all(|&t| {
+        quintic_places().iter().all(|&t| {
             let x = a + (b - a) * t;
             let is = f(x);
             (0..is[0].len()).all(|k| {
@@ -156,7 +159,7 @@ fn halved(knots: &[Real], places: &[Real]) -> Option<Vec<Real>> {
     for (i, &k) in knots.iter().enumerate() {
         out.push(k);
         let Some(&next) = knots.get(i + 1) else { break };
-        if next - k > whole * EPSILON.sqrt() && places.iter().any(|&x| k <= x && x < next) {
+        if next - k > whole * PART && places.iter().any(|&x| k <= x && x < next) {
             out.push(HALF * (k + next));
         }
     }

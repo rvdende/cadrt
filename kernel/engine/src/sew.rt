@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, Elementary, HALF, ONE, plain, Real, ZERO};
+use numeric::{Elementary, HALF, ONE, plain, Real, ZERO};
 use crate::arrange::{Arrangement, Piece, Run};
 use crate::ask::Kept;
 use crate::split::trace;
@@ -147,7 +147,7 @@ fn goes_round(s: &Surface, l: &[Run], pieces: &[Piece]) -> bool {
     let mut points = Vec::new();
     for r in l {
         let p = &pieces[r.piece];
-        let mut t = p.curve.sample(p.range[0], p.range[1], p.bounds().diagonal() / 16.0);
+        let mut t = p.curve.sample(p.range[0], p.range[1], p.bounds().diagonal() * numeric::DRAWN);
         if !r.along {
             t.reverse();
         }
@@ -253,7 +253,7 @@ fn run_on(a: &Edge, b: &Edge, v: usize, tol: Tol) -> Option<(Edge, bool)> {
                 t = if p == 1 { a.range[0] + turn } else { a.range[1] - turn };
             }
             let between = if p == 1 { m > a.range[1] && m < t } else { m < a.range[0] && m > t };
-            if !between || (t - a.range[1 - p]).abs() > turn * (ONE + EPSILON * 8.0) {
+            if !between || (t - a.range[1 - p]).abs() > turn + numeric::tol::noise(turn) {
                 return None;
             }
             t

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::real::{EPSILON, Real, TWO};
+use crate::real::{EPSILON, Elementary, ONE, Real, TWO};
 
 /// Half the distance from 1 to the next number: the relative error of one rounding.
 pub const ROUND: Real = EPSILON / 2.0;
@@ -17,6 +17,23 @@ const MERGE: Real = 9.313225746154785e-10; // 2⁻³⁰
 /// The roundings a coordinate goes through from its input to a comparison: three products and three sums for each of
 /// two motions (12), an inversion and an evaluation of a surface (about as many each), and one to compare.
 const ROUNDINGS: Real = 37.0;
+
+/// A stretch this small a part of the whole is not halved any more. Halving goes so far only about a corner of a function,
+/// and past the root of the rounding a smooth function's parameter can no longer be told apart by its values.
+pub const PART: Real = 1.4901161193847656e-8; // 2⁻²⁶, the root of 2⁻⁵²
+
+/// Curves are drawn with chords, and surfaces cut into cells, this near them as a part of their size. Every decision that
+/// this could change looks at the curve or the surface itself, so it only sets how much is kept ready.
+pub const DRAWN: Real = 0.015625; // 2⁻⁶
+
+/// The order of the methods that check themselves and halve where they fall short: the degree of the pieces that a
+/// function is taken apart into, and the points of a rule for an integral. It decides only the cost.
+pub const ORDER: usize = 8;
+
+/// The angle that a chord this near its arc spans: the rise of the arc over it is `1 - cos(angle / 2)` of the radius.
+pub fn drawn_turn() -> Real {
+    TWO * (ONE - DRAWN).acos()
+}
 
 #[derive(Clone, Copy)]
 pub struct Tol {

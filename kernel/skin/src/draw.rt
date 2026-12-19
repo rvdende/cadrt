@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, HALF, ONE, PI, Real, ZERO, real};
+use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, ZERO};
 use crate::Near;
 use brep::{Made, Parts, Use};
 use engine::Candidates;
@@ -10,12 +10,25 @@ use nurbs::basis::{clamped, following, multiplicity};
 use shape::{Curve, Surface, TURN};
 use std::collections::HashMap;
 
+/// What a drawn surface keeps its distance from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Face(usize),
+    Edge(usize),
+    Vertex(usize),
+    Other,
+}
+
 #[derive(Drop)]
 pub struct Drawing {
     pub parts: Parts,
     pub group: Vec<usize>,
-    touch: Vec<[usize; 2]>,
-    lies: Vec<[usize; 2]>,
+    pub touch: Vec<[usize; 2]>,
+    pub lies: Vec<[usize; 2]>,
+    /// Of each face drawn, the first ones being the body's own.
+    pub origin: Vec<Origin>,
+    /// Of each face that the near points are taken from, whether it is to be drawn with more than its own outline.
+    pub past: Vec<bool>,
     feet: HashMap<usize, usize>,
     lows: HashMap<usize, usize>,
     /// Whether the faces that the near points are taken from are drawn too, first and under their own numbers.
@@ -23,13 +36,15 @@ pub struct Drawing {
 }
 
 /// The degree that free-form offsets and pipes are fitted in: the kernel's own traces are quintics.
-const DEGREE: usize = 5;
+pub const DEGREE: usize = 5;
 
 impl Drawing {
     pub fn new(parts: Parts) -> Drawing {
         let same = |n: usize| (0..n).map(|i| (i, i)).collect();
         Drawing {
             group: vec![0; parts.faces.len()],
+            origin: vec![Origin::Other; parts.faces.len()],
+            past: Vec::new(),
             touch: Vec::new(),
             lies: Vec::new(),
             feet: same(parts.vertices.len()),
@@ -37,6 +52,10 @@ impl Drawing {
             own: !parts.faces.is_empty(),
             parts,
         }
+    }
+
+    fn sign(&mut self, by: Origin) {
+        self.origin.resize(self.parts.faces.len(), by);
     }
 
     fn foot(&mut self, v: usize, near: &Near) -> usize {
@@ -61,13 +80,13 @@ impl Drawing {
         Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, lies: &self.lies }
     }
 
-    fn face(&mut self, s: Surface, flip: bool, loops: Vec<Vec<Use>>) -> usize {
+    pub fn face(&mut self, s: Surface, flip: bool, loops: Vec<Vec<Use>>) -> usize {
         self.parts.face(s, flip, loops);
         self.group.push(self.group.len() + 1);
         self.group.len() - 1
     }
 
-    fn cover(&mut self, s: &Surface, near: &Near) -> Option<usize> {
+    pub fn cover(&mut self, s: &Surface, near: &Near) -> Option<usize> {
         let most = near.thick[0].max(near.thick[1]);
         cover(&mut self.parts, s, &make::room(&near.bounds.grow(most)));
         if self.parts.faces.len() == self.group.len() {
@@ -84,9 +103,8 @@ impl Drawing {
                 let e = &near.parts.edges[u.edge];
                 near.other(u.edge, f).is_some_and(|g| {
                     near.kept[g]
-                        && places(e.range).iter().any(|&t| {
-                            let up = near.into(g, u.edge, !u.along, t).dot(near.out(f, e.curve.point(t)));
-                            up * near.bounds.diagonal() > near.tol.merge
+                        && !near.within(e.range, [-INFINITY, near.tol.merge], &|t| {
+                            near.into(g, u.edge, !u.along, t).dot(near.out(f, e.curve.point(t))) * near.bounds.diagonal()
                         })
                 })
             };
@@ -95,10 +113,6 @@ impl Drawing {
             }
         }
     }
-}
-
-fn places(range: [Real; 2]) -> [Real; 5] {
-    [0, 1, 2, 3, 4].map(|k| range[0] + (range[1] - range[0]) * (real(k) / 4.0))
 }
 
 #[derive(Drop)]
@@ -136,18 +150,40 @@ pub fn draw(near: &Near, behind: bool, d: &mut Drawing) -> Made<()> {
     for f in 0..near.kept.len() {
         if near.kept[f] {
             s.moved[f] = s.shift(f, d)?;
+            d.sign(Origin::Face(f));
         }
     }
     for e in 0..near.parts.edges.len() {
         s.join(e, d);
+        d.sign(Origin::Edge(e));
     }
     if !near.sharp {
         for v in 0..near.parts.vertices.len() {
             s.corner(v, d);
+            d.sign(Origin::Vertex(v));
         }
         s.tips(d);
     }
     Ok(())
+}
+
+/// A curve with each of its points moved by `by`, over the same range and the same way, unless that takes it to a point or
+/// turns it inside out.
+pub fn rail(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &dyn Fn() -> Vec<Real>, by: &dyn Fn(Real) -> V3) -> Option<Curve> {
+    let at = |t: Real| c.point(t) + by(t);
+    let first = by(range[0]);
+    if near.together(range, &|t| [by(t), first]) {
+        return Some(c.moved(&Affine::shift(first)).0);
+    }
+    if let Curve::Circle { f, .. } = c {
+        let x = f.local(at(range[0]));
+        let (s, k) = range[0].sin_cos();
+        let (r, g) = (x.x * k + x.y * s, f.at(f.point(0.0, 0.0, x.z)));
+        if near.together(range, &|t| [at(t), g.point(r * t.cos(), r * t.sin(), 0.0)]) {
+            return if r > near.tol.merge { Some(Curve::Circle { f: g, r }) } else { None };
+        }
+    }
+    Some(Curve::spline(nurbs::fit_values(DEGREE, knots(), ring, near.tol.fit, &|t| nurbs::lift(at(t), 1.0))))
 }
 
 impl<'a, 'b> Side<'a, 'b> {
@@ -171,32 +207,8 @@ impl<'a, 'b> Side<'a, 'b> {
     /// inside out by that.
     fn rail(&self, e: usize, f: usize, far: Real) -> Option<Curve> {
         let edge = &self.near.parts.edges[e];
-        let merge = self.near.tol.merge;
-        let at = |t: Real| {
-            let p = edge.curve.point(t);
-            p + self.out(f, p) * far
-        };
-        let ts = places(edge.range);
-        let by = ts.map(|t| at(t) - edge.curve.point(t));
-        if by.iter().all(|w| w.dist(by[0]) <= merge) {
-            return Some(edge.curve.moved(&Affine::shift(by[0])).0);
-        }
-        if let Curve::Circle { f: c, .. } = &edge.curve {
-            let flat = |t: Real| {
-                let x = c.local(at(t));
-                (x.x * t.cos() + x.y * t.sin(), x.z, x.y * t.cos() - x.x * t.sin())
-            };
-            let (r, h, _) = flat(ts[0]);
-            if ts.iter().all(|&t| {
-                let (a, b, off) = flat(t);
-                (a - r).abs().max((b - h).abs()).max(off.abs()) <= merge
-            }) {
-                return if r > merge { Some(Curve::Circle { f: c.at(c.point(0.0, 0.0, h)), r }) } else { None };
-            }
-        }
-        let knots = self.knots(e, &[f]);
-        let closed = self.ring(e);
-        Some(Curve::spline(nurbs::fit_values(DEGREE, knots, closed, self.near.tol.fit, &|t| nurbs::lift(at(t), 1.0))))
+        let by = |t: Real| self.out(f, edge.curve.point(t)) * far;
+        rail(self.near, &edge.curve, edge.range, self.ring(e), &|| self.knots(e, &[f]), &by)
     }
 
     /// Knots for a fit along an edge, with those of its curve and the places where it crosses the knots of the faces.
@@ -273,7 +285,9 @@ impl<'a, 'b> Side<'a, 'b> {
 
     fn opens(&self, e: usize) -> bool {
         let range = self.near.parts.edges[e].range;
-        places(range).iter().any(|&t| self.parting(e, t) * self.far > self.near.tol.merge || self.turned_back(e, t))
+        !self.near.within(range, [-INFINITY, self.near.tol.merge], &|t| {
+            if self.turned_back(e, t) { INFINITY } else { self.parting(e, t) * self.far }
+        })
     }
 
     fn turned_back(&self, e: usize, t: Real) -> bool {
@@ -291,9 +305,9 @@ impl<'a, 'b> Side<'a, 'b> {
         let u = &self.near.users[e];
         let edge = &self.near.parts.edges[e];
         u.len() == 2
-            && places(edge.range).iter().all(|&t| {
+            && self.near.together(edge.range, &|t| {
                 let p = edge.curve.point(t);
-                self.out(u[0].0, p).dist(self.out(u[1].0, p)) * self.far <= self.near.tol.merge
+                [u[0], u[1]].map(|u| self.out(u.0, p) * self.far)
             })
     }
 
@@ -316,23 +330,28 @@ impl<'a, 'b> Side<'a, 'b> {
         let Some(s) = self.offset(f)? else { return Ok(None) };
         let face = &self.near.parts.faces[f];
         let uses: Vec<Use> = face.loops.iter().flatten().copied().collect();
-        let mut whole = true;
+        let mut whole = !d.past.get(f).copied().unwrap_or(false);
         for u in &uses {
             let range = self.near.parts.edges[u.edge].range;
             let curve = &self.near.parts.edges[u.edge].curve;
-            let holds = places(range).iter().all(|&t| {
+            let foot = |t: Real| {
                 let p = curve.point(t);
                 let x = p + self.out(f, p) * self.far;
-                let q = s.invert(x, None);
-                s.point(q).dist(x) <= self.near.tol.merge && s.normal(q).dot(face.surface.normal(face.surface.invert(p, None))) > 0.0
+                (p, x, s.invert(x, None))
+            };
+            let holds = self.near.together(range, &|t| {
+                let (_, x, q) = foot(t);
+                [s.point(q), x]
+            }) && self.near.within(range, [ZERO, INFINITY], &|t| {
+                let (p, _, q) = foot(t);
+                s.normal(q).dot(face.surface.normal(face.surface.invert(p, None))) * self.far
             });
             let runs_on = match self.near.other(u.edge, f) {
                 _ if !self.near.ends(u.edge) => self.near.sharp && self.opens(u.edge),
                 Some(g) if !self.near.sheet => {
                     let along = u.along;
-                    places(range).iter().any(|&t| {
-                        let (a, b) = (self.near.into(f, u.edge, along, t), self.near.into(g, u.edge, !along, t));
-                        a.dot(b) * self.far < -self.near.tol.merge
+                    !self.near.within(range, [-self.near.tol.merge, INFINITY], &|t| {
+                        self.near.into(f, u.edge, along, t).dot(self.near.into(g, u.edge, !along, t)) * self.far
                     })
                 }
                 _ => false,
@@ -600,11 +619,12 @@ impl<'a, 'b> Side<'a, 'b> {
             far *= HALF;
         };
         let s = make::between(&path(&edge.curve), &path(&top), merge);
-        let tips = places(edge.range).map(|t| {
+        let tip = |t: Real| {
             let p = edge.curve.point(t);
             p + self.out(u.0, p) * self.far
-        });
-        let everted = high.is_none() && tips.iter().any(|x| x.dist(tips[0]) > merge);
+        };
+        let first = tip(edge.range[0]);
+        let everted = high.is_none() && !self.near.together(edge.range, &|t| [tip(t), first]);
         let runs_on = |v: usize| self.near.meeting[v].iter().any(|&k| !self.near.ends(k) && self.opens(k));
         if everted || self.near.sharp && edge.ends.iter().any(|&v| runs_on(v)) {
             d.cover(&s, self.near);

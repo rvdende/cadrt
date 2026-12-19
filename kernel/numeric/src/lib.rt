@@ -12,4 +12,4 @@ pub mod tol;
 
 pub use interval::Interval;
 pub use real::*;
-pub use tol::{negligible, Tol};
+pub use tol::{drawn_turn, negligible, Tol, DRAWN, ORDER, PART};

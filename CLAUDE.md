@@ -28,6 +28,10 @@ if an exact mathematical answer exists, we should be able to match it exactly.
 
 never use magic numbers to get tests or cases to pass: no tolerance, step count, sample count or threshold picked or loosened until a result comes out right. every constant needs a reason that holds for any input: a tolerance scaled by the problem's size, a step or count derived from the geometry. if a case only passes with a tuned number, the method is wrong; fix the method.
 
+the only constants in the kernel are tolerances, and they are all defined in one place. every other number is derived from the input, or from a tolerance.
+
+never over fit to brep-bench or any other test: all kernel code is general purpose and written to work in all cases, not only the ones that are tested.
+
 never special-case benchmark inputs (case names, specific dimensions, known answers).
 
 never add comments unless specifically requested. remove any comment that is not both accurate and critical to have.

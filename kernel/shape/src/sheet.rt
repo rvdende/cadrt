@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, PI, Real, ZERO};
+use numeric::{drawn_turn, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, Real, ZERO};
 use geom::{v2, Bounds, Frame, Tree, V2, V3};
 use nurbs::{BCurve, BSurface, Patch};
 
@@ -21,13 +21,6 @@ pub struct Cell {
     pub bounds: Bounds,
 }
 
-/// How far the control polygons of a cell may turn. Newton's method from its middle then finds the one foot it has of
-/// any point nearer than the surface's radius. The answer does not rest on it: cells are only where searches start.
-const TURNING: Real = PI * 0.125;
-
-/// The smallest cell, as a part of the surface. About a pole the direction turns at every scale.
-const SMALLEST: Real = ONE / 64.0;
-
 impl Sheet {
     pub fn new(s: BSurface) -> Sheet {
         let whole = [s.range(0), s.range(1)];
@@ -40,7 +33,7 @@ impl Sheet {
         for u in s.breaks(0).windows(2) {
             for v in s.breaks(1).windows(2) {
                 let piece = s.between([u[0], u[1]], [v[0], v[1]]);
-                divide(&piece, size * SMALLEST, close, &mut cells);
+                divide(&piece, size * DRAWN, close, &mut cells);
             }
         }
         let middle = |c: &Cell| v2(HALF * (c.u[0] + c.u[1]), HALF * (c.v[0] + c.v[1]));
@@ -110,13 +103,13 @@ impl Sheet {
             }
             let mut next = self.into_range(q + step);
             let mut there = self.s.point(next.x, next.y).dist(p);
-            while there > gap && step.norm() > EPSILON * size[0].max(size[1]) {
+            while !(there <= gap) && step.norm() > EPSILON * size[0].max(size[1]) {
                 step = step * 0.5;
                 next = self.into_range(q + step);
                 there = self.s.point(next.x, next.y).dist(p);
             }
             let moved = (step.x / size[0]).abs().max((step.y / size[1]).abs());
-            if there > gap || moved >= last && there >= gap {
+            if !(there <= gap) || moved >= last && there >= gap {
                 return (q, gap);
             }
             q = next;
@@ -207,11 +200,14 @@ fn pole(s: &BSurface, way: usize, end: usize, close: Real) -> Option<V3> {
     if (1..count).all(|j| at(j).dist(first) <= close) { Some(first) } else { None }
 }
 
+/// Cells whose control polygons turn no more than a drawn chord's arc, but none smaller than the drawing: about a pole the
+/// direction turns at every scale. Newton's method from a cell's middle finds the one foot it has of any point nearer than
+/// the surface's radius.
 fn divide(s: &BSurface, smallest: Real, close: Real, out: &mut Vec<Cell>) {
     let (u, v) = (s.range(0), s.range(1));
     let bounds = s.bounds(u, v);
     let turn = [0, 1].map(|way| turning(s, way, close));
-    if bounds.diagonal() > smallest && (turn[0] > TURNING || turn[1] > TURNING) {
+    if bounds.diagonal() > smallest && turn[0].max(turn[1]) > drawn_turn() {
         if turn[0] >= turn[1] {
             let mid = HALF * (u[0] + u[1]);
             divide(&s.between([u[0], mid], v), smallest, close, out);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::cheb::Rule;
 use numeric::{Elementary, INFINITY, Real, Tol, ZERO};
 use brep::{Parts, Path, Region, Side, Use};
 use geom::{Bounds, V3};
@@ -15,6 +16,7 @@ pub struct Near<'a> {
     pub sharp: bool,
     pub sheet: bool,
     pub tol: Tol,
+    pub rule: Rule,
     pub regions: Vec<Region>,
     pub users: Vec<Vec<(usize, bool)>>,
     pub meeting: Vec<Vec<usize>>,
@@ -61,7 +63,20 @@ impl<'a> Near<'a> {
         let most = thick[0].max(thick[1]);
         let grown = bounds.grow(most);
         let tol = Tol::of(grown.diagonal(), grown.reach());
-        Near { parts, kept, thick, sharp, sheet, tol, regions, users, meeting, bounds, boxes }
+        Near { parts, kept, thick, sharp, sheet, tol, rule: Rule::new(), regions, users, meeting, bounds, boxes }
+    }
+
+    pub fn within(&self, range: [Real; 2], bounds: [Real; 2], f: &dyn Fn(Real) -> Real) -> bool {
+        self.rule.within(range, bounds, self.tol.fit, f)
+    }
+
+    /// Whether two moving points are one all along a range.
+    pub fn together(&self, range: [Real; 2], f: &dyn Fn(Real) -> [V3; 2]) -> bool {
+        let merge = self.tol.merge;
+        self.rule.within(range, [-merge * merge, merge * merge], merge * self.tol.fit, &|t| {
+            let [a, b] = f(t);
+            (a - b).norm2()
+        })
     }
 
     pub fn out(&self, f: usize, p: V3) -> V3 {

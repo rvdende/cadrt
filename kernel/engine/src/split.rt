@@ -111,49 +111,35 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Vec<Run>>
     }
     let loops = trace(&f.region.surface, f.region.flip, &runs, pieces, points)?;
     let all = f.region.with(paths(&loops, pieces));
-    let area: Vec<Real> = (0..loops.len()).map(|i| all.enclosed(i)).collect();
-    let mut regions: Vec<(Real, Vec<usize>)> = Vec::new();
-    for (i, &a) in area.iter().enumerate() {
-        if a > 0.0 {
-            regions.push((a, vec![i]));
-        }
-    }
+    let (outer, holes): (Vec<usize>, Vec<usize>) = (0..loops.len()).partition(|&i| all.runs_left(i));
+    let mut regions: Vec<Vec<usize>> = outer.into_iter().map(|i| vec![i]).collect();
+    let holds = |o: usize, i: usize| {
+        let own = |r: &Run| loops[o].contains(r) || loops[o].contains(&r.back());
+        loops[i].iter().find(|r| !own(r)).is_some_and(|r| all.around(o, pieces[r.piece].mid()) == Some(ONE))
+    };
+    let innermost = |regions: &[Vec<usize>], of: &dyn Fn(usize) -> bool| {
+        (0..regions.len()).filter(|&k| of(regions[k][0])).reduce(|a, b| if holds(regions[a][0], regions[b][0]) { b } else { a })
+    };
     let mut rest: Vec<usize> = Vec::new();
-    for (i, &a) in area.iter().enumerate() {
-        if a > 0.0 {
-            continue;
-        }
-        let holds = |r: &(Real, Vec<usize>)| {
-            let outer = &loops[r.1[0]];
-            loops[i]
-                .iter()
-                .find(|r| !outer.contains(r) && !outer.contains(&r.back()))
-                .is_some_and(|r| all.around(outer_of(&loops, outer), pieces[r.piece].mid()) == Some(ONE))
-        };
-        let home = regions.iter_mut().filter(|r| holds(r)).min_by(|a, b| a.0.total_cmp(&b.0));
-        match home {
-            Some(r) => r.1.push(i),
+    for i in holes {
+        match innermost(&regions, &|o| holds(o, i)) {
+            Some(k) => regions[k].push(i),
             None => rest.push(i),
         }
     }
     if !rest.is_empty() {
         if f.region.chart.closed() {
-            regions.push((INFINITY, rest));
+            regions.push(rest);
         } else if f.loops.is_empty() {
-            let round = regions.iter_mut().filter(|r| all.circles(r.1[0]));
-            match round.min_by(|a, b| a.0.total_cmp(&b.0)) {
-                Some(r) => r.1.extend(rest),
-                None => regions.push((INFINITY, rest)),
+            match innermost(&regions, &|o| all.circles(o)) {
+                Some(k) => regions[k].extend(rest),
+                None => regions.push(rest),
             }
         } else {
             return Err(Refusal::Failed("a hole on a face is in none of its regions".to_string()));
         }
     }
-    Ok(regions.into_iter().map(|r| r.1.into_iter().map(|i| loops[i].clone()).collect()).collect())
-}
-
-fn outer_of(loops: &[Vec<Run>], l: &[Run]) -> usize {
-    loops.iter().position(|x| x == l).unwrap_or(0)
+    Ok(regions.into_iter().map(|r| r.into_iter().map(|i| loops[i].clone()).collect()).collect())
 }
 
 pub fn alike(a: &Region, b: &Region, inner: V3, merge: Real) -> bool {

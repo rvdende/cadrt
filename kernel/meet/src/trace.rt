@@ -36,8 +36,6 @@ pub enum End {
     Out,
 }
 
-const PLACES: [Real; 3] = [HALF, Real::new(0.25), Real::new(0.75)];
-
 impl<'a> Pair<'a> {
     pub fn new(a: &'a Surface, b: &'a Surface, within: Bounds, s: &'a Search) -> Pair<'a> {
         Pair { a, b, fa: Field::of(a), fb: Field::of(b), within, size: within.diagonal(), s }
@@ -172,7 +170,7 @@ impl<'a> Pair<'a> {
     }
 
     fn piece(&self, a: &Jet, b: &Jet) -> (BCurve, Real) {
-        let rule = numeric::quad::gauss(numeric::cheb::DEGREE);
+        let rule = numeric::quad::gauss(numeric::ORDER);
         let mut long = a.x.dist(b.x);
         let mut last = INFINITY;
         loop {
@@ -191,7 +189,7 @@ impl<'a> Pair<'a> {
     /// more than how far it is from either, so far as their distances are more than rounding.
     fn strays(&self, c: &BCurve, long: Real) -> Real {
         let mut worst: Real = ZERO;
-        for t in PLACES {
+        for t in nurbs::quintic_places() {
             let x = c.point(long * t);
             let (Some((g, _, n)), Some((h, _, m))) = (self.fa.foot(x), self.fb.foot(x)) else { return INFINITY };
             let clear = |x: Real| if numeric::negligible(x, self.size) { ZERO } else { x };

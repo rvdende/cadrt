@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, Elementary, FRAC_PI_2, ONE, Real, TWO};
+use numeric::{Elementary, FRAC_PI_2, ONE, Real, TWO};
 use crate::{v3, V3};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -155,15 +155,12 @@ impl Affine {
 
     pub fn similarity(&self) -> Option<Real> {
         let k = self.x.norm();
-        let square = |a: V3, b: V3| a.dot(b).abs() <= k * k * Self::SHAPE;
-        let alike = |a: V3| (a.norm() - k).abs() <= k * Self::SHAPE;
+        let square = |a: V3, b: V3| numeric::negligible(a.dot(b), k * k);
+        let alike = |a: V3| numeric::negligible(a.norm() - k, k);
         let same = alike(self.y) && alike(self.z);
         let right = square(self.x, self.y) && square(self.y, self.z) && square(self.z, self.x);
         if k > 0.0 && same && right { Some(k) } else { None }
     }
-
-    /// A matrix that a caller computed as a rotation is one to a few dozen roundings. Anything farther off is meant.
-    const SHAPE: Real = Real::new(64.0) * EPSILON;
 
     pub fn frame(&self, f: &Frame) -> Frame {
         let z = self.vector(f.z).unit();

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, Elementary, HALF, ONE, Real, TWO, ZERO};
+use numeric::cheb::Rule;
+use numeric::tol::noise;
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO};
 use crate::{invalid, tube::starts, Made, Tube, Wire};
 use brep::{Body, Parts, Path, Use};
 use geom::{Affine, Frame, V3};
@@ -196,7 +198,7 @@ pub fn revolve_sheet(w: &Wire, axis: &Frame, angle: Real) -> Made<Parts> {
 }
 
 fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
-    if !(angle > 0.0 && angle <= TURN * (ONE + Real::new(4.0) * EPSILON)) {
+    if !(angle > 0.0 && angle <= TURN + noise(TURN)) {
         return invalid("the angle is not between nought and a whole turn");
     }
     let tol = w.tol().merge;
@@ -209,13 +211,13 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
     let x = (middle - axis.z * middle.dot(axis.z)).unit();
     let f = Frame::toward(axis.o, axis.z, x);
     let out = |p: V3| f.local(p).x;
+    let rule = Rule::new();
     for p in w.loops.iter().flatten() {
-        let b = p.curve.sample(p.range[0], p.range[1], size / 64.0);
-        if b.iter().any(|&t| out(p.curve.point(t)) < -tol) {
+        if !rule.within(p.range, [-tol, INFINITY], w.tol().fit, &|t| out(p.curve.point(t))) {
             return invalid("the profile crosses the axis");
         }
     }
-    let round = angle >= TURN * (ONE - Real::new(4.0) * EPSILON);
+    let round = angle >= TURN - noise(TURN);
     let w = w.halved();
     let w = if w.frame.z.dot(f.y) < 0.0 { w.reversed() } else { w };
     let turn = Affine::turn(f.o, f.z, angle);

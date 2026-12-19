@@ -6,6 +6,7 @@ mod draw;
 mod near;
 mod solid;
 
+pub use draw::{draw, rail, Drawing, Origin, DEGREE};
 pub use near::Near;
 pub use solid::{grow, hollow, shell, shrink, thicken};
 
