@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{plain, Real};
+use numeric::Real;
 use crate::arrange::{arrange, Arrangement, Candidates, Run};
 use crate::sew::sew;
 use crate::split::{alike, paths, split};
@@ -62,8 +62,8 @@ pub fn regions(c: &Candidates, tol: Tol) -> Made<Vec<(usize, V3, V3)>> {
 
 fn arranged(c: &Candidates, tol: Tol) -> Made<Arrangement> {
     let a = arrange(c, &Search::new(tol));
-    if a.lost > 0 {
-        return Err(Refusal::Failed(format!("{} curves where faces meet could not be followed", a.lost)));
+    if let Some(why) = brep::lost("faces meet", &a.lost) {
+        return Err(why);
     }
     Ok(a)
 }
@@ -87,8 +87,7 @@ pub fn build(c: &Candidates, tol: Tol, oracle: &Oracle) -> Made<Body> {
                 continue;
             }
             let Some([front, back]) = oracle(p, region.surface.normal(q)) else {
-                let at = format!("({}, {}, {})", plain(p.x), plain(p.y), plain(p.z));
-                return Err(Refusal::Failed(format!("what is solid about {at} cannot be told")));
+                return Err(Refusal::Failed(format!("what is solid about {} cannot be told", brep::place(p))));
             };
             same.push(region);
             if front == back {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::engine::{holds, made, on, skew};
 use ::swept::{swept, Screw};
-use geom::v2;
+use geom::{v2, Frame};
 use make::{ball, block, cylinder, extrude, polygon, torus};
 use numeric::{Elementary, PI, Real, TAU, TWO, ZERO};
 
@@ -74,4 +74,16 @@ fn a_prism_slid_twice() {
     let one = made(extrude(&on(&f, polygon(&[v2(0.0, 0.0), v2(3.0, 0.0), v2(0.0, 2.0)])), f.z * 4.0));
     // The plan is the triangle, then its sums with the two ways.
     holds(swept(&one, &[Screw::slide(f.x * 5.0), Screw::slide(f.y * 6.0)]), Real::new(4.0) * 31.0);
+}
+
+/// Across its axis past a rod, so that its walls are tangent to it all along where they start.
+#[test]
+fn a_rod_grooved_by_a_ring_slid_along_it() {
+    let f = skew();
+    let ring = made(torus(&Frame::toward(f.point(11.5, ZERO, -9.0), f.y, f.x), Real::new(6.0), Real::new(2.0)));
+    let groove = made(swept(&ring, &[Screw::slide(f.z * 38.0)]));
+    // Its shadow is a bar with round ends.
+    let whole = PI * PI * 6.0 * 4.0 * 2.0;
+    let filled = PI * 36.0 * 4.0 + whole / 2.0 + PI * 8.0 * 4.0 / 3.0;
+    holds(Ok(groove), filled + (PI * 4.0 + 48.0) * 38.0);
 }

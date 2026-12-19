@@ -208,6 +208,11 @@ impl<'a> Pair<'a> {
                 .max_by(|a, b| a.t.dot(a.t).total_cmp(&b.t.dot(b.t)))
                 .map_or(Vec::new(), |j| vec![j, Jet { t: -j.t, ..j }]);
         };
+        self.crossing(&c)
+    }
+
+    /// The ways from where the surfaces touch along which they go on meeting: none, or two that cross.
+    pub fn crossing(&self, c: &Contact) -> Vec<Jet> {
         if self.straight(c.bend[0]) || self.straight(c.bend[1]) || c.bend[0] * c.bend[1] > 0.0 {
             return Vec::new();
         }
@@ -261,7 +266,7 @@ impl<'a> Pair<'a> {
         worst
     }
 
-    /// Follows the curve from a jet until it comes to one of the stops or leaves the box. `stops[from]` is the start, if it
+    /// Follows the curve from a jet until it comes to one of the stops or leaves the box, or tells where it was lost. `stops[from]` is the start, if it
     /// is one of them. After the first piece `keep` is asked whether the curve is wanted, and where there is none, whether it
     /// would be: a surface may end there.
     ///
@@ -274,7 +279,7 @@ impl<'a> Pair<'a> {
         from: Option<usize>,
         stops: &[V3],
         keep: &dyn Fn(V3) -> bool,
-    ) -> Option<(Vec<Real>, Vec<Jet>, End)> {
+    ) -> Result<(Vec<Real>, Vec<Jet>, End), V3> {
         let merge = self.s.tol.merge;
         let room = self.within.grow(merge);
         let mut at = vec![ZERO];
@@ -286,7 +291,7 @@ impl<'a> Pair<'a> {
             let (next, c, long, off) = loop {
                 if step <= self.size * EPSILON.sqrt() {
                     let goes_on = !first || keep(here.x + here.t * (TWO * merge));
-                    return if goes_on { None } else { Some((at, jets, End::Out)) };
+                    return if goes_on { Err(here.x) } else { Ok((at, jets, End::Out)) };
                 }
                 let ahead = here.x + here.t * step + here.k * (HALF * step * step);
                 let next = self.onto(ahead).and_then(|x| self.jet(x, here.t));
@@ -308,11 +313,11 @@ impl<'a> Pair<'a> {
                         continue;
                     }
                     if first && !keep(c.point(HALF * long)) {
-                        return Some((at, jets, End::Out));
+                        return Ok((at, jets, End::Out));
                     }
                     at.push(at[at.len() - 1] + long);
                     jets.push(end);
-                    return Some((at, jets, End::At(i)));
+                    return Ok((at, jets, End::At(i)));
                 }
                 step *= 0.5;
             };
@@ -331,22 +336,22 @@ impl<'a> Pair<'a> {
             if first {
                 let mid = path.point(HALF * stop.map_or(long, |s| s.0));
                 if !keep(mid) {
-                    return Some((at, jets, End::Out));
+                    return Ok((at, jets, End::Out));
                 }
             }
             let so_far = at[at.len() - 1];
             if let Some((t, i)) = stop {
                 let way = path.tangent(t);
-                let end = self.arriving(stops[i], way)?;
+                let end = self.arriving(stops[i], way).ok_or(here.x)?;
                 let (_, long) = self.piece(&here, &end);
                 at.push(so_far + long);
                 jets.push(end);
-                return Some((at, jets, End::At(i)));
+                return Ok((at, jets, End::At(i)));
             }
             at.push(so_far + long);
             jets.push(next);
             if !room.has(next.x) {
-                return Some((at, jets, End::Out));
+                return Ok((at, jets, End::Out));
             }
             // A quintic's miss grows as the sixth power of its length.
             if off <= self.s.tol.fit / 64.0 {

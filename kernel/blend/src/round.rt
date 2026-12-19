@@ -99,8 +99,8 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing) -> Made<Vec<P
     d.past = (0..parts.faces.len()).map(|f| roll.runs_on(f)).collect();
     draw(&near, up > 0.0, &mut d)?;
     let a = arrange(&d.candidates(), &Search::new(near.tol));
-    if a.lost > 0 {
-        return Err(Refusal::Failed("the places where the ball touches two faces could not be followed".to_string()));
+    if let Some(why) = brep::lost("the ball touches two faces", &a.lost) {
+        return Err(why);
     }
     roll.patches(&a, &d, &chosen, out)
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, HALF, ONE, plain, Real, TWO, ZERO};
+use numeric::{Elementary, HALF, ONE, Real, TWO, ZERO};
 use crate::arrange::{Arrangement, Piece, Run};
 use crate::ask::Kept;
 use crate::split::trace;
@@ -52,7 +52,7 @@ fn couples(a: &Arrangement, faces: &[Kept], p: &Piece, users: Vec<([usize; 3], b
     let ahead = users.iter().filter(|u| u.1).count();
     if 2 * ahead != users.len() {
         let p = p.mid();
-        return Err(Refusal::Failed(format!("the faces kept do not close about ({}, {}, {})", plain(p.x), plain(p.y), plain(p.z))));
+        return Err(Refusal::Failed(format!("the faces kept do not close about {}", brep::place(p))));
     }
     if ahead == 1 {
         return Ok(vec![[users[0].0, users[1].0]]);

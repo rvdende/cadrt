@@ -85,8 +85,8 @@ impl Walls {
                 }
             }
             let found = slips(&b.region(f), &way, rate, &mut points, s);
-            if found.lost > 0 {
-                return Err(Refusal::Failed(format!("{} curves where a moving face meets nothing could not be followed", found.lost)));
+            if let Some(why) = brep::lost("a moving face meets nothing", &found.lost) {
+                return Err(why);
             }
             for a in found.arcs {
                 for path in self.lasting(&a.curve, a.range, &[&slip], &way) {
@@ -140,7 +140,13 @@ impl Walls {
         breaks.push(range[1]);
         for f in slips {
             let found = pieces(&self.search.rule, &breaks, tol.fit, &|_, _| false, &|t| smooth(grows(f, t)));
-            cuts.extend(contacts(&found, tol.merge).iter().map(|k| k.at));
+            for k in contacts(&found, tol.merge) {
+                // Where it only touches nought its place is less sure than where the curve is cut already.
+                let level = |t: Real| grows(f, t).abs() <= tol.merge;
+                if !cuts.iter().any(|&t| level(t) && level(HALF * (t + k.at))) {
+                    cuts.push(k.at);
+                }
+            }
         }
         cuts.sort_by(|a, b| a.total_cmp(b));
         let mut out = Vec::new();

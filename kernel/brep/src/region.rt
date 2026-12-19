@@ -281,7 +281,8 @@ impl Region {
     fn halves(&self, s: &Step) -> Option<[Step; 2]> {
         let mid = HALF * (s.t[0] + s.t[1]);
         let Path { curve, range, .. } = &self.loops[s.ring][s.path?];
-        if (s.t[1] - s.t[0]).abs() <= (range[1] - range[0]) * PART || s.stray <= noise(s.a.norm() + s.b.norm()) {
+        let apart = (s.t[0] - mid).abs().min((s.t[1] - mid).abs());
+        if !(apart > ZERO) || (s.t[1] - s.t[0]).abs() <= (range[1] - range[0]) * PART || s.stray <= noise(s.a.norm() + s.b.norm()) {
             return None;
         }
         let m = self.place(curve.point(mid));

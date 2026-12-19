@@ -95,9 +95,9 @@ impl Sheet {
         let mut q = self.into_range(guess);
         let mut last = INFINITY;
         let size = [self.s.range(0), self.s.range(1)].map(|r| r[1] - r[0]);
-        let mut gap = self.s.point(q.x, q.y).dist(p);
+        let mut j = self.s.patch(q.x, q.y, 2);
+        let mut gap = j.p.dist(p);
         loop {
-            let j = self.s.patch(q.x, q.y, 2);
             let d = j.p - p;
             let g = [d.dot(j.u), d.dot(j.v)];
             let (e, f, h) = (j.u.norm2(), j.u.dot(j.v), j.v.norm2());
@@ -122,11 +122,13 @@ impl Sheet {
                 }
             }
             let mut next = self.into_range(q + step);
-            let mut there = self.s.point(next.x, next.y).dist(p);
+            let mut ahead = self.s.patch(next.x, next.y, 2);
+            let mut there = ahead.p.dist(p);
             while !(there <= gap) && step.norm() > EPSILON * size[0].max(size[1]) {
                 step = step * 0.5;
                 next = self.into_range(q + step);
-                there = self.s.point(next.x, next.y).dist(p);
+                ahead = self.s.patch(next.x, next.y, 2);
+                there = ahead.p.dist(p);
             }
             let moved = (step.x / size[0]).abs().max((step.y / size[1]).abs());
             // Near the foot each step is far shorter than the last, while the distance stands still. Where neither falls, as
@@ -136,6 +138,7 @@ impl Sheet {
                 return (q, gap);
             }
             q = next;
+            j = ahead;
             gap = there;
             if moved <= EPSILON {
                 return (q, gap);

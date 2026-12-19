@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::Fault;
+use geom::V3;
+use numeric::plain;
 
 #[derive(Clone, PartialEq, Drop)]
 pub enum Refusal {
@@ -15,3 +17,13 @@ impl From<Fault> for Refusal {
 }
 
 pub type Made<T> = Result<T, Refusal>;
+
+pub fn place(p: V3) -> String {
+    format!("({}, {}, {})", plain(p.x), plain(p.y), plain(p.z))
+}
+
+/// The refusal where curves were lost while they were followed, if any were.
+pub fn lost(what: &str, at: &[V3]) -> Option<Refusal> {
+    let first = place(*at.first()?);
+    Some(Refusal::Failed(format!("{} curves where {what} could not be followed, the first past {first}", at.len())))
+}

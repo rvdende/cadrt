@@ -17,7 +17,8 @@ pub struct Arc {
 #[derive(Clone, Default, Drop)]
 pub struct Sections {
     pub arcs: Vec<Arc>,
-    pub lost: usize,
+    /// Where each curve was lost that could not be followed.
+    pub lost: Vec<V3>,
 }
 
 pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, s: &Search) -> Sections {
@@ -135,7 +136,7 @@ fn traced<'a>(
     for x in starts(a, &field(), &within, &shared, s) {
         match pair.touching(x) {
             Some(c) => {
-                if !pair.leaving(c.x).is_empty() && !points.iter().any(|&p| s.same(p, c.x)) && near(c.x) {
+                if !pair.crossing(&c).is_empty() && !points.iter().any(|&p| s.same(p, c.x)) && near(c.x) {
                     points.push(c.x);
                 }
             }
@@ -161,7 +162,7 @@ fn traced<'a>(
                 continue;
             }
             match pair.follow(j, Some(i), points, &near) {
-                Some((at, jets, End::At(k))) => {
+                Ok((at, jets, End::At(k))) => {
                     let way = -jets[jets.len() - 1].t;
                     let along = |w: &usize| ways[k][*w].t.dot(way);
                     if let Some(w) = (0..ways[k].len()).max_by(|a, b| along(a).total_cmp(&along(b))) {
@@ -174,8 +175,8 @@ fn traced<'a>(
                     }
                     seen.push(arc);
                 }
-                Some(_) => {}
-                None => out.lost += 1,
+                Ok(_) => {}
+                Err(x) => out.lost.push(x),
             }
         }
     }
@@ -189,15 +190,15 @@ fn traced<'a>(
         let mut closed = false;
         if let Some(j) = pair.leaving(x).first() {
             match pair.follow(j, Some(i), points, &|_| true) {
-                Some((at, jets, End::At(k))) if k == i => {
+                Ok((at, jets, End::At(k))) if k == i => {
                     let (curve, range, _) = pair.curve(&at, &jets);
                     let arc = Arc { curve, range, ends: [i, i] };
                     out.arcs.push(arc.clone());
                     seen.push(arc);
                     closed = true;
                 }
-                Some(_) => {}
-                None => out.lost += 1,
+                Ok(_) => {}
+                Err(x) => out.lost.push(x),
             }
         }
         if !closed {
@@ -488,7 +489,7 @@ mod tests {
                 assert!(c.curve.point(c.range[k]).dist(points[c.ends[k]]) <= s.tol.merge);
             }
         }
-        assert_eq!(out.lost, 0);
+        assert!(out.lost.is_empty());
         (out, points)
     }
 

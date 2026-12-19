@@ -43,7 +43,7 @@ pub struct Arrangement {
     pub pieces: Vec<Piece>,
     pub faces: Vec<Cut>,
     pub boxes: Vec<Bounds>,
-    pub lost: usize,
+    pub lost: Vec<V3>,
 }
 
 #[derive(Drop)]
@@ -185,7 +185,7 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
         }
     }
 
-    let mut lost = 0;
+    let mut lost = Vec::new();
     for (f, g) in pairs(&boxes, &boxes) {
         if f >= g || apart(f, g) {
             continue;
@@ -198,7 +198,7 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
         let shared: Vec<usize> = on[f].intersection(&on[g]).copied().collect();
         let mut known: Vec<V3> = shared.iter().map(|&v| points.all[v]).collect();
         let found = sections(a, b, &mut known, s);
-        lost += found.lost;
+        lost.extend(found.lost);
         let mut number = shared;
         for &p in &known[number.len()..] {
             number.push(points.add(p));
