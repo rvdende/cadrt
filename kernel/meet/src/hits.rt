@@ -14,8 +14,8 @@ pub struct Hits {
 /// The meetings within `within`. Points closer than the model's tolerance are one.
 ///
 /// A curve's pieces between its knots and a surface are analytic, so where one stays in the other for any length it does
-/// so for the whole piece, between where its feet pass from one piece of the surface to the next. A contact that is
-/// shorter is a point, however long the two take to part to the tolerance.
+/// so for the whole piece, between where its feet pass a pole or from one piece of the surface to the next. A contact that
+/// is shorter is a point, however long the two take to part to the tolerance.
 pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search) -> Hits {
     let within = within.grow(s.tol.merge);
     let mut breaks = vec![range[0]];
@@ -26,7 +26,16 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
             }
         }
     }
+    if let Field::Surface(on, _) = to {
+        for x in on.singularities() {
+            let t = c.nearest(x, range[0], range[1]);
+            if t > range[0] && t < range[1] && c.point(t).dist(x) <= s.tol.merge {
+                breaks.push(t);
+            }
+        }
+    }
     breaks.push(range[1]);
+    breaks.sort_by(|a, b| a.total_cmp(b));
     let skip = |a: Real, b: Real| {
         let part = c.bounds(a, b);
         if !part.meets(&within) {
@@ -87,13 +96,29 @@ fn passes(c: &Curve, to: &Field, range: [Real; 2], s: &Search) -> Vec<Real> {
     out
 }
 
+/// Where a contact is: a crossing where the distance changes its sign, and a touch where it turns back. Where the curve
+/// ends in the contact with nothing left but rounding, whose sign tells nothing, it is at that end.
 fn settle(c: &Curve, to: &Field, k: &Contact) -> Real {
-    let gap = |t: Real| to.gap(c.point(t));
-    let slope = |t: Real| to.slope(c.point(t), c.jet(t, 1)[1]);
+    let gap = |t: Real| {
+        let p = c.point(t);
+        (to.gap(p), p.largest())
+    };
+    let slope = |t: Real| {
+        let d = c.jet(t, 1)[1];
+        (to.slope(c.point(t), d), d.norm())
+    };
     let [lo, hi] = k.range;
-    for f in [&gap as &dyn Fn(Real) -> Real, &slope] {
-        if f(lo) * f(hi) < 0.0 {
-            return numeric::roots::between(f, lo, hi);
+    let crosses = k.signs[0] * k.signs[1] < 0.0;
+    let both: [&dyn Fn(Real) -> (Real, Real); 2] = if crosses { [&gap, &slope] } else { [&slope, &gap] };
+    for f in both {
+        let ends = [f(lo), f(hi)];
+        for i in 0..2 {
+            if k.signs[i] == 0.0 && numeric::negligible(ends[i].0, ends[i].1) {
+                return k.range[i];
+            }
+        }
+        if ends[0].0 * ends[1].0 < 0.0 {
+            return numeric::roots::between(&|t| f(t).0, lo, hi);
         }
     }
     k.at
@@ -129,6 +154,20 @@ mod tests {
             let wall = Field::Wall { curve: &top, range: [ZERO, TURN], on: t };
             let (l, r) = Curve::segment(v3(0.0, 0.0, 1.0), v3(5.0, 0.0, 1.0));
             assert!((hits(&l, r, &wall, &all, &s).at[0] - 3.0).abs() < 1e-12);
+        }
+        let (n, touch) = (v3(0.6, 0.8, 0.0), Real::new(0.8).atan2(0.6));
+        let side = Surface::Plane(Frame::toward(v3(3.0, 0.1, 0.2), n, V3::Z));
+        for k in 0..41 {
+            let f = Frame::WORLD.at(v3(3.0, 0.1, 0.2) - n * (ONE + (numeric::real(k) - 20.0) * 1e-16));
+            let h = hits(&Curve::Circle { f, r: ONE }, [touch, touch + TURN], &Field::of(&side), &all, &s);
+            assert!(h.at.len() == 2 && (h.at[0] - touch).abs() < 1e-12 && (h.at[1] - touch - TURN).abs() < 1e-12, "{h:?}");
+        }
+        let cone = Surface::Cone { f: Frame::WORLD, sin: Real::new(0.6), cos: Real::new(0.8) };
+        for (from, to, along) in [(-4.0, 8.0, [4.0, 12.0]), (8.0, -5.0, [0.0, 8.0])] {
+            let side = |t: f64| v3(0.6, 0.0, 0.8) * Real::new(t);
+            let (l, r) = Curve::segment(side(from), side(to));
+            let h = hits(&l, r, &Field::of(&cone), &all, &s);
+            assert!(h.along.len() == 1 && (0..2).all(|k| (h.along[0][k] - Real::new(along[k])).abs() < 1e-9), "{h:?}");
         }
     }
 }

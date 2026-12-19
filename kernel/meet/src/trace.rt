@@ -89,43 +89,77 @@ impl<'a> Pair<'a> {
         let mut x = self.a.point(self.fa.foot(p)?.1);
         let mut last = INFINITY;
         loop {
-            let (_, u, n) = self.fa.foot(x)?;
-            let (h, v, m) = self.fb.foot(x)?;
-            let side = if n.dot(m) < 0.0 { -ONE } else { ONE };
-            let (f, g) = (self.a.curvature(u), self.b.curvature(v));
-            let e = f.along;
-            let o = n.cross(e);
-            let c = g.along;
-            let d = m.cross(c);
-            let second = |p: V3, q: V3| {
-                let one = f.most * p.dot(e) * q.dot(e) + f.least * p.dot(o) * q.dot(o);
-                g.most * p.dot(c) * q.dot(c) + g.least * p.dot(d) * q.dot(d) - side * one
-            };
-            let (ee, eo, oo) = (second(e, e), second(e, o), second(o, o));
-            let turn = HALF * (TWO * eo).atan2(ee - oo);
-            let (sin, cos) = turn.sin_cos();
-            let axes = [e * cos + o * sin, o * cos - e * sin];
-            let bend = axes.map(|a| second(a, a));
-            let mut step = V3::ZERO;
-            let mut level = true;
-            for k in 0..2 {
-                let slope = m.dot(axes[k]);
-                if self.straight(bend[k]) {
-                    level = level && slope.abs() * self.size <= self.s.tol.merge;
-                } else {
-                    step = step - axes[k] * (slope / bend[k]);
-                }
-            }
+            let (c, step, touches) = self.lean(x)?;
             let moved = step.norm();
             if !(moved <= self.size) {
                 return None;
             }
             if !(moved < last && moved > EPSILON * self.size) {
-                return if level && h.abs() <= self.s.tol.merge { Some(Contact { x, bend, axes }) } else { None };
+                return if touches { Some(c) } else { None };
             }
             x = self.a.point(self.fa.foot(x + step)?.1);
             last = moved;
         }
+    }
+
+    /// The contact that is found from afar, where Newton's steps may overshoot it. The angle between the normals falls
+    /// toward one, so each step is halved until it does.
+    pub fn contact_from(&self, p: V3) -> Option<Contact> {
+        let angle = |x: V3| Some(self.fa.foot(x)?.2.cross(self.fb.foot(x)?.2).norm());
+        let mut x = self.a.point(self.fa.foot(p)?.1);
+        let mut here = angle(x)?;
+        loop {
+            let mut step = self.lean(x)?.1;
+            if step.norm() <= self.size * PART {
+                return self.contact(x);
+            }
+            loop {
+                let next = self.fa.foot(x + step).map(|f| self.a.point(f.1));
+                if let Some((y, there)) = next.and_then(|y| Some((y, angle(y)?))) {
+                    if there < here {
+                        (x, here) = (y, there);
+                        break;
+                    }
+                }
+                step = step * HALF;
+                if !(step.norm() > self.size * PART) {
+                    return None;
+                }
+            }
+        }
+    }
+
+    /// Both surfaces' bending against each other about a point of the first, the way to where their normals would agree if
+    /// it went on so, and whether they touch here.
+    fn lean(&self, x: V3) -> Option<(Contact, V3, bool)> {
+        let (_, u, n) = self.fa.foot(x)?;
+        let (h, v, m) = self.fb.foot(x)?;
+        let side = if n.dot(m) < 0.0 { -ONE } else { ONE };
+        let (f, g) = (self.a.curvature(u), self.b.curvature(v));
+        let e = f.along;
+        let o = n.cross(e);
+        let c = g.along;
+        let d = m.cross(c);
+        let second = |p: V3, q: V3| {
+            let one = f.most * p.dot(e) * q.dot(e) + f.least * p.dot(o) * q.dot(o);
+            g.most * p.dot(c) * q.dot(c) + g.least * p.dot(d) * q.dot(d) - side * one
+        };
+        let (ee, eo, oo) = (second(e, e), second(e, o), second(o, o));
+        let turn = HALF * (TWO * eo).atan2(ee - oo);
+        let (sin, cos) = turn.sin_cos();
+        let axes = [e * cos + o * sin, o * cos - e * sin];
+        let bend = axes.map(|a| second(a, a));
+        let mut step = V3::ZERO;
+        let mut level = true;
+        for k in 0..2 {
+            let slope = m.dot(axes[k]);
+            if self.straight(bend[k]) {
+                level = level && slope.abs() * self.size <= self.s.tol.merge;
+            } else {
+                step = step - axes[k] * (slope / bend[k]);
+            }
+        }
+        Some((Contact { x, bend, axes }, step, level && h.abs() <= self.s.tol.merge))
     }
 
     fn straight(&self, bend: Real) -> bool {

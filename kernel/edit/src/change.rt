@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::Real;
+use numeric::{Elementary, INFINITY, Real, ZERO};
 use make::{cover, room};
 use crate::fence::{moved, smooth, Fence};
-use crate::rule::{solid, Counts, Place, Seen};
+use crate::rule::{solid, Place};
 use brep::{Body, Made, Refusal};
 use engine::{Candidates, Solid};
 use geom::{Affine, V3};
@@ -24,9 +24,10 @@ struct Half {
 
 /// The solid whose faces are `body`'s with those changes made, the others running on or back until they meet.
 ///
-/// What bounds the new solid near the changes are the surfaces of the faces changed and of those beside them. Every face
-/// tells that there is solid on one side of it and none on the other, and so do the points next to it for every place
-/// among those surfaces that looks the same. The places that the change leaves as they were are as they were.
+/// What bounds the new solid near the changes are the surfaces of the faces changed and of those beside them, where those
+/// that touch count as one. Every face tells that there is solid on one side of it and none on the other, and so do the
+/// points next to it for every place among those surfaces that looks the same. The places that the change leaves as they
+/// were are as they were.
 pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
     let tol = body.tol();
     let s = Search::new(tol);
@@ -69,6 +70,7 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
     }
 
     let mut fences: Vec<(Fence, Option<Fence>)> = Vec::new();
+    let mut parts: Vec<[usize; 2]> = Vec::new();
     for (e, [f, g]) in body.edges().iter().zip(body.sides()) {
         if of[f] == usize::MAX || of[g] == usize::MAX || of[f] == of[g] {
             continue;
@@ -77,11 +79,26 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
         let Some(old) = smooth(&a.old, &b.old, &e.curve, e.range, within, &s) else { continue };
         let new = match (what[f], what[g], &a.new, &b.new) {
             (None, None, ..) => Some(old.clone()),
-            (_, _, Some(p), Some(q)) => moved(&old, p, q, within, &s),
+            (_, _, Some(p), Some(q)) => moved(&old, e.range, [&a.old, p], [&b.old, q], within, &s),
             _ => None,
         };
         fences.push((old, new));
+        parts.push(if a.flip { [g, f] } else { [f, g] });
     }
+    let sheets = |still: bool| {
+        let faces: Vec<usize> = active.iter().copied().filter(|&f| !still || halves[of[f]].new.is_some()).collect();
+        let joins: Vec<(usize, [usize; 2])> = (0..fences.len()).filter(|&i| !still || fences[i].1.is_some()).map(|i| (i, parts[i])).collect();
+        together(&faces, &of, &joins)
+    };
+    let (were, are) = (sheets(false), sheets(true));
+    let before = |all: &[Sheet], p: V3, n: V3, front: bool| -> Place {
+        let inner = |f: usize| inner(&halves[of[f]].old, halves[of[f]].flip, p, n, front, tol.merge);
+        all.iter().map(|s| nearest(s, &|i| fences[i].0.left(p), &inner)).collect()
+    };
+    let after = |p: V3, n: V3, front: bool| -> Place {
+        let inner = |f: usize| halves[of[f]].new.as_ref().map_or((INFINITY, false), |t| inner(t, halves[of[f]].flip, p, n, front, tol.merge));
+        are.iter().map(|s| nearest(s, &|i| fences[i].1.as_ref().is_some_and(|f| f.left(p)), &inner)).collect()
+    };
 
     let mut own = body.parts(&active);
     let mut group = vec![0; active.len()];
@@ -89,49 +106,50 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
         cover(&mut own, &h.old, &within);
         group.resize(own.faces.len(), group.len() + 1);
     }
-    let before = |p: V3, n: V3, front: bool| Place {
-        inner: halves.iter().map(|h| inner(&h.old, h.flip, p, n, front, tol.merge)).collect(),
-        left: fences.iter().map(|f| f.0.left(p)).collect(),
-    };
-    let after = |p: V3, n: V3, front: bool| Place {
-        inner: halves.iter().map(|h| h.new.as_ref().is_some_and(|t| inner(t, h.flip, p, n, front, tol.merge))).collect(),
-        left: fences.iter().map(|f| f.1.as_ref().is_some_and(|f| f.left(p))).collect(),
-    };
-    let mut seen: Vec<Seen> = Vec::new();
+    // Between the fences of a face that is gone it was that face that bounded the solid. What was seen there goes with it, but
+    // for what is solid outside of it as well, or is not even inside.
+    let gone: Vec<Piece> = were.iter().flatten().filter(|s| halves[of[s.face]].new.is_none()).filter_map(|s| {
+        let kept = |f: usize| halves[of[f]].new.is_some();
+        let fences: Vec<(usize, bool)> = s.fences.iter().copied().filter(|x| parts[x.0].iter().any(|&f| kept(f))).collect();
+        if fences.is_empty() { None } else { Some(Piece { face: s.face, fences }) }
+    }).collect();
+    let mut seen: [Vec<(Place, bool)>; 2] = [Vec::new(), Vec::new()];
     for (i, p, n) in engine::regions(&Candidates::new(&own, &group), tol)? {
         let Some(&face) = active.get(i) else { continue };
-        let flip = body.faces()[face].flip;
         for front in [true, false] {
-            seen.push(Seen { half: of[face], place: before(p, n, front), solid: front == flip });
+            let solid = front == body.faces()[face].flip;
+            seen[0].push((before(&were, p, n, front), solid));
+            let lost = |g: &Piece| {
+                let h = &halves[of[g.face]];
+                inner(&h.old, h.flip, p, n, front, tol.merge).1 == solid && g.fences.iter().all(|&(i, left)| fences[i].0.left(p) == left)
+            };
+            if halves[of[face]].new.is_some() && !gone.iter().any(lost) {
+                seen[1].push((before(&are, p, n, front), solid));
+            }
         }
     }
 
     let rest: Vec<usize> = (0..count).filter(|&i| of[i] == usize::MAX).collect();
-    let mut parts = body.parts(&rest);
-    let mut group = vec![0; parts.faces.len()];
+    let mut all = body.parts(&rest);
+    let mut group = vec![0; all.faces.len()];
     for h in &halves {
         if let Some(t) = &h.new {
-            cover(&mut parts, t, &within);
-            group.resize(parts.faces.len(), group.len() + 1);
+            cover(&mut all, t, &within);
+            group.resize(all.faces.len(), group.len() + 1);
         }
     }
     for f in fences.iter().filter_map(|f| f.1.as_ref()) {
-        let ends = f.range.map(|t| parts.vertex(f.curve.point(t)));
+        let ends = f.range.map(|t| all.vertex(f.curve.point(t)));
         let closed = f.curve.period().is_some();
-        parts.edge(f.curve.clone(), f.range, if closed { [ends[0]; 2] } else { ends });
+        all.edge(f.curve.clone(), f.range, if closed { [ends[0]; 2] } else { ends });
     }
-    let all = Counts { halves: vec![true; halves.len()], fences: vec![true; fences.len()] };
-    let left = Counts {
-        halves: halves.iter().map(|h| h.new.is_some()).collect(),
-        fences: fences.iter().map(|f| f.1.is_some()).collect(),
-    };
     let old = Solid::new(body, tol);
-    engine::build(&Candidates::new(&parts, &group), tol, &|p, n| {
+    engine::build(&Candidates::new(&all, &group), tol, &|p, n| {
         let was = old.sides(p, n)?;
         let mut out = was;
         for k in 0..2 {
-            let now = solid(&seen, &left, &after(p, n, k == 0));
-            if now != solid(&seen, &all, &before(p, n, k == 0)) {
+            let now = solid(&seen[1], &after(p, n, k == 0));
+            if now != solid(&seen[0], &before(&were, p, n, k == 0)) {
                 out[k] = now?;
             }
         }
@@ -139,17 +157,55 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
     })
 }
 
-fn inner(s: &Surface, flip: bool, p: V3, n: V3, front: bool, merge: Real) -> bool {
+/// A face as a part of a surface made of some that touch: it counts on its own side of the fences that part it from them.
+#[derive(Clone, Drop)]
+struct Piece {
+    face: usize,
+    fences: Vec<(usize, bool)>,
+}
+
+type Sheet = Vec<Piece>;
+
+/// The surfaces that faces make, where those that touch are one, and where nothing parts them those of one half.
+fn together(faces: &[usize], of: &[usize], joins: &[(usize, [usize; 2])]) -> Vec<Sheet> {
+    let mut sheets: Vec<Sheet> = Vec::new();
+    for &face in faces {
+        let fences: Vec<(usize, bool)> = joins.iter().filter(|j| j.1.contains(&face)).map(|j| (j.0, j.1[0] == face)).collect();
+        if !fences.is_empty() || !sheets.iter().any(|s| s[0].fences.is_empty() && of[s[0].face] == of[face]) {
+            sheets.push(vec![Piece { face, fences }]);
+        }
+    }
+    for (_, pair) in joins {
+        let at = pair.map(|f| sheets.iter().position(|s| s.iter().any(|p| p.face == f)));
+        if let [Some(a), Some(b)] = at {
+            if a != b {
+                let more = sheets.swap_remove(a.max(b));
+                sheets[a.min(b)].extend(more);
+            }
+        }
+    }
+    sheets
+}
+
+/// Whether a point is inside a surface made of some that touch, which the nearest of them tells of those on whose side of
+/// the fences it is.
+fn nearest(sheet: &Sheet, left: &dyn Fn(usize) -> bool, inner: &dyn Fn(usize) -> (Real, bool)) -> Option<bool> {
+    let there = sheet.iter().filter(|p| p.fences.iter().all(|&(i, side)| left(i) == side));
+    there.map(|p| inner(p.face)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
+}
+
+/// How far a point is from a surface, and whether it is inside. On the surface itself the side looked at tells.
+fn inner(s: &Surface, flip: bool, p: V3, n: V3, front: bool, merge: Real) -> (Real, bool) {
     // A free-form surface has a side as far as its own tangent planes tell one: run on past its edges, its polynomials
     // turn anywhere.
     let q = s.invert(p, None);
     let m = s.normal(q);
     let gap = s.gap(p).unwrap_or_else(|| (p - s.point(q)).dot(m));
     if gap.abs() > merge {
-        return (gap < 0.0) != flip;
+        return (gap.abs(), (gap < 0.0) != flip);
     }
     let out = m.dot(n) > 0.0;
-    (out != front) != flip
+    (ZERO, (out != front) != flip)
 }
 
 pub fn delete(body: &Body, faces: &[usize]) -> Made<Body> {

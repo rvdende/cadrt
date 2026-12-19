@@ -1,46 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-#[derive(Clone, Drop)]
-pub struct Place {
-    pub inner: Vec<bool>,
-    pub left: Vec<bool>,
-}
-
-#[derive(Clone, Drop)]
-pub struct Seen {
-    pub half: usize,
-    pub place: Place,
-    pub solid: bool,
-}
-
-#[derive(Drop)]
-pub struct Counts {
-    pub halves: Vec<bool>,
-    pub fences: Vec<bool>,
-}
+/// Whether a place is inside each of the surfaces, where that can be told.
+pub type Place = Vec<Option<bool>>;
 
 /// Whether there is solid at a place, as places seen tell it.
 ///
-/// To go further in is never to leave the solid: where a place seen is solid, so is each that is in all the halves which
-/// that is in, and where it is not, neither is any that is in no others. Between fences only the halves whose faces are
-/// there have a say. A place that this leaves open is open.
-pub fn solid(seen: &[Seen], c: &Counts, at: &Place) -> Option<bool> {
-    let valid = || seen.iter().filter(|s| c.halves[s.half]);
-    let apart = |s: &Seen| (0..c.fences.len()).filter(|&i| c.fences[i] && s.place.left[i] != at.left[i]).count();
-    let Some(near) = valid().map(apart).min() else { return Some(false) };
-    let here: Vec<&Seen> = valid().filter(|s| apart(s) == near).collect();
-    let mut counts = vec![false; c.halves.len()];
-    for s in &here {
-        counts[s.half] = true;
+/// To go further in is never to leave the solid: where a place seen is solid, so is each that is inside all that that is
+/// inside, and where it is not, neither is any that is inside no others. A place that this leaves open is open.
+pub fn solid(seen: &[(Place, bool)], at: &Place) -> Option<bool> {
+    if at.is_empty() {
+        return Some(false);
     }
-    let of = |p: &Place| -> Vec<bool> { (0..counts.len()).filter(|&i| counts[i]).map(|i| p.inner[i]).collect() };
-    let x = of(at);
-    let below = |p: &[bool], q: &[bool]| p.iter().zip(q).all(|(p, q)| !p || *q);
+    let within = |p: &Place, q: &Place| p.iter().zip(q).all(|(p, q)| *p == Some(false) || *q == Some(true));
     let mut says = [false, false];
-    for s in here {
-        let y = of(&s.place);
-        if if s.solid { below(&y, &x) } else { below(&x, &y) } {
-            says[s.solid as usize] = true;
+    for (place, solid) in seen {
+        if if *solid { within(place, at) } else { within(at, place) } {
+            says[*solid as usize] = true;
         }
     }
     if says[0] != says[1] { Some(says[1]) } else { None }

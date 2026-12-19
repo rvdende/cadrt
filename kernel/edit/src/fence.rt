@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{HALF, Real, ZERO, real};
+use numeric::{HALF, INFINITY, Real, ZERO};
 use geom::{Bounds, Frame, V3};
 use meet::{Pair, Search};
 use shape::{Curve, Surface};
@@ -25,43 +25,43 @@ impl Fence {
 
 pub fn smooth(a: &Surface, b: &Surface, curve: &Curve, range: [Real; 2], within: Bounds, s: &Search) -> Option<Fence> {
     let mid = curve.point(HALF * (range[0] + range[1]));
+    let pair = Pair::new(a, b, within, s);
+    let parts = |t: Real| if pair.touching(curve.point(t)).is_some() { ZERO } else { INFINITY };
     let one = a.same(b, mid, within.diagonal(), s.tol.merge).is_some();
-    if one || Pair::new(a, b, within, s).touching(mid).is_some() {
+    if one || s.rule.within(range, [ZERO, ZERO], s.tol.fit, &parts) {
         Some(whole(curve.clone(), range, a, mid, &within))
     } else {
         None
     }
 }
 
-pub fn moved(old: &Fence, a: &Surface, b: &Surface, within: Bounds, s: &Search) -> Option<Fence> {
-    let pair = Pair::new(a, b, within, s);
-    let [lo, hi] = old.range;
-    let mut at = [V3::ZERO; PLACES];
-    for (k, x) in at.iter_mut().enumerate() {
-        let p = old.curve.point(lo + (hi - lo) * real(k) / real(PLACES));
-        *x = match pair.contact(p) {
-            Some(c) => c.x,
-            None => pair.onto(p)?,
-        };
-    }
-    let way = at[1] - at[0];
-    let curve = if old.curve.is_line() {
-        Curve::Line { o: at[0], d: way.unit() }
-    } else {
-        let (u, v) = (way, at[2] - at[0]);
-        let n = u.cross(v);
-        let o = at[0] + (v * u.norm2() - u * v.norm2()).cross(n) * (-HALF / n.norm2());
-        Curve::Circle { f: Frame::toward(o, n, at[0] - o), r: at[0].dist(o) }
+/// Where two surfaces touch that touched along `range` of a fence before they moved, each from the first of its pair to the
+/// second, if that is a line or a circle.
+pub fn moved(old: &Fence, range: [Real; 2], a: [&Surface; 2], b: [&Surface; 2], within: Bounds, s: &Search) -> Option<Fence> {
+    let pair = Pair::new(a[1], b[1], within, s);
+    let at = |t: Real| {
+        let p = old.curve.point(t);
+        let carried = [a, b].map(|[from, to]| to.point(from.invert(p, None)));
+        [p, carried[0], carried[1]].into_iter().find_map(|p| pair.contact_from(p)).map(|c| c.x).or_else(|| pair.onto(p))
     };
-    if !at.iter().all(|&x| curve.point(curve.nearest_whole(x)).dist(x) <= s.tol.merge) {
+    let [lo, hi] = range;
+    let first = at(lo)?;
+    let curve = if old.curve.is_line() {
+        Curve::Line { o: first, d: (at(hi)? - first).unit() }
+    } else {
+        let third = (hi - lo) / 3.0;
+        let (u, v) = (at(lo + third)? - first, at(hi - third)? - first);
+        let n = u.cross(v);
+        let o = first + (v * u.norm2() - u * v.norm2()).cross(n) * (-HALF / n.norm2());
+        Curve::Circle { f: Frame::toward(o, n, first - o), r: first.dist(o) }
+    };
+    let off = |t: Real| at(t).map_or(INFINITY, |x| curve.point(curve.nearest_whole(x)).dist(x));
+    if !s.rule.within(range, [-INFINITY, s.tol.merge], s.tol.fit, &off) {
         return None;
     }
-    let t = curve.nearest_whole(at[0]);
-    let curve = if curve.tangent(t).dot(old.curve.tangent(lo)) < 0.0 { back(curve) } else { curve };
-    Some(whole(curve, old.range, a, at[0], &within))
+    let curve = if curve.tangent(curve.nearest_whole(first)).dot(old.curve.tangent(lo)) < 0.0 { back(curve) } else { curve };
+    Some(whole(curve, old.range, a[1], first, &within))
 }
-
-const PLACES: usize = 5;
 
 fn back(c: Curve) -> Curve {
     match c {

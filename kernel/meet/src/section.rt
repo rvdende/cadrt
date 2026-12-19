@@ -157,7 +157,7 @@ fn overlaps(a: &Region, b: &Region, within: &Bounds, s: &Search) -> Vec<[Span; 2
             if near(HALF * (p.range[0] + p.range[1]), HALF * (q.range[0] + q.range[1]))
                 && p.range.iter().all(|&u| q.range.iter().all(|&v| near(u, v)))
                 && sheet.s.bounds(p.range, q.range).meets(within)
-                && s.rule.within(p.range, [ZERO, s.tol.merge], s.tol.fit, &most)
+                && s.rule.within(p.range, [-INFINITY, s.tol.merge], s.tol.fit, &most)
             {
                 out.push([p, q]);
             }
