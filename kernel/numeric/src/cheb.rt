@@ -397,8 +397,9 @@ pub fn turns(
     let mut out = Vec::new();
     for r in rects {
         let size = [r[0][1] - r[0][0], r[1][1] - r[1][0]];
-        let mut todo = vec![*r];
-        while let Some([u, v]) = todo.pop() {
+        // With each what was missed, the way that it was halved, before that.
+        let mut todo = vec![(*r, [None, None])];
+        while let Some(([u, v], before)) = todo.pop() {
             if skip([u, v]) {
                 continue;
             }
@@ -430,19 +431,25 @@ pub fn turns(
                 continue;
             }
             let wide = [0, 1].map(|k: usize| [u, v][k][1] - [u, v][k][0] > size[k] * PART);
-            let first = if across == along {
+            // Halving takes at least half of what is missed at a corner. It takes nothing from a jump, and the other way then has
+            // its turn, until the cell is small enough to tell that the curve is not there.
+            let stays = |miss: Real, was: Option<Real>| was.is_some_and(|w| !(miss.is_finite() && miss <= w * HALF));
+            let stuck = [stays(across, before[0]), stays(along, before[1])];
+            let first = if across == along || stuck[0] && stuck[1] {
                 (u[1] - u[0]) * size[1] >= (v[1] - v[0]) * size[0]
+            } else if stuck[0] || stuck[1] {
+                stuck[1]
             } else {
                 across > along
             };
             if wide[0] && (first || !wide[1]) {
                 let mid = HALF * (u[0] + u[1]);
-                todo.push([[u[0], mid], v]);
-                todo.push([[mid, u[1]], v]);
+                todo.push(([[u[0], mid], v], [Some(across), None]));
+                todo.push(([[mid, u[1]], v], [Some(across), None]));
             } else {
                 let mid = HALF * (v[0] + v[1]);
-                todo.push([u, [v[0], mid]]);
-                todo.push([u, [mid, v[1]]]);
+                todo.push(([u, [v[0], mid]], [None, Some(along)]));
+                todo.push(([u, [mid, v[1]]], [None, Some(along)]));
             }
         }
     }

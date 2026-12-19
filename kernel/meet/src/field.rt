@@ -102,13 +102,16 @@ impl Field<'_> {
                     let (q, gap) = sheet.nearest(p);
                     sheet.beyond(p, q).or(if gap <= sheet.close() { Some(q) } else { None })
                 };
-                let q = guess.get().and_then(|q| sheet.beyond(p, q)).or_else(again)?;
-                let mut out = height(q);
-                // Newton's method keeps to one sheet of the surface. Where another comes nearer, that one counts.
-                let (other, d) = sheet.nearer(p, (q, out.0.abs()));
-                if out.0.abs() - d > sheet.close() {
-                    out = height(sheet.beyond(p, other)?);
-                }
+                // What is past a border counts only where the border is the nearest there is. A guess does not tell that.
+                let held = |q: &V2| [(0, q.x), (1, q.y)].iter().all(|&(way, x)| x >= sheet.range(way)[0] && x <= sheet.range(way)[1]);
+                let out = match guess.get().and_then(|q| sheet.beyond(p, q)).filter(held).map(height) {
+                    None => height(again()?),
+                    // Newton's method keeps to one sheet of the surface. Where another comes nearer, that one counts.
+                    Some(out) => {
+                        let (other, d) = sheet.nearer(p, (out.1, out.0.abs()));
+                        if out.0.abs() - d > sheet.close() { height(sheet.beyond(p, other)?) } else { out }
+                    }
+                };
                 guess.set(Some(out.1));
                 Some(out)
             }
