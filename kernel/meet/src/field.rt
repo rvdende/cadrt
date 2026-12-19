@@ -82,9 +82,10 @@ impl Field<'_> {
     /// How the line that leaves a pole of `s` at `p` one way leans out of this surface, whose normal there is `m`.
     pub fn leans(&self, p: V3, m: V3, s: &Surface, pole: Pole, t: Real) -> Real {
         match self {
-            Field::Slip { way, rate, .. } => {
+            Field::Slip { way, .. } => {
                 let q = if pole.0 == 0 { v2(pole.1, t) } else { v2(t, pole.1) };
-                s.normal(q).dot(way.at(p)) / *rate
+                let w = way.at(p);
+                if w.norm() > 0.0 { s.normal(q).dot(w.unit()) } else { ZERO }
             }
             _ => s.ray(pole, t).dot(m),
         }
