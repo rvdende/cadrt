@@ -169,6 +169,19 @@ impl Affine {
     }
 }
 
+/// How a rigid body moves at a moment: what is at `p` goes by `go + spin × p`.
+#[derive(Clone, Copy)]
+pub struct Twist {
+    pub spin: V3,
+    pub go: V3,
+}
+
+impl Twist {
+    pub fn at(&self, p: V3) -> V3 {
+        self.go + self.spin.cross(p)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

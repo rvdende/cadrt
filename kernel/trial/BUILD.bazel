@@ -17,6 +17,7 @@ rattle_library(
         "edit",
         "blend",
         "step",
+        "swept",
     ]] + ["@rattle//library/std"],
 )
 

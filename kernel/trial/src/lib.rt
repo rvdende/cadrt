@@ -10,3 +10,5 @@ mod engine;
 mod make;
 #[cfg(test)]
 mod shape;
+#[cfg(test)]
+mod swept;

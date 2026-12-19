@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, HALF, PART, PI, Real, TWO, ZERO};
+use crate::Screw;
+use engine::{Place, Solid};
+use geom::V3;
+use meet::{hits, Field, Search};
+
+/// A body and a motion that it makes from where it stands.
+#[derive(Drop)]
+pub struct Pass {
+    pub solid: Solid,
+    pub way: Screw,
+}
+
+/// Whether some body passes through what is in front of and behind `p`, along `n`.
+pub fn sides(all: &[Pass], p: V3, n: V3, s: &Search) -> Option<[bool; 2]> {
+    let mut out = [false, false];
+    for x in all {
+        let [a, b] = x.sides(p, n, s)?;
+        out = [out[0] || a, out[1] || b];
+        if out == [true, true] {
+            break;
+        }
+    }
+    Some(out)
+}
+
+impl Pass {
+    /// As the body sees it the point goes by. Where it is inside for a time, so is all about it. Where it only touches the
+    /// body, what is beside it on one side goes by as a line: that side is passed through if the line enters.
+    fn sides(&self, p: V3, n: V3, s: &Search) -> Option<[bool; 2]> {
+        let Some((c, range)) = self.way.seen(p, s.tol) else {
+            return Some(match self.solid.place(p)? {
+                Place::In => [true, true],
+                Place::Out => [false, false],
+                Place::On(_) => {
+                    let z = self.way.axis.z;
+                    let up = z * z.dot(n);
+                    let (x, y) = (n - up, n.cross(z));
+                    [self.turned(p, up, x, y, [ZERO, self.way.angle])?, self.turned(p, -up, -x, -y, [ZERO, self.way.angle])?]
+                }
+            });
+        };
+        let path = c.bounds(range[0], range[1]).grow(s.tol.merge);
+        if !path.meets(&self.solid.bounds) {
+            return Some([false, false]);
+        }
+        let mut at = range.to_vec();
+        for (r, b) in self.solid.regions.iter().zip(&self.solid.boxes) {
+            if path.meets(b) {
+                at.extend(hits(&c, range, &Field::of(&r.surface), b, s).at);
+            }
+        }
+        at.sort_by(|a, b| a.total_cmp(b));
+        let mut touch = at.clone();
+        for w in at.windows(2) {
+            let mid = HALF * (w[0] + w[1]);
+            match self.solid.place(c.point(mid))? {
+                Place::In => return Some([true, true]),
+                Place::On(_) => touch.push(mid),
+                Place::Out => {}
+            }
+        }
+        let mut out = [false, false];
+        for t in touch {
+            let x = c.point(t);
+            match self.solid.place(x)? {
+                Place::In => return Some([true, true]),
+                Place::Out => continue,
+                Place::On(_) => {}
+            }
+            let m = self.way.at(self.way.share(t)).inverse().vector(n);
+            let w = self.way.twist().at(x);
+            for k in 0..2 {
+                out[k] = out[k] || self.passed(x, if k == 0 { m } else { -m }, w, [t == range[0], t == range[1]])?;
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether a line beside `x` enters the body, off along `n` from it and going the way opposite to `w`. At the start of the
+    /// motion what is against its way has not come by yet, and at its end what is along it is still to come.
+    fn passed(&self, x: V3, n: V3, w: V3, [first, last]: [bool; 2]) -> Option<bool> {
+        let lone = !self.way.round();
+        let e = w - n * w.dot(n);
+        if e.norm() <= PART * w.norm() || w.norm() == 0.0 {
+            return self.solid.enters(x, n);
+        }
+        let toward = e.norm().atan2(w.dot(n));
+        let range = [if last && lone { ZERO } else { toward - PI }, if first && lone { ZERO } else { toward }];
+        self.turned(x, V3::ZERO, n, e.unit(), range)
+    }
+
+    /// Whether any of the directions `up + x cos a + y sin a`, over a range of `a`, enters the body at `p`. Between where one
+    /// is along a face there, all of them do or none.
+    fn turned(&self, p: V3, up: V3, x: V3, y: V3, range: [Real; 2]) -> Option<bool> {
+        let mut cuts = range.to_vec();
+        for f in self.solid.touching(p) {
+            let m = self.solid.normal(f, p);
+            let (a, b, c) = (x.dot(m), y.dot(m), up.dot(m));
+            let far = a.hypot(b);
+            if far > c.abs() {
+                let (mid, half) = (b.atan2(a), (-c / far).acos());
+                for t in [mid - half, mid + half] {
+                    let first = t + ((range[0] - t) / (TWO * PI)).ceil() * (TWO * PI);
+                    if first < range[1] {
+                        cuts.push(first);
+                    }
+                }
+            }
+        }
+        cuts.sort_by(|a, b| a.total_cmp(b));
+        let mut known = true;
+        for w in cuts.windows(2) {
+            if w[1] - w[0] <= PART {
+                continue;
+            }
+            let mut part = HALF * (w[1] - w[0]);
+            let mut says = None;
+            while says.is_none() && part > PART {
+                let (sin, cos) = (w[0] + part).sin_cos();
+                says = self.solid.enters(p, (up + x * cos + y * sin).unit());
+                part = part * HALF;
+            }
+            match says {
+                Some(true) => return Some(true),
+                Some(false) => {}
+                None => known = false,
+            }
+        }
+        if known { Some(false) } else { None }
+    }
+}

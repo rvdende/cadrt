@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, ONE, Real, ZERO};
+use brep::Path;
+use geom::{Affine, Bounds, Frame, Twist, V3};
+use make::{helical, sheet, spun, trail};
+use numeric::tol::noise;
+use shape::{revolved, Curve, Surface, TURN};
+
+/// A motion that looks the same to the body at every moment of it: turning about an axis by `angle` while rising along it by
+/// `rise` in all.
+#[derive(Clone, Copy)]
+pub struct Screw {
+    pub axis: Frame,
+    pub angle: Real,
+    pub rise: Real,
+}
+
+impl Screw {
+    pub fn slide(by: V3) -> Screw {
+        Screw { axis: Frame::on(V3::ZERO, by.unit()), angle: ZERO, rise: by.norm() }
+    }
+
+    pub fn turn(axis: &Frame, angle: Real) -> Screw {
+        Screw { axis: if angle < 0.0 { axis.flipped() } else { *axis }, angle: angle.abs().min(TURN), rise: ZERO }
+    }
+
+    pub fn helix(axis: &Frame, angle: Real, rise: Real) -> Screw {
+        if angle == 0.0 {
+            return Screw::slide(axis.z * rise);
+        }
+        if angle < 0.0 { Screw { axis: axis.flipped(), angle: -angle, rise: -rise } } else { Screw { axis: *axis, angle, rise } }
+    }
+
+    /// Where the body is after this part of the motion.
+    pub fn at(&self, t: Real) -> Affine {
+        let turn = Affine::turn(self.axis.o, self.axis.z, self.angle * t);
+        Affine { t: turn.t + self.axis.z * (self.rise * t), ..turn }
+    }
+
+    pub fn twist(&self) -> Twist {
+        let spin = self.axis.z * self.angle;
+        Twist { spin, go: self.axis.z * self.rise - spin.cross(self.axis.o) }
+    }
+
+    /// Whether it ends where it starts.
+    pub fn round(&self) -> bool {
+        self.rise == 0.0 && self.angle >= TURN - noise(TURN)
+    }
+
+    /// Everything that a box passes through.
+    pub fn room(&self, b: &Bounds) -> Bounds {
+        let all = Bounds::of(&b.corners());
+        let far = b.corners().iter().map(|&p| (p - self.axis.o).cross(self.axis.z).norm()).fold(ZERO, Real::max);
+        let ends = all.join(&Bounds::of(&b.corners().map(|p| self.at(1.0).point(p))));
+        if self.angle == 0.0 {
+            return ends;
+        }
+        // Turning takes nothing farther from the axis than it is.
+        let heights = b.corners().map(|p| (p - self.axis.o).dot(self.axis.z));
+        let tops = heights.iter().flat_map(|&h| [h, h + self.rise]);
+        tops.fold(Bounds::EMPTY, |a, h| {
+            let o = self.axis.o + self.axis.z * h;
+            let s = |z: Real| far * (ONE - z * z).max(0.0).sqrt();
+            let d = geom::v3(s(self.axis.z.x), s(self.axis.z.y), s(self.axis.z.z));
+            a.join(&Bounds::of(&[o - d, o + d]))
+        })
+    }
+
+    fn off(&self, p: V3) -> Real {
+        (p - self.axis.o).cross(self.axis.z).norm()
+    }
+
+    fn up(&self, p: V3) -> Real {
+        (p - self.axis.o).dot(self.axis.z)
+    }
+
+    fn frame(&self, p: V3) -> Frame {
+        let o = self.axis.o + self.axis.z * self.up(p);
+        if self.off(p) > 0.0 { Frame::toward(o, self.axis.z, p - o) } else { self.axis.at(o) }
+    }
+
+    /// The way of a point, over a range of nought to the angle, or to how far it slides; nothing if it stays where it is.
+    pub fn trail(&self, p: V3, tol: numeric::Tol) -> Option<(Curve, [Real; 2])> {
+        if self.angle == 0.0 {
+            return Some(Curve::segment(p, p + self.axis.z * self.rise));
+        }
+        let r = self.off(p);
+        if self.rise == 0.0 {
+            return if r <= tol.merge { None } else { Some((Curve::Circle { f: self.frame(p), r }, [ZERO, self.angle])) };
+        }
+        if r <= tol.merge {
+            return Some(Curve::segment(p, p + self.axis.z * self.rise));
+        }
+        Some((trail(p, &[ZERO, self.angle], &helical(self.axis, self.rise / self.angle), tol.fit), [ZERO, self.angle]))
+    }
+
+    /// The surface that a curve sweeps.
+    pub fn sheet(&self, p: &Path, tol: numeric::Tol) -> Surface {
+        if self.angle == 0.0 {
+            return make::between(p, &p.moved(&self.at(1.0)), tol.merge);
+        }
+        let rule = numeric::cheb::Rule::new();
+        let keeps = |f: &dyn Fn(V3) -> Real| {
+            let first = f(p.from());
+            rule.within(p.range, [-tol.merge, tol.merge], tol.fit, &|t| f(p.curve.point(t)) - first)
+        };
+        if keeps(&|x| self.off(x)) {
+            return Surface::Cylinder { f: self.axis, r: self.off(p.from()) };
+        }
+        if self.rise != 0.0 {
+            return sheet(p, &[ZERO, self.angle], &helical(self.axis, self.rise / self.angle), tol.fit);
+        }
+        if keeps(&|x| self.up(x)) {
+            return Surface::Plane(self.frame(p.from()));
+        }
+        let far = [p.from(), p.middle(), p.to()].into_iter().max_by(|a, b| self.off(*a).total_cmp(&self.off(*b))).unwrap_or(p.from());
+        let f = self.axis.at(self.axis.o);
+        let f = Frame::toward(f.o, f.z, self.frame(far).x);
+        if rule.within(p.range, [-tol.merge, tol.merge], tol.fit, &|t| f.local(p.curve.point(t)).y) {
+            if let Some(s) = spun(p, &f, self.angle, tol.merge) {
+                return s;
+            }
+        }
+        Surface::spline(revolved(&p.curve.to_spline(p.range[0], p.range[1]), &self.axis, 0.0, self.angle))
+    }
+
+    /// The way that a point of space goes as the body sees it, over the same range as `trail`.
+    pub fn seen(&self, p: V3, tol: numeric::Tol) -> Option<(Curve, [Real; 2])> {
+        Screw { axis: self.axis.flipped(), ..*self }.trail(p, tol)
+    }
+
+    /// The part of the motion that a parameter of those curves stands for.
+    pub fn share(&self, t: Real) -> Real {
+        t / if self.angle == 0.0 { self.rise } else { self.angle }
+    }
+}

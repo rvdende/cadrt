@@ -102,6 +102,9 @@ impl Solid {
                     continue;
                 }
                 let slope = self.normal(i, x).dot(d);
+                if t * slope.abs() <= merge {
+                    continue;
+                }
                 let clear = !edge && slope.abs() * far > merge;
                 first = Some((t, if clear { Some(slope > 0.0) } else { None }));
             }
@@ -110,6 +113,20 @@ impl Solid {
             Some((_, says)) => says.map(Some),
             None => Some(None),
         }
+    }
+
+    /// Whether going from a point of the boundary along `d`, which is along none of the faces there, leads inside. In a face,
+    /// or at an edge whose faces agree, their normals tell; elsewhere the next face on the way does, by being met from
+    /// within. Nothing if that is met where it cannot tell.
+    pub fn enters(&self, p: V3, d: V3) -> Option<bool> {
+        let on = self.touching(p);
+        let into = |i: &usize| self.normal(*i, p).dot(d) < 0.0;
+        if let [first, ..] = on[..] {
+            if on.len() <= 2 && on.iter().all(|i| into(i) == into(&first)) {
+                return Some(into(&first));
+            }
+        }
+        self.look(p, p + d).map(|x| x.unwrap_or(false))
     }
 
     /// Whether the solid is in front of and behind a point, along `n`.

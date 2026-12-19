@@ -1,0 +1,19 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "swept",
+    proved = False,
+    deps = [
+        "//kernel/numeric",
+        "//kernel/geom",
+        "//kernel/nurbs",
+        "//kernel/shape",
+        "//kernel/brep",
+        "//kernel/meet",
+        "//kernel/engine",
+        "//kernel/make",
+        "@rattle//library/std",
+    ],
+)

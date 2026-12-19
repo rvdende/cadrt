@@ -8,6 +8,6 @@ mod tree;
 mod vector;
 
 pub use bounds::Bounds;
-pub use frame::{Affine, Frame};
+pub use frame::{Affine, Frame, Twist};
 pub use tree::{Near, Tree};
 pub use vector::{v2, v3, V2, V3};

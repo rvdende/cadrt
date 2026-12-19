@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use crate::engine::{holds, made, on, skew};
+use ::swept::{swept, Screw};
+use geom::v2;
+use make::{ball, block, cylinder, extrude, polygon, torus};
+use numeric::{Elementary, PI, Real, TAU, TWO, ZERO};
+
+/// A convex body adds its shadow times the way.
+#[test]
+fn convex_bodies_slid() {
+    let f = skew();
+    let by = f.x * 3.0 - f.y * 7.0 + f.z * 5.0;
+    let long = by.norm();
+    let r = Real::new(1.5);
+    let round = PI * r * r;
+    holds(swept(&made(ball(&f, r)), &[Screw::slide(by)]), round * r * 4.0 / 3.0 + round * long);
+    holds(swept(&made(block(&f, [TWO, r, r * 3.0])), &[Screw::slide(by)]), r * r * 6.0 + r * 4.5 * 3.0 + r * 6.0 * 7.0 + r * 2.0 * 5.0);
+    let h = Real::new(4.0);
+    holds(swept(&made(cylinder(&f, r, h)), &[Screw::slide(by)]), round * h + round * 5.0 + r * h * 2.0 * Real::new(58.0).sqrt());
+}
+
+#[test]
+fn bodies_slid_along_their_own_faces() {
+    let f = skew();
+    let r = Real::new(1.5);
+    holds(swept(&made(block(&f, [TWO, r, r])), &[Screw::slide(f.x * 7.0)]), r * r * 9.0);
+    holds(swept(&made(cylinder(&f, r, r)), &[Screw::slide(f.z * 7.0)]), PI * r * r * (r + 7.0));
+    holds(swept(&made(cylinder(&f, r, r)), &[Screw::slide(f.x * 7.0)]), (PI * r + 14.0) * r * r);
+}
+
+#[test]
+fn a_ring_slid() {
+    let f = skew();
+    let (a, r) = (Real::new(5.0), Real::new(1.25));
+    let ring = made(torus(&f, a, r));
+    let whole = PI * PI * a * r * r * 2.0;
+    holds(swept(&ring, &[Screw::slide(f.z * 3.0)]), whole + PI * a * r * 4.0 * 3.0);
+    // Past its hole it fills what lies between the planes that its top and bottom circles are in.
+    let filled = PI * a * a * r * 2.0 + whole / 2.0 + PI * r.powi(3) * 4.0 / 3.0;
+    holds(swept(&ring, &[Screw::slide(f.x * 11.0)]), filled + (a * r * 4.0 + PI * r * r) * 11.0);
+}
+
+/// What a ball fills along a curve that does not bend too much is its disc times the length, and the ball.
+#[test]
+fn balls_carried() {
+    let f = skew();
+    let (a, r) = (Real::new(6.0), Real::new(1.5));
+    let one = made(ball(&f.at(f.point(a, ZERO, ZERO)), r));
+    let disc = PI * r * r;
+    let whole = disc * r * 4.0 / 3.0;
+    holds(swept(&one, &[Screw::turn(&f, Real::new(2.0))]), whole + disc * a * 2.0);
+    holds(swept(&one, &[Screw::turn(&f, TAU)]), disc * a * TAU);
+    let (turn, rise) = (Real::new(5.0), Real::new(8.0));
+    holds(swept(&one, &[Screw::helix(&f, turn, rise)]), whole + disc * (a * turn).hypot(rise));
+}
+
+#[test]
+fn a_bar_turned() {
+    let f = skew();
+    let [r, a, b, h] = [4.0, 5.0, 1.5, 3.0].map(|x: f64| Real::new(x));
+    let bar = made(block(&f.at(f.point(r, -b, ZERO)), [a, b * 2.0, h]));
+    let far = r + a;
+    let top = far * far + b * b;
+    let angle = Real::new(1.0);
+    let plan = a * b * 2.0 + b.atan2(far) * top - b * far + angle * (top - r * r) / 2.0;
+    holds(swept(&bar, &[Screw::turn(&f, angle)]), plan * h);
+    holds(swept(&bar, &[Screw::turn(&f, TAU)]), PI * (top - r * r) * h);
+}
+
+/// One motion after another, the second from where the first one ended.
+#[test]
+fn a_prism_slid_twice() {
+    let f = skew();
+    let one = made(extrude(&on(&f, polygon(&[v2(0.0, 0.0), v2(3.0, 0.0), v2(0.0, 2.0)])), f.z * 4.0));
+    // The plan is the triangle, then its sums with the two ways.
+    holds(swept(&one, &[Screw::slide(f.x * 5.0), Screw::slide(f.y * 6.0)]), Real::new(4.0) * 31.0);
+}

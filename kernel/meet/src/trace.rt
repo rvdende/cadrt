@@ -9,7 +9,6 @@ use shape::{near, Curve, Surface};
 #[derive(Drop)]
 pub struct Pair<'a> {
     pub a: &'a Surface,
-    pub b: &'a Surface,
     fa: Field<'a>,
     fb: Field<'a>,
     pub within: Bounds,
@@ -39,7 +38,11 @@ pub enum End {
 
 impl<'a> Pair<'a> {
     pub fn new(a: &'a Surface, b: &'a Surface, within: Bounds, s: &'a Search) -> Pair<'a> {
-        Pair { a, b, fa: Field::of(a), fb: Field::of(b), within, size: within.diagonal(), s }
+        Pair::with(a, Field::of(b), within, s)
+    }
+
+    pub fn with(a: &'a Surface, b: Field<'a>, within: Bounds, s: &'a Search) -> Pair<'a> {
+        Pair { a, fa: Field::of(a), fb: b, within, size: within.diagonal(), s }
     }
 
     pub fn onto(&self, p: V3) -> Option<V3> {
@@ -69,7 +72,7 @@ impl<'a> Pair<'a> {
         let t = n.cross(m);
         let t = if t.dot(way) < 0.0 { -t } else { t }.unit();
         let c = n.dot(m);
-        let [r, s] = numeric::solve::two(1.0, c, c, 1.0, [-self.a.bend(p, t), -self.b.bend(q, t)])?;
+        let [r, s] = numeric::solve::two(1.0, c, c, 1.0, [-self.a.bend(p, t), -self.fb.form(x, q, self.size)?.bend(t, t)])?;
         let k = n * r + m * s;
         if t.is_finite() && k.is_finite() { Some(Jet { x, t, k }) } else { None }
     }
@@ -78,8 +81,7 @@ impl<'a> Pair<'a> {
     /// is told, and whatever is fitted from there has to be short enough not to need it.
     fn end(&self, p: V3, way: V3) -> Option<Jet> {
         self.jet(p, way).or_else(|| {
-            let [n, m] = [self.a, self.b].map(|s| s.normal(s.invert(p, None)));
-            let t = n.cross(m).unit();
+            let t = self.fa.foot(p)?.2.cross(self.fb.foot(p)?.2).unit();
             let t = if t.dot(way) < 0.0 { -t } else { t };
             if t.is_finite() { Some(Jet { x: p, t, k: V3::ZERO }) } else { None }
         })
@@ -130,20 +132,14 @@ impl<'a> Pair<'a> {
     }
 
     /// Both surfaces' bending against each other about a point of the first, the way to where their normals would agree if
-    /// it went on so, and whether they touch here.
+    /// it went on so, and whether they touch here: whether going there brings them no nearer than they count as one.
     fn lean(&self, x: V3) -> Option<(Contact, V3, bool)> {
         let (_, u, n) = self.fa.foot(x)?;
         let (h, v, m) = self.fb.foot(x)?;
         let side = if n.dot(m) < 0.0 { -ONE } else { ONE };
-        let (f, g) = (self.a.curvature(u), self.b.curvature(v));
-        let e = f.along;
-        let o = n.cross(e);
-        let c = g.along;
-        let d = m.cross(c);
-        let second = |p: V3, q: V3| {
-            let one = f.most * p.dot(e) * q.dot(e) + f.least * p.dot(o) * q.dot(o);
-            g.most * p.dot(c) * q.dot(c) + g.least * p.dot(d) * q.dot(d) - side * one
-        };
+        let (f, g) = (self.fa.form(x, u, self.size)?, self.fb.form(x, v, self.size)?);
+        let [e, o] = f.axes;
+        let second = |p: V3, q: V3| g.bend(p, q) - side * f.bend(p, q);
         let (ee, eo, oo) = (second(e, e), second(e, o), second(o, o));
         let turn = HALF * (TWO * eo).atan2(ee - oo);
         let (sin, cos) = turn.sin_cos();
@@ -157,6 +153,7 @@ impl<'a> Pair<'a> {
                 level = level && slope.abs() * self.size <= self.s.tol.merge;
             } else {
                 step = step - axes[k] * (slope / bend[k]);
+                level = level && HALF * (slope * slope / bend[k]).abs() <= self.s.tol.merge;
             }
         }
         Some((Contact { x, bend, axes }, step, level && h.abs() <= self.s.tol.merge))
@@ -176,7 +173,8 @@ impl<'a> Pair<'a> {
     /// The ways the curve leaves a pole of one surface that is on the other. About a pole a surface is a fan of lines, with
     /// or without a tip, and the curve goes along those that the other surface's normal is square to.
     fn pointed(&self, p: V3) -> Option<Vec<V3>> {
-        for (s, other) in [(self.a, &self.fb), (self.b, &self.fa)] {
+        for (s, other) in [(Some(self.a), &self.fb), (self.fb.surface(), &self.fa)] {
+            let Some(s) = s else { continue };
             let poles = s.singular(p, self.s.tol.merge);
             if poles.is_empty() {
                 continue;
@@ -184,7 +182,7 @@ impl<'a> Pair<'a> {
             let m = other.foot(p)?.2;
             let mut out: Vec<V3> = Vec::new();
             for pole in poles {
-                let slope = |t: Real| cheb::smooth(s.ray(pole, t).dot(m));
+                let slope = |t: Real| cheb::smooth(other.leans(p, m, s, pole, t));
                 let breaks = s.fan(pole);
                 let pieces = cheb::pieces(&self.s.rule, &breaks, numeric::tol::noise(1.0), &|_, _| false, &slope);
                 for k in cheb::contacts(&pieces, numeric::tol::noise(1.0)) {
@@ -381,7 +379,7 @@ impl<'a> Pair<'a> {
         if jets.iter().all(|j| flat.local(j.x).z.abs() <= fit) {
             let round = Curve::Circle { f: flat, r };
             let mut all = vec![round];
-            for s in [self.a, self.b] {
+            for s in [Some(self.a), self.fb.surface()].into_iter().flatten() {
                 for c in crate::flat(&flat.at(mid.x), s, mid.x, self.size, self.s.tol.merge, 0.0).unwrap_or_default() {
                     if !c.is_line() {
                         all.push(c);

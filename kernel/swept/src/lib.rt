@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The solid that a body passes through as it moves.
+
+#![targets("x86_64-linux")]
+
+mod pass;
+mod screw;
+mod walls;
+
+pub use screw::Screw;
+
+use brep::{Body, Made, Parts};
+use geom::{Affine, Bounds};
+use numeric::Tol;
+use pass::Pass;
+use walls::Walls;
+
+/// The solid that `body` passes through on its way, one motion after another: each starts where the last one ended.
+///
+/// What bounds it is on the body where a motion starts or ends, or on what the curves sweep where the body, at some moment,
+/// neither moves into what is beside it nor leaves it.
+pub fn swept(body: &Body, way: &[Screw]) -> Made<Body> {
+    let mut place = Affine::IDENTITY;
+    let mut legs = Vec::new();
+    for m in way {
+        legs.push((body.moved(&place), m.clone()));
+        place = m.at(1.0).after(&place);
+    }
+    let bounds = legs.iter().fold(body.moved(&place).bounds(), |b, (x, m)| b.join(&m.room(&x.bounds())));
+    let tol = Tol::of(bounds.diagonal(), bounds.reach());
+    let mut out = Walls::new(Parts::new(), tol);
+    let search = meet::Search::new(tol);
+    let mut passes = Vec::new();
+    let mut last = None;
+    for (b, m) in legs {
+        let (solid, start) = out.leg(&b, &m, last)?;
+        last = start;
+        passes.push(Pass { solid, way: m });
+    }
+    out.build(&|p, n| pass::sides(&passes, p, n, &search))
+}

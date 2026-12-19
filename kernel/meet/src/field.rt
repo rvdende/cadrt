@@ -1,18 +1,93 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{cheb::{self, Seen}, Real, ZERO};
-use geom::{V2, V3};
-use shape::{Curve, Surface};
+use numeric::{cheb::{self, Seen}, Elementary, EPSILON, HALF, ONE, Real, ZERO};
+use geom::{v2, Twist, V2, V3};
+use shape::{Curve, Pole, Surface};
 use std::cell::Cell;
 
 #[derive(Drop)]
 pub enum Field<'a> {
     Surface(&'a Surface, Cell<Option<V2>>),
     Wall { curve: &'a Curve, range: [Real; 2], on: &'a Surface },
+    /// How fast a surface that moves meets what is before it, as a length: that speed over `rate`, the body's own over its
+    /// size. The height over the surface is added, so that this has a slope everywhere, and where contacts cross on the
+    /// surface the two are tangent.
+    Slip { on: &'a Surface, near: Box<Field<'a>>, way: Twist, rate: Real },
+}
+
+/// How a surface's normal turns along it, about two axes: above nought where the surface bends away from its normal.
+#[derive(Clone, Copy)]
+pub struct Form {
+    pub axes: [V3; 2],
+    turn: [Real; 3],
+}
+
+impl Form {
+    /// How fast the normal turns toward `e` along `d`.
+    pub fn bend(&self, d: V3, e: V3) -> Real {
+        let ([a, b], [c, f]) = ([d, e].map(|x| x.dot(self.axes[0])), [d, e].map(|x| x.dot(self.axes[1])));
+        self.turn[0] * a * b + self.turn[1] * (a * f + c * b) + self.turn[2] * c * f
+    }
 }
 
 impl Field<'_> {
     pub fn of(s: &Surface) -> Field<'_> {
         Field::Surface(s, Cell::new(None))
+    }
+
+    pub fn slip<'b>(on: &'b Surface, way: Twist, rate: Real) -> Field<'b> {
+        Field::Slip { on, near: Box::new(Field::of(on)), way, rate }
+    }
+
+    /// What the speed of a slip is told over.
+    pub fn rate(&self) -> Real {
+        if let Field::Slip { rate, .. } = self { *rate } else { ONE }
+    }
+
+    pub fn surface(&self) -> Option<&Surface> {
+        if let Field::Surface(s, _) = self { Some(s) } else { None }
+    }
+
+    /// What the slope of a slip is, and the normal of its surface.
+    fn steep(&self, on: &Surface, q: V2, way: &Twist, rate: Real) -> (V3, V3) {
+        let (n, w, c) = (on.normal(q), way.at(on.point(q)), on.curvature(q));
+        let other = n.cross(c.along);
+        let turns = c.along * (c.most * w.dot(c.along)) + other * (c.least * w.dot(other));
+        (turns + n.cross(way.spin) + n * rate, n)
+    }
+
+    /// How the normal turns about a place of the surface near `x`, in a space of this size.
+    pub fn form(&self, x: V3, q: V2, size: Real) -> Option<Form> {
+        match self {
+            Field::Surface(s, _) | Field::Wall { on: s, .. } => {
+                let c = s.curvature(q);
+                Some(Form { axes: [c.along, s.normal(q).cross(c.along)], turn: [c.most, ZERO, c.least] })
+            }
+            Field::Slip { on, way, rate, .. } => {
+                let axis = on.curvature(q).along;
+                let m = self.steep(on, q, way, *rate).0.unit();
+                let along = (axis - m * axis.dot(m)).unit();
+                let axes = [along, m.cross(along)];
+                // By differences, a third of the digits away, where what rounding and what the distance does are alike.
+                let step = size * EPSILON.cbrt();
+                let rate = |d: V3| {
+                    let [a, b] = [step, -step].map(|k| self.foot(x + d * k).map(|f| f.2));
+                    Some((a? - b?) / (step * 2.0))
+                };
+                let [a, b] = [rate(axes[0])?, rate(axes[1])?];
+                Some(Form { axes, turn: [a.dot(axes[0]), (a.dot(axes[1]) + b.dot(axes[0])) * HALF, b.dot(axes[1])] })
+            }
+        }
+    }
+
+    /// How the line that leaves a pole of `s` at `p` one way leans out of this surface, whose normal there is `m`.
+    pub fn leans(&self, p: V3, m: V3, s: &Surface, pole: Pole, t: Real) -> Real {
+        match self {
+            Field::Slip { way, rate, .. } => {
+                let q = if pole.0 == 0 { v2(pole.1, t) } else { v2(t, pole.1) };
+                s.normal(q).dot(way.at(p)) / *rate
+            }
+            _ => s.ray(pole, t).dot(m),
+        }
     }
 
     pub fn foot(&self, p: V3) -> Option<(Real, V2, V3)> {
@@ -40,6 +115,12 @@ impl Field<'_> {
                 let q = s.invert(p, None);
                 Some((s.gap(p)?, q, s.normal(q)))
             }
+            Field::Slip { on, near, way, rate } => {
+                let (d, q, _) = near.foot(p)?;
+                let (slope, n) = self.steep(on, q, way, *rate);
+                let long = slope.norm();
+                Some(((n.dot(way.at(on.point(q))) + *rate * d) / long, q, slope / long))
+            }
             Field::Wall { curve, range, on } => {
                 let t = curve.nearest(p, range[0], range[1]);
                 let x = curve.point(t);
@@ -55,11 +136,15 @@ impl Field<'_> {
         let d = self.gap(p);
         match self {
             Field::Surface(Surface::Spline(s), guess) => (d, guess.get().and_then(|q| s.stretch(q))),
+            Field::Slip { near, .. } => (d, near.seen(p).1),
             _ => cheb::smooth(d),
         }
     }
 
     pub fn gap(&self, p: V3) -> Real {
+        if let Field::Slip { on, near, way, rate } = self {
+            return near.foot(p).map_or(ZERO / ZERO, |(d, q, n)| n.dot(way.at(on.point(q))) / *rate + d);
+        }
         if let Field::Surface(s, _) = self {
             if let Some(d) = s.gap(p) {
                 return d;
@@ -82,6 +167,8 @@ impl Field<'_> {
                 d
             }
             Field::Surface(s, _) => s.off(p, None),
+            // Its slope has no bound that could rule anything out from afar.
+            Field::Slip { .. } => ZERO,
             Field::Wall { curve, range, .. } => curve.point(curve.nearest(p, range[0], range[1])).dist(p),
         }
     }

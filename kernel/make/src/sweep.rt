@@ -331,22 +331,8 @@ pub fn carried(w: &Wire, breaks: &[Real], motion: &Motion, known: &Known, tol: R
         let mut r = Vec::new();
         let mut s = Vec::new();
         for p in l {
-            let a = p.from();
-            let at = |t: Real| carry(&motion(t), lift(a, 1.0));
-            r.push(Some((Curve::spline(nurbs::fit(breaks, tol, &at)), [start, end])));
-            let c = p.curve.to_spline(p.range[0], p.range[1]);
-            let net = |t: Real| -> Section {
-                let m = motion(t);
-                let mut rows: Section = [Vec::new(), Vec::new(), Vec::new()];
-                for &h in &c.points {
-                    let j = carry(&m, h);
-                    for k in 0..3 {
-                        rows[k].push(j[k]);
-                    }
-                }
-                rows
-            };
-            let side = known(p).unwrap_or_else(|| Surface::spline(skin_fit(c.degree, &c.knots, breaks, tol, &net)));
+            r.push(Some((trail(p.from(), breaks, motion, tol), [start, end])));
+            let side = known(p).unwrap_or_else(|| sheet(p, breaks, motion, tol));
             let x = p.middle();
             let flip = outward(&p.moved(&first), &side, speed[1].vector(x) + speed[1].t);
             s.push(Some((side, flip)));
@@ -360,6 +346,28 @@ pub fn carried(w: &Wire, breaks: &[Real], motion: &Motion, known: &Known, tol: R
     let (low, high) = (w.moved(&first), w.moved(&motion(end)[0]));
     let caps = [Surface::Plane(low.frame), Surface::Plane(high.frame)];
     Tube { first: low.loops, last: Some(high.loops), rails, sides, caps, outer: w.outer }.body()
+}
+
+/// The way of a point that is carried.
+pub fn trail(p: V3, breaks: &[Real], motion: &Motion, tol: Real) -> Curve {
+    Curve::spline(nurbs::fit(breaks, tol, &|t| carry(&motion(t), lift(p, 1.0))))
+}
+
+/// The surface that a curve sweeps as it is carried.
+pub fn sheet(p: &Path, breaks: &[Real], motion: &Motion, tol: Real) -> Surface {
+    let c = p.curve.to_spline(p.range[0], p.range[1]);
+    let net = |t: Real| -> Section {
+        let m = motion(t);
+        let mut rows: Section = [Vec::new(), Vec::new(), Vec::new()];
+        for &h in &c.points {
+            let j = carry(&m, h);
+            for k in 0..3 {
+                rows[k].push(j[k]);
+            }
+        }
+        rows
+    };
+    Surface::spline(skin_fit(c.degree, &c.knots, breaks, tol, &net))
 }
 
 /// The closed curves whose side does not close smoothly. Such a side needs two rails, so its curve has to be cut.
@@ -378,14 +386,9 @@ fn carry(m: &[Affine; 3], h: H) -> [H; 3] {
     [at(0), at(1), at(2)]
 }
 
-pub fn screw(w: &Wire, axis: &Frame, rise: Real, angle: Real) -> Made<Body> {
-    if !(angle > 0.0) {
-        return invalid("the angle is not above nought");
-    }
-    if rise.abs() * angle <= w.tol().merge {
-        return revolve(w, axis, angle);
-    }
-    let motion = |t: Real| {
+/// Turning about an axis by the angle `t` while rising by `rise` for each radian, with its two derivatives.
+pub fn helical(axis: Frame, rise: Real) -> impl Fn(Real) -> [Affine; 3] + Drop {
+    move |t: Real| {
         let turn = Affine::turn(axis.o, axis.z, t);
         let spin = |v: V3| axis.z.cross(v);
         let rate = |m: &Affine| Affine { x: spin(m.x), y: spin(m.y), z: spin(m.z), t: spin(m.t - axis.o) };
@@ -397,7 +400,17 @@ pub fn screw(w: &Wire, axis: &Frame, rise: Real, angle: Real) -> Made<Body> {
             Affine { t: d.t + axis.z * rise, ..d },
             d2,
         ]
-    };
+    }
+}
+
+pub fn screw(w: &Wire, axis: &Frame, rise: Real, angle: Real) -> Made<Body> {
+    if !(angle > 0.0) {
+        return invalid("the angle is not above nought");
+    }
+    if rise.abs() * angle <= w.tol().merge {
+        return revolve(w, axis, angle);
+    }
+    let motion = helical(*axis, rise);
     let b = w.bounds();
     let off = |p: V3| (p - axis.o).cross(axis.z).norm();
     let far = b.corners().iter().map(|&p| off(p)).fold(ZERO, Real::max);

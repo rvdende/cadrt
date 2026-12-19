@@ -11,7 +11,7 @@ mod surface;
 
 pub use curve::Curve;
 pub use nurbs::{BCurve, BSurface, Jet, Patch};
-pub use sheet::{revolved, Sheet};
+pub use sheet::{Pole, revolved, Sheet};
 pub use spline::{integral, off as off_chord, Strand};
 pub use surface::{Curvature, Surface};
 

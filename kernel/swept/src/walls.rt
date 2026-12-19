@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::cheb::{contacts, pieces, smooth};
+use numeric::{Elementary, HALF, ONE, Real, ZERO};
+use crate::Screw;
+use brep::{Body, Made, Parts, Path, Refusal, Use};
+use engine::{Candidates, Oracle, Solid};
+use geom::{Twist, V3};
+use meet::{hits, slips, Field, Search};
+use numeric::Tol;
+use shape::{Curve, Surface};
+
+/// What may bound the solid that a body passes through, as it is drawn.
+#[derive(Drop)]
+pub struct Walls {
+    parts: Parts,
+    group: Vec<usize>,
+    lies: Vec<[usize; 2]>,
+    search: Search,
+}
+
+/// A curve on the body that sweeps a wall, and the body's faces it is on.
+#[derive(Drop)]
+struct Ridge {
+    path: Path,
+    on: Vec<usize>,
+}
+
+impl Walls {
+    pub fn new(parts: Parts, tol: Tol) -> Walls {
+        Walls { parts, group: Vec::new(), lies: Vec::new(), search: Search::new(tol) }
+    }
+
+    pub fn build(&self, oracle: &Oracle) -> Made<Body> {
+        let c = Candidates { parts: &self.parts, group: &self.group, touch: &[], lies: &self.lies };
+        engine::build(&c, self.search.tol, oracle)
+    }
+
+    /// Draws what one motion adds: the body where it starts, unless it stands there already, the body where it ends, and the
+    /// walls between. Gives back the first face of the body at the end.
+    pub fn leg(&mut self, b: &Body, m: &Screw, last: Option<usize>) -> Made<(Solid, Option<usize>)> {
+        let solid = Solid::new(b, self.search.tol);
+        let ends = if m.round() { [last; 2] } else { [Some(last.unwrap_or_else(|| self.stand(b))), Some(self.stand(&b.moved(&m.at(1.0))))] };
+        for r in self.ridges(b, m)? {
+            self.wall(&r, m, ends);
+        }
+        Ok((solid, ends[1]))
+    }
+
+    fn stand(&mut self, b: &Body) -> usize {
+        let first = self.parts.faces.len();
+        let (v, e) = (self.parts.vertices.len(), self.parts.edges.len());
+        self.parts.vertices.extend(b.vertices().iter().copied());
+        for x in b.edges() {
+            self.parts.edge(x.curve.clone(), x.range, x.ends.map(|i| i + v));
+        }
+        for f in b.faces() {
+            let on = |l: &Vec<Use>| l.iter().map(|u| Use { edge: u.edge + e, along: u.along }).collect();
+            self.parts.face(f.surface.clone(), f.flip, f.loops.iter().map(on).collect());
+            self.group.push(first);
+        }
+        first
+    }
+
+    /// The curves where the body neither moves into what is beside it nor leaves it: in its faces, and those of its edges that
+    /// stand out between a face that does the one and a face that does the other.
+    fn ridges(&self, b: &Body, m: &Screw) -> Made<Vec<Ridge>> {
+        let (s, merge) = (&self.search, self.search.tol.merge);
+        let way = m.twist();
+        let bounds = b.bounds();
+        let rate = bounds.corners().iter().map(|&p| way.at(p).norm()).fold(ZERO, Real::max) / bounds.diagonal();
+        let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); b.edges().len()];
+        let mut cuts: Vec<Vec<Real>> = b.edges().iter().map(|e| e.range.to_vec()).collect();
+        let mut out = Vec::new();
+        for (f, face) in b.faces().iter().enumerate() {
+            let slip = Field::slip(&face.surface, way, rate);
+            let mut points: Vec<V3> = Vec::new();
+            for u in face.loops.iter().flatten() {
+                users[u.edge].push((f, u.along));
+                let e = &b.edges()[u.edge];
+                for t in hits(&e.curve, e.range, &slip, &bounds, s).at {
+                    cuts[u.edge].push(t);
+                    if !points.iter().any(|&p| s.same(p, e.at(t))) {
+                        points.push(e.at(t));
+                    }
+                }
+            }
+            let found = slips(&b.region(f), &way, rate, &mut points, s);
+            if found.lost > 0 {
+                return Err(Refusal::Failed(format!("{} curves where a moving face meets nothing could not be followed", found.lost)));
+            }
+            for a in found.arcs {
+                for path in self.lasting(&a.curve, a.range, &[&slip], &way) {
+                    out.push(Ridge { path, on: vec![f] });
+                }
+            }
+        }
+        for (i, e) in b.edges().iter().enumerate() {
+            let [(f, along), (g, _)] = users[i][..] else { continue };
+            cuts[i].sort_by(|a, b| a.total_cmp(b));
+            let mut from = e.range[0];
+            for &t in &cuts[i] {
+                if e.curve.length(from, t) <= merge {
+                    continue;
+                }
+                let mid = HALF * (from + t);
+                let (p, d) = (e.at(mid), e.curve.tangent(mid));
+                let [n, k] = [f, g].map(|f| b.faces()[f].normal(p));
+                let w = way.at(p) / rate;
+                let side = |n: V3| if n.dot(w).abs() <= merge { ZERO } else if n.dot(w) < 0.0 { -ONE } else { ONE };
+                // Above nought where the second face turns away from the first.
+                let out_ = -k.dot(n.cross(if along { d } else { -d })) * bounds.diagonal();
+                if out_ >= -merge && side(n) == 0.0 && side(k) == 0.0 {
+                    let [a, b] = [f, g].map(|f| Field::slip(&b.faces()[f].surface, way, rate));
+                    for path in self.lasting(&e.curve, [from, t], &[&a, &b], &way) {
+                        out.push(Ridge { path, on: vec![f, g] });
+                    }
+                } else if out_ >= -merge && side(n) * side(k) <= 0.0 && w.cross(d).norm() > merge {
+                    out.push(Ridge { path: Path { curve: e.curve.clone(), range: [from, t], along: true }, on: vec![f, g] });
+                }
+                from = t;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The parts of a curve along which the faces that it is on neither move into what is beside it nor leave it, and where
+    /// what is there is outside just before and just after: how fast the slip grows along the way tells, and it is nought
+    /// where the curve goes the way that it is carried and what it sweeps turns back.
+    fn lasting(&self, c: &Curve, range: [Real; 2], slips: &[&Field], way: &Twist) -> Vec<Path> {
+        let tol = self.search.tol;
+        let grows = |f: &Field, t: Real| {
+            let p = c.point(t);
+            f.foot(p).map_or(ZERO / ZERO, |x| way.at(p).dot(x.2) / f.rate())
+        };
+        let mut cuts = range.to_vec();
+        let mut breaks = vec![range[0]];
+        if let Curve::Spline(b) = c {
+            breaks.extend(b.breaks().into_iter().filter(|&t| t > range[0] && t < range[1]));
+        }
+        breaks.push(range[1]);
+        for f in slips {
+            let found = pieces(&self.search.rule, &breaks, tol.fit, &|_, _| false, &|t| smooth(grows(f, t)));
+            cuts.extend(contacts(&found, tol.merge).iter().map(|k| k.at));
+        }
+        cuts.sort_by(|a, b| a.total_cmp(b));
+        let mut out = Vec::new();
+        let mut from = range[0];
+        for t in cuts {
+            if c.length(from, t) > tol.merge {
+                let mid = HALF * (from + t);
+                let along = way.at(c.point(mid)).cross(c.tangent(mid)).norm() / slips[0].rate() <= tol.merge;
+                if !along && slips.iter().all(|f| grows(f, mid) >= -tol.merge) {
+                    out.push(Path { curve: c.clone(), range: [from, t], along: true });
+                }
+                from = t;
+            }
+        }
+        out
+    }
+
+    /// Draws what a ridge sweeps.
+    fn wall(&mut self, r: &Ridge, m: &Screw, ends: [Option<usize>; 2]) {
+        let tol = self.search.tol;
+        let surface = m.sheet(&r.path, tol);
+        let [a, z] = r.path.range;
+        let mid = HALF * (a + z);
+        let parts = if r.path.from().dist(r.path.to()) <= tol.merge { vec![[a, mid], [mid, z]] } else { vec![[a, z]] };
+        for range in parts {
+            let low = Path { range, ..r.path.clone() };
+            let t = HALF * (range[0] + range[1]);
+            let p = low.curve.point(t);
+            let flip = surface.normal(surface.invert(p, None)).dot(low.curve.tangent(t).cross(m.twist().at(p))) < 0.0;
+            let at = range.map(|t| low.curve.point(t));
+            let trails = at.map(|p| m.trail(p, tol));
+            let start = at.map(|p| self.parts.vertex(p));
+            let round = m.round();
+            let end = [0, 1].map(|k| if round || trails[k].is_none() { start[k] } else { self.parts.vertex(m.at(1.0).point(at[k])) });
+            let [back, on] = [0, 1].map(|k| trails[k].as_ref().map(|(c, r)| self.parts.edge(c.clone(), *r, [start[k], end[k]])));
+            let run = |e: Option<usize>, along: bool| e.map(|edge| Use { edge, along });
+            let loops: Vec<Vec<Use>> = if round {
+                [run(on, true), run(back, false)].into_iter().flatten().map(|u| vec![u]).collect()
+            } else {
+                let high = low.moved(&m.at(1.0));
+                let [first, last] = [(&low, start), (&high, end)].map(|(p, v)| self.parts.path(p, v[0], v[1]).edge);
+                for (e, stands) in [(first, ends[0]), (last, ends[1])] {
+                    self.lies.extend(stands.iter().flat_map(|s| r.on.iter().map(move |f| [e, s + f])));
+                }
+                vec![[run(Some(first), true), run(on, true), run(Some(last), false), run(back, false)].into_iter().flatten().collect()]
+            };
+            self.group.push(self.parts.faces.len());
+            self.parts.face(surface.clone(), flip, loops);
+        }
+    }
+}
