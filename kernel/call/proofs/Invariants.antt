@@ -1,0 +1,69 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.std.contracts use string-String-read-Hidden
+from Rattle.call.crate.given use session-Session-is_parametric-goal, gather-given, wire-add-given, write_all-given, blank-given, serve-given, wire-impl-Put-for-str-put-given, wire-impl-Put-for-T-put-given, not_below-given, rising-given, rows_not_below-given
+use Rattle.call.specs as specs
+from RattleGenerated.Prelude use false, ◌++◌, ◌≡◌
+from native.List use length
+
+abbrev pub rising {𝓁} : rising-given {𝓁, _}
+rising = record {
+  loop-x = λ now. specs.rising now.xs.now ≡ specs.rising_from now.last now.x-iterator;
+}
+
+abbrev pub not_below {𝓁} : not_below-given {𝓁, _}
+not_below = record {
+  loop-x = λ now. specs.not_below now.xs.now ≡ specs.not_below now.x-iterator;
+}
+
+abbrev pub rows_not_below {𝓁} : rows_not_below-given {𝓁, _}
+rows_not_below = record {
+  loop-row = λ now. specs.rows_not_below now.rows.now ≡ specs.rows_not_below now.row-iterator;
+}
+
+abbrev pub gather {𝓁} : (g : _) → gather-given {𝓁, _} g
+gather _ = record {
+  loop-h = λ now. specs.all_held now.session.now now.handles.now ≡ specs.all_held now.session.now now.h-iterator;
+}
+
+pub session-Session-is_parametric {𝓁} : session-Session-is_parametric-goal {𝓁}
+session-Session-is_parametric _ _ _ _ _ = (λ it. record { lower = record { within = grind auto } },
+    λ it. record { lower = record { within = grind auto } })
+
+abbrev pub wire-add {𝓁} : wire-add-given {𝓁, _}
+wire-add = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.args.text.now;
+}
+
+abbrev pub wire-impl-Put-for-str-put {𝓁} : wire-impl-Put-for-str-put-given {𝓁, _}
+wire-impl-Put-for-str-put = record {
+  loop-b = λ now. specs.newlines now.out.old ≡ specs.newlines now.args.out.old;
+}
+
+abbrev pub wire-impl-Put-for-T-put {𝓁} : (g : _) → wire-impl-Put-for-T-put-given {𝓁, _} g
+wire-impl-Put-for-T-put _ = record {
+  loop-x = λ now. specs.newlines now.out.old ≡ specs.newlines now.args.out.old;
+}
+
+abbrev pub write_all {𝓁} : write_all-given {𝓁, _}
+write_all = record {
+  loop-rest = λ now. specs.Extends now.io.old now.io.now
+    × (specs.bytes_out 1 now.io.now ++ now.rest.now ≡ specs.bytes_out 1 now.io.old ++ now.bytes.now)
+    × specs.Clean now.io.now;
+}
+
+abbrev pub blank {𝓁} : blank-given {𝓁, _}
+blank = record {
+  loop-b = λ now. specs.filled now.line.now ≡ specs.filled now.b-iterator;
+}
+
+abbrev pub serve {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → (g : _) → serve-given {𝓁, _} g
+serve _ = record {
+  loop-buffer = λ now. specs.Keeps now.io.now now.line × (length now.buffer ≡ 4096);
+  loop-b = λ now. specs.Clean now.io.now
+    × (specs.fed (0, false) (specs.bytes_in 0 now.io.now)
+        ≡ specs.fed (specs.newlines (specs.bytes_out 1 now.io.now), specs.filled now.line) now.b-iterator)
+    × (length now.buffer ≡ 4096);
+}

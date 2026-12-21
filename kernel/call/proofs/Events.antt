@@ -1,0 +1,99 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Adapted from Rattle's tests/programs/cat/proofs/Events.antt (Copyright 2026 Anthropic PBC, Apache-2.0).
+
+from Prim.Native.Nat use suc, zero, ℕ
+use Rattle.call.specs as specs
+from Rattle.std.specs.System.Io use Exchange, Reads, StartsWith, Writes, bytes_in, bytes_out, bytes_read, count_of, decode, is_transfer
+from Rattle.std.specs.Lemmas.Io use
+    all_and_one_more, append_nothing, count_is, is_a_read, is_a_write, or_true, read_adds_input, read_adds_no_output,
+    write_adds_no_input, write_adds_output
+from Rattle.std.types use io-Errno
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use all
+from native.List use take
+from std.Bool use false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub as_error : ℕ → Result ℕ io-Errno
+as_error error = Err (record { field-0 = error })
+
+mod _ (io after : List Exchange) where
+  still_serving : (call : Exchange)
+      → io ++ [ call ] ≡ after
+      → specs.is_serving call ≡ true
+      → all specs.is_serving after ≡ all specs.is_serving io
+  still_serving call is_next serves =
+      ap (all specs.is_serving) (sym is_next) ∙ all_and_one_more specs.is_serving io call serves
+
+  still_succeeding : {count : ℕ} (call : Exchange)
+      → io ++ [ call ] ≡ after
+      → call.result ≡ pos count
+      → all specs.has_succeeded after ≡ all specs.has_succeeded io
+  still_succeeding call is_next answered =
+      ap (all specs.has_succeeded) (sym is_next)
+      ∙ all_and_one_more specs.has_succeeded io call
+          λ i. specs.has_succeeded (record call { result = answered i })
+
+  reading_serves : {size : ℕ} (it : Reads 0 size io after) → specs.is_serving it.call ≡ true
+  reading_serves it = ap (◌|| is_transfer "write" 1 it.call) (is_a_read it)
+
+  writing_serves : {bytes : List ℕ} (it : Writes 1 bytes io after) → specs.is_serving it.call ≡ true
+  writing_serves it = ap (is_transfer "read" 0 it.call ||◌) (is_a_write it) ∙ or_true _
+
+  pub read_serves : (size : ℕ) → specs.Clean io → Reads 0 size io after → specs.Serving after
+  read_serves _ clean it = still_serving it.call it.is_next (reading_serves it) ∙ clean.0
+
+  pub write_serves : (bytes : List ℕ) → specs.Clean io → Writes 1 bytes io after → specs.Serving after
+  write_serves _ clean it = still_serving it.call it.is_next (writing_serves it) ∙ clean.0
+
+  mod _ (result : Result ℕ io-Errno) where
+    abbrev pub Outcome : (IfOk : ℕ → Type 0) → Type 0
+    Outcome IfOk =
+        ((count : ℕ) × (result ≡ Ok count) × IfOk count)
+        ⊎ ((error : io-Errno) × (result ≡ Err error) × specs.HasFailed after)
+
+    by_answer : (IfOk : ℕ → Type 0) (call : Exchange) (answer : ℤ)
+        → io ++ [ call ] ≡ after
+        → specs.is_serving call ≡ true
+        → call.result ≡ answer
+        → result ≡ decode Ok as_error answer
+        → ((count : ℕ) → call.result ≡ pos count → IfOk count)
+        → Outcome IfOk
+    by_answer _ _ (pos count) _ _ answered is if_ok = inl (count, is, if_ok count answered)
+    by_answer _ call (negsuc error) is_next serves answered is _ =
+        inr (_, is, (io, call, is_next, serves, error, answered))
+
+    pub was_read : (size : ℕ) (buffer : List ℕ)
+        → specs.Clean io
+        → (it : Reads 0 size io after) × StartsWith buffer it.call
+          × (result ≡ decode Ok as_error it.call.result)
+        → Outcome λ count. specs.Clean after
+            × (bytes_in 0 after ≡ bytes_in 0 io ++ take count buffer)
+            × (bytes_out 1 after ≡ bytes_out 1 io)
+            × (count ≡ 0 → (end : Exchange) × (io ++ [ end ] ≡ after)
+                × (is_transfer "read" 0 end ≡ true) × (end.result ≡ pos 0))
+    was_read _ buffer before (it, starts, is) =
+        by_answer _ it.call it.call.result it.is_next (reading_serves it) refl is λ count answered.
+          let took : bytes_read it.call ≡ take count buffer =
+            sym starts ∙ ap (λ n. take n buffer) (count_is it.call count answered) in
+          ((still_serving it.call it.is_next (reading_serves it) ∙ before.0,
+              still_succeeding it.call it.is_next answered ∙ before.1),
+            read_adds_input it ∙ ap (bytes_in 0 io ++◌) took,
+            read_adds_no_output it 1 ∙ append_nothing (bytes_out 1 io),
+            λ is_zero. (it.call, it.is_next, is_a_read it, answered ∙ ap pos is_zero))
+
+    pub was_written : (bytes : List ℕ)
+        → specs.Clean io
+        → (it : Writes 1 bytes io after) × (result ≡ decode Ok as_error it.call.result)
+        → Outcome λ count. specs.Clean after
+            × (bytes_out 1 after ≡ bytes_out 1 io ++ take count bytes)
+            × (bytes_in 0 after ≡ bytes_in 0 io)
+    was_written bytes before (it, is) =
+        by_answer _ it.call it.call.result it.is_next (writing_serves it) refl is λ count answered.
+          ((still_serving it.call it.is_next (writing_serves it) ∙ before.0,
+              still_succeeding it.call it.is_next answered ∙ before.1),
+            write_adds_output it ∙ ap (λ n. bytes_out 1 io ++ take n bytes) (count_is it.call count answered),
+            write_adds_no_input it 0 ∙ append_nothing (bytes_in 0 io))

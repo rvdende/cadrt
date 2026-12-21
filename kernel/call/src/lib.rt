@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+#![targets("x86_64-linux")]
+#![never_panics]
+
+mod protocol;
+mod session;
+pub mod wire;
+
+pub use protocol::*;
+pub use session::Session;
+
+pub const PROTOCOL: &str = "1.1.0";
+
+const QUARTER_TURN: f64 = 1.570796326794896619231;
+
+pub trait Kernel {
+    type Solid: Drop;
+
+    fn about(&self) -> About;
+    fn make(&mut self, make: &Make) -> Result<Self::Solid, Refusal>;
+    fn combine(&mut self, op: Boolean, a: &Self::Solid, b: &Self::Solid) -> Result<Self::Solid, Refusal>;
+    fn union_all(&mut self, solids: &[&Self::Solid]) -> Result<Self::Solid, Refusal>;
+    fn difference_all(&mut self, target: &Self::Solid, tools: &[&Self::Solid]) -> Result<Self::Solid, Refusal>;
+    fn edit(&mut self, s: &Self::Solid, edit: &Edit) -> Result<Self::Solid, Refusal>;
+    fn split(&mut self, s: &Self::Solid, origin: P3, normal: P3) -> Result<(Self::Solid, Self::Solid), Refusal>;
+    fn read(&mut self, read: &Read) -> Result<Self::Solid, Refusal>;
+    fn ask(&mut self, s: &Self::Solid, ask: &Ask) -> Result<Answer, Refusal>;
+    fn measure(&mut self, pair: Pair, a: &Self::Solid, b: &Self::Solid) -> Result<Answer, Refusal>;
+}
+
+fn refused(kind: Kind, reason: &str) -> Reply
+    ensures { specs.RefusedAs kind result }
+{
+    Reply::Refused(Refusal { kind, reason: String::from(reason) })
+}
+
+fn unknown() -> Reply
+    ensures { specs.RefusedAs types.Invalid result }
+{
+    refused(Kind::Invalid, "no solid has that handle")
+}
+
+fn issued<S: Drop>(session: &mut Session<S>, made: Result<S, Refusal>) -> Reply
+    ensures fresh { specs.Fresh session.old session.new result }
+    ensures kept { specs.issues result ≡ false → session.new ≡ session.old }
+{
+    match made {
+        Ok(s) => {
+            if !session.room(1) {
+                return refused(Kind::Failed, "the session has handed out every handle that the protocol has");
+            }
+            Reply::Solid(session.add(s))
+        }
+        Err(why) => Reply::Refused(why),
+    }
+}
+
+fn answered(got: Result<Answer, Refusal>) -> Reply
+    ensures { specs.issues result ≡ false }
+{
+    match got {
+        Ok(x) => Reply::Answered(x),
+        Err(why) => Reply::Refused(why),
+    }
+}
+
+fn positive(x: f64) -> bool
+    ensures { result ≡ specs.positive x }
+{
+    x > 0.0
+}
+
+fn rising(xs: &[f64]) -> bool
+    ensures { result ≡ specs.rising xs.now }
+{
+    let mut last: Option<f64> = None;
+    for &x in xs {
+        if let Some(l) = last {
+            if !(l < x) {
+                return false;
+            }
+        }
+        last = Some(x);
+    }
+    true
+}
+
+fn not_below(xs: &[f64]) -> bool
+    ensures { result ≡ specs.not_below xs.now }
+{
+    for &x in xs {
+        if x < 0.0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn rows_not_below(rows: &[Vec<f64>]) -> bool
+    ensures { result ≡ specs.rows_not_below rows.now }
+{
+    for row in rows {
+        if !not_below(row) {
+            return false;
+        }
+    }
+    true
+}
+
+fn must_refuse(request: &Request) -> bool
+    ensures { result ≡ specs.must_refuse request.now }
+{
+    match request {
+        Request::Build(make) => match make {
+            Make::Cuboid { size: [a, b, c], .. } => !(positive(*a) && positive(*b) && positive(*c)),
+            Make::Cylinder { radius, height, .. } => !positive(*radius) || *height == 0.0,
+            Make::Sphere { radius, .. } => !positive(*radius),
+            Make::Torus { major, minor, .. } => *major < *minor,
+            Make::Cone { bottom, top, .. } => *bottom == 0.0 && *top == 0.0,
+            Make::Extrude { height, .. } => *height == 0.0,
+            Make::LoftThrough { heights, .. } => !rising(heights),
+            Make::Slab { heights, .. } => !rows_not_below(heights),
+            _ => false,
+        },
+        Request::Change(_, edit) => match edit {
+            Edit::Fillet { radius, .. } => *radius < 0.0,
+            Edit::Chamfer { distance, .. } => *distance < 0.0,
+            Edit::Draft { angle, .. } => *angle > QUARTER_TURN,
+            _ => false,
+        },
+        Request::Query(_, ask) => match ask {
+            Ask::Project { tolerance, .. } => *tolerance < 0.0,
+            Ask::Mesh { tolerance } => *tolerance < 0.0,
+            Ask::Display { tolerance } => *tolerance < 0.0,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn gather<'a, S: Drop>(session: &'a Session<S>, handles: &[u64]) -> Option<Vec<&'a S>>
+    ensures { (result ≡ None) ↔ (specs.all_held session.now handles.now ≡ false) }
+{
+    let mut out = Vec::new();
+    for &h in handles {
+        match session.get(h) {
+            Some(s) => out.push(s),
+            None => return None,
+        }
+    }
+    Some(out)
+}
+
+pub fn call<K: Kernel>(kernel: &mut K, session: &mut Session<K::Solid>, request: Request) -> Reply
+    ensures fresh { specs.Fresh session.old session.new result }
+    ensures kept { specs.issues result ≡ false → specs.resets request ≡ false → session.new ≡ session.old }
+    ensures reset { specs.resets request ≡ true → specs.Cleared session.old session.new }
+    ensures unknown { specs.held session.old request ≡ false → specs.RefusedAs types.Invalid result }
+    ensures refused { specs.must_refuse request ≡ true → specs.RefusedAs types.Invalid result }
+    ensures unsupported { specs.known request ≡ false → specs.RefusedAs types.Unsupported result }
+{
+    if must_refuse(&request) {
+        return refused(Kind::Invalid, "the protocol has every kernel refuse this input");
+    }
+    match request {
+        Request::Hello => Reply::Greeting(kernel.about()),
+        Request::Reset => {
+            session.clear();
+            Reply::Done
+        }
+        Request::Build(make) => issued(session, kernel.make(&make)),
+        Request::Combine(op, a, b) => {
+            let made = match (session.get(a), session.get(b)) {
+                (Some(a), Some(b)) => kernel.combine(op, a, b),
+                _ => return unknown(),
+            };
+            issued(session, made)
+        }
+        Request::UnionAll(handles) => {
+            let made = match gather(session, &handles) {
+                Some(solids) => kernel.union_all(&solids),
+                None => return unknown(),
+            };
+            issued(session, made)
+        }
+        Request::DifferenceAll(target, tools) => {
+            let made = match (session.get(target), gather(session, &tools)) {
+                (Some(target), Some(tools)) => kernel.difference_all(target, &tools),
+                _ => return unknown(),
+            };
+            issued(session, made)
+        }
+        Request::Change(s, edit) => {
+            let made = match session.get(s) {
+                Some(s) => kernel.edit(s, &edit),
+                None => return unknown(),
+            };
+            issued(session, made)
+        }
+        Request::Split { s, origin, normal } => {
+            let made = match session.get(s) {
+                Some(s) => kernel.split(s, origin, normal),
+                None => return unknown(),
+            };
+            match made {
+                Ok((a, b)) => {
+                    if !session.room(2) {
+                        return refused(Kind::Failed, "the session has handed out every handle that the protocol has");
+                    }
+                    let a = session.add(a);
+                    Reply::Solids(a, session.add(b))
+                }
+                Err(why) => Reply::Refused(why),
+            }
+        }
+        Request::Load(read) => issued(session, kernel.read(&read)),
+        Request::Query(s, ask) => match session.get(s) {
+            Some(s) => answered(kernel.ask(s, &ask)),
+            None => unknown(),
+        },
+        Request::Measure(pair, a, b) => match (session.get(a), session.get(b)) {
+            (Some(a), Some(b)) => answered(kernel.measure(pair, a, b)),
+            _ => unknown(),
+        },
+        Request::Unknown(_) => refused(Kind::Unsupported, "the protocol has no such command"),
+    }
+}
+
+fn write_all(bytes: &[u8]) -> bool
+    requires io { specs.Clean io.old }
+    always io { specs.Own specs.Serving io.log }
+    ensures io { cond result (specs.Wrote io.old bytes.now io.new) (specs.HasFailed io.new) }
+{
+    let mut rest = bytes;
+    while rest.len() > 0 {
+        match std::io::write(1, rest) {
+            Ok(written) => rest = rest.split_at(written).1,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+fn answer<K: Kernel>(kernel: &mut K, session: &mut Session<K::Solid>, line: &[u8]) -> bool
+    requires io { specs.Clean io.old }
+    always io { specs.Own specs.Serving io.log }
+    ensures io { cond result (specs.Answered io.old io.new) (specs.HasFailed io.new) }
+{
+    let reply = match wire::parse(line) {
+        Some(j) => match wire::request(&j) {
+            Ok(request) => call(kernel, session, request),
+            Err(why) => Reply::Refused(why),
+        },
+        None => refused(Kind::Failed, "the line is not JSON"),
+    };
+    write_all(&wire::reply(&reply))
+}
+
+fn blank(line: &[u8]) -> bool
+    ensures { result ≡ not (specs.filled line.now) }
+{
+    for &b in line {
+        if b != b' ' && b != b'\t' && b != b'\r' {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn serve<K: Kernel>(kernel: &mut K) -> u8
+    requires io { specs.Keeps io.old [] }
+    always io { specs.Own specs.Serving io.log }
+    ensures io { specs.Exits result io.new }
+{
+    let mut session = Session::new();
+    let mut line: Vec<u8> = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        let count = match std::io::read(0, &mut buffer) {
+            Ok(count) => count,
+            Err(_) => return 1,
+        };
+        if count == 0 {
+            if !blank(&line) && !answer(kernel, &mut session, &line) {
+                return 1;
+            }
+            return 0;
+        }
+        for &b in buffer.split_at(count).0 {
+            if b != b'\n' {
+                line.push(b);
+                continue;
+            }
+            if !blank(&line) && !answer(kernel, &mut session, &line) {
+                return 1;
+            }
+            line.clear();
+        }
+    }
+}

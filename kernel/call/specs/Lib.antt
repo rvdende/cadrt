@@ -1,0 +1,188 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+-- What a call of the kernel must do, as the conformance protocol states it (brep-conformance's doc/api.md, 1.1.0).
+
+from Prim.Native.Nat use suc, zero
+from native.List use length, take
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], ⊤, cond, eqb, false, leb, ltb, not, true, ℕ, ◌^◌, ◌≤◌, ◌&&◌, ◌||◌, ◌∷◌, ◌≡◌, ◌+◌
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, fin
+from RattleIntegers.Integer use negsuc, pos
+from Rattle.std.specs.System.Io use Exchange, is_transfer
+pub from Rattle.std.specs.System.Io use Own, bytes_in, bytes_out
+from RattleLanguage.Options use all
+from std.List use ◌++◌
+from std.Logic use ◌⊎◌
+from Rattle.call.types use
+    protocol-Kind as Kind, protocol-Make as Make, protocol-Edit as Edit, protocol-Ask as Ask,
+    protocol-Request as Request, protocol-Reply as Reply, Cuboid, Cylinder, Sphere, Torus, Cone, Extrude, LoftThrough, Slab, Fillet, Chamfer, Draft,
+    Project, Mesh, Display, Reset, Build, Combine, UnionAll, DifferenceAll, Change, Split, Query, Measure,
+    Unknown, Solid, Solids, Refused
+
+abbrev pub newlines : List ℕ → ℕ
+newlines [] = 0
+newlines (b ∷ rest) = cond (eqb b 10) 1 0 + newlines rest
+
+abbrev pub nought : Float
+nought = fin false 0 (pos 0)
+
+-- π/2 rounded to the nearest double, which is below it: a double is above π/2 just where it is above this one.
+abbrev pub quarter_turn : Float
+quarter_turn = fin false 7074237752028440 (negsuc 51)
+
+abbrev pub positive : Float → Bool
+positive x = lt nought x
+
+abbrev pub rising_after : Float → List Float → Bool
+rising_after _ [] = true
+rising_after last (x ∷ rest) = lt last x && rising_after x rest
+
+abbrev pub rising : List Float → Bool
+rising [] = true
+rising (x ∷ rest) = rising_after x rest
+
+abbrev pub rising_from : Option Float → List Float → Bool
+rising_from None rest = rising rest
+rising_from (Some last) rest = rising_after last rest
+
+abbrev pub not_below : List Float → Bool
+not_below [] = true
+not_below (x ∷ rest) = not (lt x nought) && not_below rest
+
+abbrev pub rows_not_below : List (List Float) → Bool
+rows_not_below [] = true
+rows_not_below (row ∷ rest) = not_below row && rows_not_below rest
+
+abbrev pub must_make_refuse : Make → Bool
+must_make_refuse (Cuboid _ (a ∷ b ∷ c ∷ [])) = not (positive a && positive b && positive c)
+must_make_refuse (Cylinder _ radius height) = not (positive radius) || eq height nought
+must_make_refuse (Sphere _ radius) = not (positive radius)
+must_make_refuse (Torus _ major minor) = lt major minor
+must_make_refuse (Cone _ bottom top _) = eq bottom nought && eq top nought
+must_make_refuse (Extrude _ _ height) = eq height nought
+must_make_refuse (LoftThrough _ _ heights) = not (rising heights)
+must_make_refuse (Slab _ _ _ _ heights) = not (rows_not_below heights)
+must_make_refuse _ = false
+
+abbrev pub must_edit_refuse : Edit → Bool
+must_edit_refuse (Fillet _ radius) = lt radius nought
+must_edit_refuse (Chamfer _ distance) = lt distance nought
+must_edit_refuse (Draft _ _ _ angle) = lt quarter_turn angle
+must_edit_refuse _ = false
+
+abbrev pub must_ask_refuse : Ask → Bool
+must_ask_refuse (Project _ tolerance) = lt tolerance nought
+must_ask_refuse (Mesh tolerance) = lt tolerance nought
+must_ask_refuse (Display tolerance) = lt tolerance nought
+must_ask_refuse _ = false
+
+abbrev pub must_refuse : Request → Bool
+must_refuse (Build make) = must_make_refuse make
+must_refuse (Change _ edit) = must_edit_refuse edit
+must_refuse (Query _ ask) = must_ask_refuse ask
+must_refuse _ = false
+
+abbrev pub holds : {S : Type 0} → ℕ × List S → ℕ → Bool
+holds session handle = ltb session.0 handle && leb handle (session.0 + length session.1)
+
+abbrev pub HasRoom : {S : Type 0} → ℕ × List S → ℕ → Type 0
+HasRoom session count = session.0 + length session.1 + count ≤ 2 ^ 53
+
+abbrev pub Cleared : {S : Type 0} → ℕ × List S → ℕ × List S → Type 0
+Cleared before after = (after.1 ≡ []) × (after.0 ≡ before.0 + length before.1)
+
+abbrev pub all_held : {S : Type 0} → ℕ × List S → List ℕ → Bool
+all_held _ [] = true
+all_held solids (h ∷ rest) = holds solids h && all_held solids rest
+
+abbrev pub held : {S : Type 0} → ℕ × List S → Request → Bool
+held solids (Combine _ a b) = holds solids a && holds solids b
+held solids (UnionAll handles) = all_held solids handles
+held solids (DifferenceAll target tools) = holds solids target && all_held solids tools
+held solids (Change s _) = holds solids s
+held solids (Split s _ _) = holds solids s
+held solids (Query s _) = holds solids s
+held solids (Measure _ a b) = holds solids a && holds solids b
+held _ _ = true
+
+abbrev pub resets : Request → Bool
+resets Reset = true
+resets _ = false
+
+abbrev pub known : Request → Bool
+known (Unknown _) = false
+known _ = true
+
+abbrev pub issues : Reply → Bool
+issues (Solid _) = true
+issues (Solids _ _) = true
+issues _ = false
+
+abbrev pub RefusedAs : Kind → Reply → Type 0
+RefusedAs kind (Refused why) = why.kind ≡ kind
+RefusedAs _ _ = ⊥
+
+abbrev pub Grew : {S : Type 0} → ℕ × List S → ℕ × List S → ℕ → Type 0
+Grew before after added =
+    (after.0 ≡ before.0) × (length after.1 ≡ length before.1 + added) × (take (length before.1) after.1 ≡ before.1)
+
+abbrev pub Fresh : {S : Type 0} → ℕ × List S → ℕ × List S → Reply → Type 0
+Fresh before after (Solid h) = Grew before after 1 × (h ≡ after.0 + length after.1)
+Fresh before after (Solids h k) =
+    Grew before after 2 × (h ≡ suc (before.0 + length before.1)) × (k ≡ after.0 + length after.1)
+Fresh _ _ _ = ⊤
+
+abbrev pub is_serving : Exchange → Bool
+is_serving call = is_transfer "read" 0 call || is_transfer "write" 1 call
+
+abbrev pub Serving : List Exchange → Type 0
+Serving calls = all is_serving calls ≡ true
+
+abbrev pub has_succeeded : Exchange → Bool
+has_succeeded call = elim call.result [ pos _ ↦ true | negsuc _ ↦ false ]
+
+abbrev pub Clean : List Exchange → Type 0
+Clean calls = Serving calls × (all has_succeeded calls ≡ true)
+
+abbrev pub HasFailed : List Exchange → Type 0
+HasFailed calls =
+    (earlier : List Exchange) × (last : Exchange) × (earlier ++ [ last ] ≡ calls)
+    × (is_serving last ≡ true) × (error : ℕ) × (last.result ≡ negsuc error)
+
+abbrev pub Extends : List Exchange → List Exchange → Type 0
+Extends before after = (later : List Exchange) × (before ++ later ≡ after) × (bytes_in 0 after ≡ bytes_in 0 before)
+
+abbrev pub Wrote : List Exchange → List ℕ → List Exchange → Type 0
+Wrote before bytes after = Extends before after × (bytes_out 1 after ≡ bytes_out 1 before ++ bytes) × Clean after
+
+abbrev pub Answered : List Exchange → List Exchange → Type 0
+Answered before after =
+    Extends before after × (newlines (bytes_out 1 after) ≡ newlines (bytes_out 1 before) + 1) × Clean after
+
+abbrev pub blank_byte : ℕ → Bool
+blank_byte b = eqb b 32 || eqb b 9 || eqb b 13
+
+abbrev pub filled : List ℕ → Bool
+filled [] = false
+filled (b ∷ rest) = not (blank_byte b) || filled rest
+
+abbrev pub fed : ℕ × Bool → List ℕ → ℕ × Bool
+fed state [] = state
+fed state (b ∷ rest) =
+    cond (eqb b 10) (fed (state.0 + cond state.1 1 0, false) rest) (fed (state.0, state.1 || not (blank_byte b)) rest)
+
+abbrev pub requests : List ℕ → ℕ
+requests input = (fed (0, false) input).0 + cond (fed (0, false) input).1 1 0
+
+abbrev pub Keeps : List Exchange → List ℕ → Type 0
+Keeps calls line = Clean calls × (fed (0, false) (bytes_in 0 calls) ≡ (newlines (bytes_out 1 calls), filled line))
+
+abbrev pub IsDone : List Exchange → Type 0
+IsDone calls =
+    ((earlier later : List Exchange) × (end : Exchange) × (earlier ++ end ∷ later ≡ calls)
+      × (is_transfer "read" 0 end ≡ true) × (end.result ≡ pos 0) × (bytes_in 0 calls ≡ bytes_in 0 (earlier ++ [ end ])))
+    × Clean calls × (newlines (bytes_out 1 calls) ≡ requests (bytes_in 0 calls))
+
+abbrev pub Exits : ℕ → List Exchange → Type 0
+Exits status calls = ((status ≡ 0) × IsDone calls) ⊎ ((status ≡ 1) × HasFailed calls)

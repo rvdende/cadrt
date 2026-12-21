@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from std.Bool use Bool, not, ◌||◌
+from Rattle.core.specs.Numbers.Decimal use digits_within, of_natural
+from Rattle.core.specs.Numbers.FloatDigits use last_digits, text, without_exponent
+from RattleIeee.Float use binary64
+use Rattle.call.specs as specs
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+pub newlines-append : (a b : List ℕ) → specs.newlines (a ++ b) ≡ specs.newlines a + specs.newlines b
+newlines-append [] _ = grind
+newlines-append (_ ∷ rest) b = grind (newlines-append rest b)
+
+pub digits_within-newlines : (fuel n : ℕ) → specs.newlines (digits_within fuel n) ≡ 0
+digits_within-newlines zero _ = grind
+digits_within-newlines (suc fuel) n = grind (newlines-append, digits_within-newlines fuel)
+
+pub of_natural-newlines : (n : ℕ) → specs.newlines (of_natural n) ≡ 0
+of_natural-newlines n = digits_within-newlines n n
+
+pub last_digits-newlines : (count n : ℕ) → specs.newlines (last_digits count n) ≡ 0
+last_digits-newlines zero _ = refl
+last_digits-newlines (suc count) n = grind (newlines-append, last_digits-newlines count)
+
+pub without_exponent-newlines : (digits place : ℕ) → specs.newlines (without_exponent digits place) ≡ 0
+without_exponent-newlines digits place = grind (newlines-append, of_natural-newlines, last_digits-newlines)
+
+pub text-newlines : (bits : ℕ) → specs.newlines (text binary64 bits) ≡ 0
+unfolding text
+text-newlines bits = grind (newlines-append, without_exponent-newlines)
+
+pub fed-append : (a b : List ℕ) (state : ℕ × Bool) → specs.fed state (a ++ b) ≡ specs.fed (specs.fed state a) b
+fed-append [] _ _ = refl
+fed-append (_ ∷ rest) b state = grind (fed-append rest b)
+
+pub filled-append : (line : List ℕ) (b : ℕ) → specs.filled (line ++ [ b ]) ≡ specs.filled line || not (specs.blank_byte b)
+filled-append [] _ = grind
+filled-append (_ ∷ rest) b = grind (filled-append rest b)

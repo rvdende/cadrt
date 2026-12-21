@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use std::marker::Model;
+
+/// The protocol's integers run to 2⁵³, and so do its handles.
+const LAST: u64 = 1 << 53;
+
+#[derive(Drop)]
+pub struct Session<S: Drop> {
+    base: u64,
+    solids: Vec<S>,
+    ghost within: { base + length solids ≤ 2 ^ 53 },
+}
+
+impl<S: Drop> Model for Session<S> {
+    ghost Value = { ℕ × List S };
+    ghost Session = { λ base solids. (base, solids) };
+}
+
+impl<S: Drop> Session<S> {
+    pub fn new() -> Session<S>
+        ensures { result ≡ (0, []) }
+    {
+        Session { base: 0, solids: Vec::new() }
+    }
+
+    pub fn clear(&mut self)
+        ensures { specs.Cleared self.old self.new }
+    {
+        self.base += self.solids.len() as u64;
+        self.solids.clear();
+    }
+
+    pub fn room(&self, count: u64) -> bool
+        ensures { result ≡ true ↔ specs.HasRoom self.now count }
+    {
+        count <= LAST - self.base - self.solids.len() as u64
+    }
+
+    pub fn add(&mut self, s: S) -> u64
+        requires { specs.HasRoom self.old 1 }
+        ensures { self.new ≡ (self.old.0, self.old.1 ++ [ s ]) }
+        ensures handle { result ≡ self.new.0 + length self.new.1 }
+    {
+        self.solids.push(s);
+        self.base + self.solids.len() as u64
+    }
+
+    pub fn get(&self, handle: u64) -> Option<&S>
+        ensures { (result ≡ None) ↔ (specs.holds self.now handle ≡ false) }
+    {
+        if handle <= self.base || handle - self.base > self.solids.len() as u64 {
+            return None;
+        }
+        Some(&self.solids[(handle - self.base - 1) as usize])
+    }
+}

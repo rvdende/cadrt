@@ -1,13 +1,13 @@
 # Progress
 
-State on 2026-12-19. [DESIGN.md](DESIGN.md) says what the parts are for.
+State on 2026-12-21. [DESIGN.md](DESIGN.md) says what the parts are for.
 
 ## Suites
 
 | Suite | Passed | Note |
 |---|---|---|
-| brep-bench (624 cases) | 500 | By the bench's own harness: 500 pass, none is wrong, 1 is built without a settled number to hold it against, 119 are refused, 2 run out of time, 2 are missing. Twelve are refused or run out of time by what is written (below); the rest are not built yet: bodies that tumble or go along a path, sweeps along paths, smooth lofts, fillets of varying radius or other sections |
-| brep-conformance | not run | no adapter yet |
+| brep-bench (624 cases) | 579 | By the bench's own harness: 579 pass, none is wrong, 1 is built without a settled number to hold it against, 31 are refused, 11 run out of time, 2 are missing. The eleven are bodies that tumble round a torus and bodies carried along a spline, which were refused before sheets that fold were cut where they fold |
+| brep-conformance 3.0.2 (5136 cases, without NIST's files) | 3574 | cadrt offers what 4041 of the cases call, and passes 88.4% of those. 153 fail, 8 crash (chamfers of spline walls at a sharp corner), 11 run out of time. Most failures are inputs the protocol says must be refused that cadrt builds: profiles that cross themselves, holes outside their profile, screws whose turns collide, fillets too big for their faces, faces pushed through the part. [The run](results/conformance.txt) |
 
 ## Parts
 
@@ -24,6 +24,8 @@ State on 2026-12-19. [DESIGN.md](DESIGN.md) says what the parts are for.
 | `step` | Files written, AP214. Reading is missing |
 | `trial` | Tests that need several crates, each against a volume in closed form, on frames that are aslant |
 | `skin` | Solids grown and shrunk, shells, sheets thickened; corners rounded or sharp. An offset that folds over itself is refused |
+| `call` | The protocol of brep-conformance (1.1.0): every request, its refusals and its replies, read from and written to JSON lines, and `call`, the one function through which every request reaches a kernel. Proved |
+| `cadrt` | `call`'s kernel trait, carried out by cadrt's crates; `cadrt/serve` is the adapter, a program that answers standard input with `call::serve` |
 | `blend` | Fillets by a rolling ball and chamfers, mitred or closed flat, along any edges. A fillet's radius is the same all along; a chamfer's widths may change. At an inside corner where edges that stand out meet one that does not the ball rolls about what is there, as the spec of a rolling ball has it |
 
 ## Speed
@@ -57,6 +59,19 @@ No undefined behaviour, which in plain Rattle includes every index in bounds and
 
 - `geom`, all of it. Its one contract so far: `V3::at` requires an index below 3.
 - `numeric`, but for `cheb`, `roots` and `solve`, whose bounds of indices are open.
+- `call`, all of it, with what it returns. Every request of brep-conformance goes through `call::call`, which is generic over
+  the kernel, so its proof holds of any kernel whose methods return. It proves that:
+  - a solid that a reply hands out is new, its handle names it, and the session grows by just it; no reply that hands out
+    nothing changes the session; `reset` empties it;
+  - a handle that names no solid, a request that the protocol says every kernel must refuse (doc/api.md, Refusals), and a
+    command the protocol does not have are refused, with the kind the protocol gives them;
+  - handles stay at or below 2^53.
+
+  `call::serve`, the adapter's loop, is proved against the system calls it makes, in the manner of Rattle's `cat`: it only
+  reads standard input and writes standard output; it exits 0 only after the input has ended, with one line of reply,
+  ended by a newline, for each line of the input that is not blank, the last included if no newline ends it; and it exits 1
+  just after a call that failed. That every reply is one line rests on a proof that the JSON it writes holds no newline:
+  text is escaped, and the digits of a double are those of the library's proved `Display`.
 
 The other thirteen crates say `proved = False`. **An unproved crate is less safe than the Rust was:** plain Rattle leaves
 bounds and overflows to the proof and checks nothing at run time, where Rust would have stopped with an error.
@@ -75,10 +90,12 @@ has been fixed and what is open.
 
 ## Next
 
-1. Contracts: interval arithmetic encloses the real result, then the boundary's invariant and the engine's rule. Open goals of
+1. The inputs that cadrt builds and must refuse, then the 8 crashes, then the functions of the protocol not offered yet.
+2. The kernel's own obligations in `call::Kernel`'s contracts, and the crates under `cadrt` proved safe from `numeric` up,
+   so that the adapter's binary carries a verdict down to the x86 model.
+3. Contracts: interval arithmetic encloses the real result, then the boundary's invariant and the engine's rule. Open goals of
    safety, crate by crate, from `numeric` up.
-2. Fillets of varying radius, bodies that tumble, sweeps along paths, smooth lofts, on the engine.
-3. The conformance adapter.
+4. Fillets of varying radius, sweeps along paths, smooth lofts, on the engine.
 
 ## Known faults
 
@@ -86,5 +103,6 @@ has been fixed and what is open.
   (`offset/elliptic-cylinder-shrunk-past-its-curvature`, `offset/l-block-rounded-inside-grown-past-its-round`).
 - `edit/rounded-box-top-rim-chain-deleted` is refused: curves where extended faces meet are not followed.
 - Swept bodies: turns of a screw that overlap those before them are refused, as a wall that crosses itself is not cut there. So
-  are some rings that fold over themselves as they go (`swept/torus-*`, `swept/ring-pushed-in-*`).
+  are some rings that fold over themselves as they go (`swept/ring-pushed-in-*`); tori that tumble and rings carried along a
+  spline run out of time.
 - `measure` and the methods that halve until they fit give up without a word at their least step.

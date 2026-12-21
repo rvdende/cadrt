@@ -1,0 +1,24 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "cadrt",
+    proved = False,
+    deps = [
+        "//kernel/blend",
+        "//kernel/brep",
+        "//kernel/call",
+        "//kernel/edit",
+        "//kernel/engine",
+        "//kernel/geom",
+        "//kernel/make",
+        "//kernel/measure",
+        "//kernel/numeric",
+        "//kernel/nurbs",
+        "//kernel/shape",
+        "//kernel/skin",
+        "//kernel/step",
+        "@rattle//library/std",
+    ],
+)

@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The values of the conformance protocol, version 1.1.0 (brep-conformance's doc/api.md).
+
+pub type P2 = [f64; 2];
+pub type P3 = [f64; 3];
+pub type Placement = [[f64; 4]; 3];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Unsupported,
+    Invalid,
+    Failed,
+}
+
+#[derive(Drop)]
+pub struct Refusal {
+    pub kind: Kind,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub origin: P3,
+    pub x: P3,
+    pub y: P3,
+    pub z: P3,
+}
+
+#[derive(Clone, Drop)]
+pub struct Spline2 {
+    pub degree: u64,
+    pub knots: Vec<f64>,
+    pub ctrl: Vec<P2>,
+}
+
+#[derive(Clone, Drop)]
+pub struct Spline3 {
+    pub degree: u64,
+    pub knots: Vec<f64>,
+    pub ctrl: Vec<P3>,
+}
+
+#[derive(Clone, Drop)]
+pub enum Segment {
+    Line(P2, P2),
+    Arc { center: P2, radius: f64, start: f64, sweep: f64 },
+    Conic { a: P2, apex: P2, b: P2, w: f64 },
+    Gn { a: P2, apex: P2, b: P2, order: u64, w: f64 },
+    Spline(Spline2),
+}
+
+pub type Profile = Vec<Vec<Segment>>;
+
+#[derive(Clone, Copy)]
+pub enum Piece {
+    Run(f64),
+    Bend { radius: f64, angle: f64 },
+}
+
+#[derive(Drop)]
+pub enum Make {
+    Cuboid { frame: Frame, size: P3 },
+    Cylinder { frame: Frame, radius: f64, height: f64 },
+    Sphere { frame: Frame, radius: f64 },
+    Torus { frame: Frame, major: f64, minor: f64 },
+    Cone { frame: Frame, bottom: f64, top: f64, height: f64 },
+    Extrude { frame: Frame, profile: Profile, height: f64 },
+    Revolve { frame: Frame, profile: Profile, angle: f64 },
+    Screw { frame: Frame, profile: Profile, rise: f64, angle: f64 },
+    Loft { frame: Frame, profile: Profile, scale: f64, height: f64, top: Profile },
+    LoftThrough { frame: Frame, profiles: Vec<Profile>, heights: Vec<f64> },
+    Sweep { frame: Frame, profile: Profile, path: Vec<Piece> },
+    SweepPath { frame: Frame, profile: Profile, path: Spline3, twist: f64 },
+    Slab { frame: Frame, size: P2, knots_u: Vec<f64>, knots_v: Vec<f64>, heights: Vec<Vec<f64>> },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Boolean {
+    Union,
+    Intersection,
+    Difference,
+}
+
+#[derive(Drop)]
+pub enum Edit {
+    Fillet { edges: Vec<P3>, radius: f64 },
+    FilletRadii { edges: Vec<P3>, radii: Vec<f64> },
+    FilletVariable { edge: P3, from: P3, r_from: f64, r_to: f64 },
+    FilletConic { edges: Vec<P3>, setback: f64, rho: f64 },
+    FilletG2 { edges: Vec<P3>, offset: f64, center: f64 },
+    FilletSetback { edges: Vec<P3>, radius: f64, setback: f64 },
+    FilletSetbackG2 { edges: Vec<P3>, radius: f64, setback: f64 },
+    FilletFaces { face_a: P3, face_b: P3, radius: f64 },
+    FullRound { side_a: P3, middle: P3, side_b: P3 },
+    Chamfer { edges: Vec<P3>, distance: f64 },
+    ChamferTwo { edge: P3, face: P3, d1: f64, d2: f64 },
+    ChamferDistances { edges: Vec<P3>, distances: Vec<f64> },
+    Offset { distance: f64 },
+    OffsetFaces { faces: Vec<P3>, distance: f64 },
+    DeleteFaces { faces: Vec<P3> },
+    MoveFaces { faces: Vec<P3>, matrix: Placement },
+    Thicken { faces: Vec<P3>, thickness: f64 },
+    Shell { open: Vec<P3>, thickness: f64 },
+    Draft { faces: Vec<P3>, origin: P3, pull: P3, angle: f64 },
+    Transform { matrix: Placement },
+    Affine { matrix: Placement },
+}
+
+#[derive(Drop)]
+pub enum Ask {
+    Volume,
+    Area,
+    Classify { points: Vec<P3> },
+    Closest { points: Vec<P3> },
+    Normal { points: Vec<P3> },
+    Curvature { points: Vec<P3> },
+    Check,
+    Centroid,
+    Inertia,
+    Betti,
+    SectionArea { origin: P3, normal: P3 },
+    Section { origin: P3, normal: P3, tolerance: f64 },
+    Project { direction: P3, tolerance: f64 },
+    BoundingBox,
+    Mesh { tolerance: f64 },
+    Display { tolerance: f64 },
+    Raycast { origin: P3, direction: P3 },
+    Raycasts { rays: Vec<(P3, P3)> },
+    WriteStep,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pair {
+    Distance,
+    Interference,
+}
+
+#[derive(Drop)]
+pub enum Read {
+    Sew { text: String, tolerance: f64 },
+    Step { text: String },
+}
+
+#[derive(Drop)]
+pub enum Request {
+    Hello,
+    Reset,
+    Build(Make),
+    Combine(Boolean, u64, u64),
+    UnionAll(Vec<u64>),
+    DifferenceAll(u64, Vec<u64>),
+    Change(u64, Edit),
+    Split { s: u64, origin: P3, normal: P3 },
+    Load(Read),
+    Query(u64, Ask),
+    Measure(Pair, u64, u64),
+    Unknown(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    In,
+    On,
+    Out,
+}
+
+#[derive(Drop)]
+pub struct Shaded {
+    pub positions: Vec<P3>,
+    pub normals: Vec<P3>,
+    pub triangles: Vec<[u64; 3]>,
+}
+
+#[derive(Drop)]
+pub enum Answer {
+    Number(f64),
+    Text(String),
+    Texts(Vec<String>),
+    Sides(Vec<Side>),
+    Points(Vec<P3>),
+    Normals(Vec<Option<P3>>),
+    Curvatures(Vec<Option<P2>>),
+    MaybePoint(Option<P3>),
+    Matrix([[f64; 3]; 3]),
+    Overlap { volume: f64, gap: f64 },
+    Counts([u64; 3]),
+    Polylines(Vec<Vec<P3>>),
+    Projection { visible: Vec<Vec<P2>>, hidden: Vec<Vec<P2>> },
+    Bounds([P3; 2]),
+    Triangles { positions: Vec<P3>, triangles: Vec<[u64; 3]> },
+    Drawing { faces: Vec<Shaded>, edges: Vec<Vec<P3>>, edge_faces: Vec<Vec<u64>>, edge_turns: Vec<Option<P2>>, edge_split: Vec<bool>, seams: Vec<Vec<P3>> },
+    Lengths(Vec<f64>),
+    LengthLists(Vec<Vec<f64>>),
+}
+
+#[derive(Drop)]
+pub struct About {
+    pub name: String,
+    pub version: String,
+    pub tolerance: f64,
+    pub configuration: String,
+    pub supports: Vec<String>,
+}
+
+#[derive(Drop)]
+pub enum Reply {
+    Done,
+    Greeting(About),
+    Solid(u64),
+    Solids(u64, u64),
+    Answered(Answer),
+    Refused(Refusal),
+}

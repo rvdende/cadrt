@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+#![targets("x86_64-linux")]
+
+use blend::{Bevel, Section, Width};
+use brep::{Body, Made, Path};
+use call::{About, Answer, Ask, Boolean, Edit, Kind, Make, Pair, Read, Refusal, Reply, Request, Segment, Session, Side, P2, P3};
+use engine::{Place, Solid};
+use geom::{v2, v3, Affine, Frame, V3};
+use make::Wire;
+use numeric::{Real, ONE};
+use nurbs::{lift, BCurve};
+use shape::Curve;
+
+/// The protocol's ε, 1e-7 mm: a point names an edge or a face within ten of them (doc/api.md, Refusals).
+const NAMES: f64 = 1e-6;
+
+#[derive(Drop)]
+pub struct Cadrt;
+
+pub fn call(session: &mut Session<Body>, request: Request) -> Reply {
+    call::call(&mut Cadrt, session, request)
+}
+
+fn refusal(kind: Kind, reason: &str) -> Refusal {
+    Refusal { kind, reason: reason.to_string() }
+}
+
+fn unsupported<T>(what: &str) -> Result<T, Refusal> {
+    Err(refusal(Kind::Unsupported, what))
+}
+
+fn ours<T>(made: Made<T>) -> Result<T, Refusal> {
+    made.map_err(|r| match r {
+        brep::Refusal::Unsupported(why) => refusal(Kind::Unsupported, &why),
+        brep::Refusal::Invalid(why) => refusal(Kind::Invalid, &why),
+        brep::Refusal::Failed(why) => refusal(Kind::Failed, &why),
+    })
+}
+
+fn r(x: f64) -> Real {
+    Real::new(x)
+}
+
+fn p3(p: P3) -> V3 {
+    v3(r(p[0]), r(p[1]), r(p[2]))
+}
+
+fn back(p: V3) -> P3 {
+    [numeric::plain(p.x), numeric::plain(p.y), numeric::plain(p.z)]
+}
+
+fn frame(f: &call::Frame) -> Frame {
+    Frame { o: p3(f.origin), x: p3(f.x), y: p3(f.y), z: p3(f.z) }
+}
+
+fn meridian(f: &Frame) -> Frame {
+    Frame { o: f.o, x: f.x, y: f.z, z: f.x.cross(f.z) }
+}
+
+fn point(p: P2) -> geom::V2 {
+    v2(r(p[0]), r(p[1]))
+}
+
+fn spline(c: BCurve) -> Path {
+    let range = c.range();
+    Path { curve: Curve::spline(c), range, along: true }
+}
+
+fn segment(s: &Segment) -> Result<Path, Refusal> {
+    Ok(match s {
+        Segment::Line(a, b) => make::line(point(*a), point(*b)),
+        Segment::Arc { center, radius, start, sweep } => make::arc(point(*center), r(*radius), r(*start), r(*sweep)),
+        Segment::Conic { a, apex, b, w } => {
+            let w = r(*w);
+            let h = |p: P2, w: Real| lift(point(p).flat(), w);
+            let knots = vec![r(0.0), r(0.0), r(0.0), ONE, ONE, ONE];
+            match BCurve::new(2, knots, vec![h(*a, ONE), h(*apex, w), h(*b, ONE)]) {
+                Some(c) => spline(c),
+                None => return Err(refusal(Kind::Invalid, "a conic that is no curve")),
+            }
+        }
+        Segment::Gn { .. } => return unsupported("blend sections of higher order"),
+        Segment::Spline(s) => {
+            let degree = s.degree as usize;
+            let knots = s.knots.iter().map(|&k| r(k)).collect();
+            let points = s.ctrl.iter().map(|&p| lift(point(p).flat(), ONE)).collect();
+            match BCurve::new(degree, knots, points) {
+                Some(c) => {
+                    let n = s.ctrl.len().saturating_sub(degree);
+                    let (a, b) = (s.knots.get(degree), s.knots.get(n + degree));
+                    let (Some(&a), Some(&b)) = (a, b) else { return Err(refusal(Kind::Invalid, "a spline's knots do not fit it")) };
+                    Path { curve: Curve::spline(c), range: [r(a), r(b)], along: true }
+                }
+                None => return Err(refusal(Kind::Invalid, "a spline that is no curve")),
+            }
+        }
+    })
+}
+
+fn wire(on: &Frame, profile: &[Vec<Segment>]) -> Result<Wire, Refusal> {
+    let mut loops = Vec::new();
+    for l in profile {
+        let mut paths = Vec::new();
+        for s in l {
+            paths.push(segment(s)?);
+        }
+        loops.push(paths);
+    }
+    ours(Wire::on(on, loops))
+}
+
+fn motion(m: &call::Placement) -> Affine {
+    let col = |j: usize| v3(r(m[0][j]), r(m[1][j]), r(m[2][j]));
+    Affine { x: col(0), y: col(1), z: col(2), t: col(3) }
+}
+
+fn edge(body: &Body, p: P3) -> Result<usize, Refusal> {
+    let p = p3(p);
+    let e = body.edge_at(p).ok_or_else(|| refusal(Kind::Invalid, "the solid has no edge"))?;
+    let edge = &body.edges()[e];
+    let off = edge.at(edge.curve.nearest(p, edge.range[0], edge.range[1])).dist(p);
+    if !(off <= r(NAMES)) {
+        return Err(refusal(Kind::Invalid, "a point names no edge"));
+    }
+    Ok(e)
+}
+
+fn edges(body: &Body, points: &[P3]) -> Result<Vec<usize>, Refusal> {
+    points.iter().map(|&p| edge(body, p)).collect()
+}
+
+fn face(body: &Body, p: P3) -> Result<usize, Refusal> {
+    let q = p3(p);
+    let f = body.face_at(q).ok_or_else(|| refusal(Kind::Invalid, "the solid has no face"))?;
+    let region = body.region(f);
+    let foot = region.surface.point(region.surface.invert(q, None));
+    let edge = region.nearest_edge(q).map_or(numeric::INFINITY, |e| e.0);
+    let off = if region.has(foot) == brep::Side::In { foot.dist(q) } else { edge };
+    if !(off <= r(NAMES)) {
+        return Err(refusal(Kind::Invalid, "a point names no face"));
+    }
+    Ok(f)
+}
+
+fn faces(body: &Body, points: &[P3]) -> Result<Vec<usize>, Refusal> {
+    points.iter().map(|&p| face(body, p)).collect()
+}
+
+fn chamfers(body: &Body, edges: &[usize], widths: &[(Real, Real)], first: Option<usize>, section: Section) -> Result<Body, Refusal> {
+    let sides = body.sides();
+    let mut bevels = Vec::new();
+    for (i, &e) in edges.iter().enumerate() {
+        let side = match first {
+            Some(f) if sides[e].contains(&f) => f,
+            Some(_) => return Err(refusal(Kind::Invalid, "the face named is not one that meets at the edge")),
+            None => sides[e][0],
+        };
+        let (a, b) = widths[i.min(widths.len() - 1)];
+        bevels.push(Bevel { section, ..Bevel::flat(e, side, [Width::Both(a, b); 2]) });
+    }
+    ours(blend::bevel(body, &bevels, false))
+}
+
+impl call::Kernel for Cadrt {
+    type Solid = Body;
+
+    fn about(&self) -> About {
+        let names = [
+            "box", "cylinder", "sphere", "torus", "cone", "extrude", "revolve", "screw", "union", "intersection", "difference",
+            "union_all", "difference_all", "fillet", "fillet_conic", "chamfer", "chamfer_two", "chamfer_distances", "offset",
+            "offset_faces", "delete_faces", "move_faces", "shell", "draft", "transform", "affine", "volume", "area", "classify",
+            "centroid", "inertia", "write_step",
+        ];
+        About {
+            name: "cadrt".to_string(),
+            version: "0.1.0".to_string(),
+            tolerance: numeric::plain(numeric::tol::MERGE),
+            configuration: "cadrt's lengths are parts of a solid's size: points nearer than 2^-30 of it are one, and tolerance is that part"
+                .to_string(),
+            supports: names.iter().map(|n| n.to_string()).collect(),
+        }
+    }
+
+    fn make(&mut self, m: &Make) -> Result<Body, Refusal> {
+        match m {
+            Make::Cuboid { frame: f, size } => ours(make::block(&frame(f), size.map(r))),
+            Make::Cylinder { frame: f, radius, height } => ours(make::cylinder(&frame(f), r(*radius), r(*height))),
+            Make::Sphere { frame: f, radius } => ours(make::ball(&frame(f), r(*radius))),
+            Make::Torus { frame: f, major, minor } => ours(make::torus(&frame(f), r(*major), r(*minor))),
+            Make::Cone { frame: f, bottom, top, height } => ours(make::cone(&frame(f), r(*bottom), r(*top), r(*height))),
+            Make::Extrude { frame: f, profile, height } => {
+                let f = frame(f);
+                ours(make::extrude(&wire(&f, profile)?, f.z * r(*height)))
+            }
+            Make::Revolve { frame: f, profile, angle } => {
+                let f = frame(f);
+                ours(make::revolve(&wire(&meridian(&f), profile)?, &f, r(*angle)))
+            }
+            Make::Screw { frame: f, profile, rise, angle } => {
+                let f = frame(f);
+                ours(make::screw(&wire(&meridian(&f), profile)?, &f, r(*rise), r(*angle)))
+            }
+            _ => unsupported("this way of making a solid"),
+        }
+    }
+
+    fn combine(&mut self, op: Boolean, a: &Body, b: &Body) -> Result<Body, Refusal> {
+        ours(match op {
+            Boolean::Union => engine::join(&[a, b]),
+            Boolean::Intersection => engine::common(&[a, b]),
+            Boolean::Difference => engine::cut(a, &[b]),
+        })
+    }
+
+    fn union_all(&mut self, solids: &[&Body]) -> Result<Body, Refusal> {
+        ours(engine::join(solids))
+    }
+
+    fn difference_all(&mut self, target: &Body, tools: &[&Body]) -> Result<Body, Refusal> {
+        ours(engine::cut(target, tools))
+    }
+
+    fn edit(&mut self, s: &Body, e: &Edit) -> Result<Body, Refusal> {
+        match e {
+            Edit::Fillet { edges: points, radius } => ours(blend::fillet(s, &edges(s, points)?, r(*radius))),
+            Edit::FilletConic { edges: points, setback, rho } => {
+                let d = r(*setback);
+                chamfers(s, &edges(s, points)?, &[(d, d)], None, Section::Conic(r(*rho)))
+            }
+            Edit::Chamfer { edges: points, distance } => {
+                let d = r(*distance);
+                chamfers(s, &edges(s, points)?, &[(d, d)], None, Section::Flat)
+            }
+            Edit::ChamferTwo { edge: p, face: q, d1, d2 } => {
+                chamfers(s, &[edge(s, *p)?], &[(r(*d1), r(*d2))], Some(face(s, *q)?), Section::Flat)
+            }
+            Edit::ChamferDistances { edges: points, distances } => {
+                if distances.len() != points.len() || points.is_empty() {
+                    return Err(refusal(Kind::Invalid, "a distance for each point is wanted"));
+                }
+                let widths: Vec<(Real, Real)> = distances.iter().map(|&d| (r(d), r(d))).collect();
+                chamfers(s, &edges(s, points)?, &widths, None, Section::Flat)
+            }
+            Edit::Offset { distance } => {
+                let d = r(*distance);
+                ours(if d > 0.0 { skin::grow(s, d, false) } else { skin::shrink(s, -d, false) })
+            }
+            Edit::OffsetFaces { faces: points, distance } => {
+                let moved: Vec<(usize, Real)> = faces(s, points)?.into_iter().map(|f| (f, r(*distance))).collect();
+                ours(edit::push(s, &moved))
+            }
+            Edit::DeleteFaces { faces: points } => ours(edit::delete(s, &faces(s, points)?)),
+            Edit::MoveFaces { faces: points, matrix } => ours(edit::move_faces(s, &faces(s, points)?, &motion(matrix))),
+            Edit::Shell { open, thickness } => ours(skin::shell(s, &faces(s, open)?, r(*thickness), false, true)),
+            Edit::Draft { faces: points, origin, pull, angle } => {
+                ours(edit::draft(s, &faces(s, points)?, r(*angle), p3(*pull), p3(*origin)))
+            }
+            Edit::Transform { matrix } | Edit::Affine { matrix } => Ok(s.moved(&motion(matrix))),
+            _ => unsupported("this change of a solid"),
+        }
+    }
+
+    fn split(&mut self, _s: &Body, _origin: P3, _normal: P3) -> Result<(Body, Body), Refusal> {
+        unsupported("split")
+    }
+
+    fn read(&mut self, _read: &Read) -> Result<Body, Refusal> {
+        unsupported("reading STEP")
+    }
+
+    fn ask(&mut self, s: &Body, a: &Ask) -> Result<Answer, Refusal> {
+        match a {
+            Ask::Volume => Ok(Answer::Number(numeric::plain(measure::mass(s).volume))),
+            Ask::Area => Ok(Answer::Number(numeric::plain(measure::mass(s).area))),
+            Ask::Centroid => {
+                let m = measure::mass(s);
+                Ok(Answer::MaybePoint(if m.volume == 0.0 { None } else { Some(back(m.centroid)) }))
+            }
+            Ask::Inertia => Ok(Answer::Matrix(measure::mass(s).inertia.map(|row| row.map(numeric::plain)))),
+            Ask::Classify { points } => {
+                let solid = Solid::new(s, s.tol());
+                let mut sides = Vec::new();
+                for &p in points {
+                    sides.push(match solid.place(p3(p)) {
+                        Some(Place::In) => Side::In,
+                        Some(Place::Out) => Side::Out,
+                        Some(Place::On(_)) => Side::On,
+                        None => return Err(refusal(Kind::Failed, "a point that cannot be placed")),
+                    });
+                }
+                Ok(Answer::Sides(sides))
+            }
+            Ask::WriteStep => Ok(Answer::Text(ours(step::write(s, "cadrt"))?)),
+            _ => unsupported("this question"),
+        }
+    }
+
+    fn measure(&mut self, _pair: Pair, _a: &Body, _b: &Body) -> Result<Answer, Refusal> {
+        unsupported("measures of two solids")
+    }
+}

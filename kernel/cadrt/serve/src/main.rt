@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+#![targets("x86_64-linux")]
+
+#[unconfined]
+fn main() -> u8 {
+    call::serve(&mut cadrt::Cadrt)
+}

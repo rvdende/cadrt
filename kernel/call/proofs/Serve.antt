@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Serve ⦃this_target : ThisTarget⦄ where
+
+from RattleStatements.Proofs.OwnCalls use own_steps
+from Rattle.call.crate.needs use
+    write_all-write-always-goal, write_all-loop-rest-preserved-goal, serve-read-always-goal, serve-answer-requires-goal,
+    serve-loop-b-init-goal, serve-returns-then-count-eq0-goal
+from Rattle.call.crate.proofs.Events use read_serves, was_read, was_written, write_serves
+from Rattle.call.crate.proofs.Lines use fed-append
+from Rattle.std.contracts use string-String-read-Hidden
+from std.Path use refl, subst
+from Rattle.std.specs.Lemmas.Io use take-drop
+from std.List use [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from Rattle.call.specs use Clean
+from Rattle.std.specs.System.Io use bytes_in
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub write_all-write-always {𝓁} : write_all-write-always-goal {𝓁}
+write_all-write-always known = own_steps λ _. write_serves _ _ _ known.loop-rest.invariant.2
+
+pub write_all-loop-rest-preserved {𝓁} : write_all-loop-rest-preserved-goal {𝓁}
+write_all-loop-rest-preserved known =
+    let it = known.write.ensures.io.0 in
+    let kept = known.loop-rest.invariant in
+    elim (was_written _ _ known.write.result known.loop-rest.rest.now kept.2 known.write.ensures.io) [
+      | inl (count, is, (clean, out, unread)) ↦
+          let same : count ≡ known.in-Ok.field-0 = cc in
+          ((kept.0.0 ++ [ it.call ],
+              sym (append_assoc _ kept.0.0 [ it.call ]) ∙ ap (◌++ [ it.call ]) kept.0.1 ∙ it.is_next,
+              unread ∙ kept.0.2),
+            grind only (out, same, kept.1, known.split_at-rest.ensures, append_assoc, take-drop count known.loop-rest.rest.now),
+            clean)
+      | inr (_, is, _) ↦ absurd cc
+    ]
+
+pub serve-read-always {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → serve-read-always-goal {𝓁}
+serve-read-always generics known = own_steps λ _. read_serves _ _ _ known.loop-buffer.invariant.0.0
+
+pub serve-answer-requires {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → serve-answer-requires-goal {𝓁}
+serve-answer-requires generics known =
+    elim (was_read _ _ known.read.result _ known.borrow-read.new known.loop-buffer.invariant.0.0 known.read.ensures.io) [
+      | inl (_, _, read) ↦ record { plain = tt; io = read.0 }
+      | inr (_, is, _) ↦ absurd cc
+    ]
+
+pub serve-loop-b-init {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → serve-loop-b-init-goal {𝓁}
+serve-loop-b-init generics known =
+    elim (was_read _ _ known.read.result _ known.borrow-read.new known.loop-buffer.invariant.0.0 known.read.ensures.io) [
+      | inl (count, is, (clean, input, output, _)) ↦
+          let same : count ≡ known.in-Ok.field-0 = cc in
+          (clean,
+            grind only (input, output, same, known.loop-buffer.invariant.0.1, fed-append, known.split_at.ensures, known.into_iter.ensures),
+            known.read.ensures.plain.same_length ∙ known.loop-buffer.invariant.1)
+      | inr (_, is, _) ↦ absurd cc
+    ]
+
+pub serve-returns-then-count-eq0 {𝓁} : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ → serve-returns-then-count-eq0-goal {𝓁}
+serve-returns-then-count-eq0 generics known =
+    elim (was_read _ _ known.read.result _ known.borrow-read.new known.loop-buffer.invariant.0.0 known.read.ensures.io) [
+      | inl (count, is, (clean, input, output, ended)) ↦
+          let same : count ≡ known.in-Ok.field-0 = cc in
+          let (end, is_next, is_read, at_end) = ended (same ∙ known.if-count-eq0.is) in
+          let kept = known.loop-buffer.invariant.0.1 in
+          elim known.not-then-not-blank.branch [
+            | inl way ↦ record { plain = tt; io = inl (refl,
+                ((known.loop-buffer.io, [], end, is_next ∙ sym way.io-is, is_read, at_end, ap (bytes_in 0) (way.io-is ∙ sym is_next)),
+                  subst Clean (sym way.io-is) clean,
+                  grind only (way.io-is, way.if-not-blank.is, known.blank.ensures, known.deref.ensures, input, output, same, known.if-count-eq0.is, kept, append-nil))) }
+            | inr way ↦
+                let answered = rw way.if-not-answer.is at way.answer.ensures.io in
+                record { plain = tt; io = inl (refl,
+                  ((known.loop-buffer.io, answered.0.0, end,
+                      sym (append_assoc _ [ end ] answered.0.0) ∙ ap (◌++ answered.0.0) is_next ∙ answered.0.1 ∙ sym way.io-is,
+                      is_read, at_end,
+                      ap (bytes_in 0) way.io-is ∙ answered.0.2 ∙ ap (bytes_in 0) (sym is_next)),
+                    subst Clean (sym way.io-is) answered.2,
+                    grind only (way.io-is, answered.1, answered.0.2, way.if-not-blank.is, known.blank.ensures, way.deref-then-not-blank.ensures,
+                      known.deref.ensures, input, output, same, known.if-count-eq0.is, kept, append-nil))) }
+          ]
+      | inr (_, is, _) ↦ absurd cc
+    ]

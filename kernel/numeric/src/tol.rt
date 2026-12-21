@@ -12,7 +12,7 @@ pub const ROUND: Real = EPSILON / 2.0;
 /// what comes in: positions computed by others in double precision through a few motions, good to some 2⁻⁴⁰ of the
 /// model's size, and fitted curves. `2⁻³⁰` stands as far above those as below the finest detail that anyone means,
 /// the geometric mean of `2⁻⁴⁰` and `2⁻²⁰` (a micron in a metre).
-const MERGE: Real = 9.313225746154785e-10; // 2⁻³⁰
+pub const MERGE: Real = 9.313225746154785e-10; // 2⁻³⁰
 
 /// The roundings a coordinate goes through from its input to a comparison: three products and three sums for each of
 /// two motions (12), an inversion and an evaluation of a surface (about as many each), and one to compare.

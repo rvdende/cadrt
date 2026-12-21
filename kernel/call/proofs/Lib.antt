@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+mod Lines
+mod Events
+pub mod Serve
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.call.crate.proofs.Lines use fed-append, filled-append, newlines-append, of_natural-newlines, text-newlines
+from native.List use length-append, take_left
+from std.List use append-nil, append_assoc
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, length-append, take_left, newlines-append, of_natural-newlines, text-newlines, fed-append, filled-append)

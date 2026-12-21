@@ -1,0 +1,844 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use crate::protocol::*;
+
+#[derive(Drop)]
+pub enum Json {
+    Null,
+    Flag(bool),
+    Number(String),
+    Text(String),
+    List(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+#[derive(Drop)]
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn peek(&self) -> Option<u8> {
+        if self.at < self.bytes.len() { Some(self.bytes[self.at]) } else { None }
+    }
+
+    fn bump(&mut self) {
+        if self.at < self.bytes.len() {
+            self.at += 1;
+        }
+    }
+
+    fn blank(&mut self) {
+        while let Some(b) = self.peek() {
+            if b != b' ' && b != b'\t' && b != b'\n' && b != b'\r' {
+                return;
+            }
+            self.bump();
+        }
+    }
+
+    fn eat(&mut self, b: u8) -> bool {
+        if self.peek() == Some(b) {
+            self.bump();
+            return true;
+        }
+        false
+    }
+
+    fn word(&mut self, word: &[u8]) -> bool {
+        for &b in word {
+            if !self.eat(b) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn digits(&mut self, into: &mut Vec<u8>) -> bool {
+        let mut any = false;
+        while let Some(b) = self.peek() {
+            if !(b'0' <= b && b <= b'9') {
+                break;
+            }
+            into.push(b);
+            self.bump();
+            any = true;
+        }
+        any
+    }
+
+    fn number(&mut self) -> Option<String> {
+        let mut text = Vec::new();
+        if self.eat(b'-') {
+            text.push(b'-');
+        }
+        if !self.digits(&mut text) {
+            return None;
+        }
+        if self.eat(b'.') {
+            text.push(b'.');
+            if !self.digits(&mut text) {
+                return None;
+            }
+        }
+        if self.eat(b'e') || self.eat(b'E') {
+            text.push(b'e');
+            if self.eat(b'-') {
+                text.push(b'-');
+            } else {
+                self.eat(b'+');
+            }
+            if !self.digits(&mut text) {
+                return None;
+            }
+        }
+        String::from_utf8(text).ok()
+    }
+
+    fn hex(&mut self) -> Option<u32> {
+        let mut n: u32 = 0;
+        for _ in 0..4 {
+            let b = self.peek()?;
+            let d = if b'0' <= b && b <= b'9' {
+                b - b'0'
+            } else if b'a' <= b && b <= b'f' {
+                b - b'a' + 10
+            } else if b'A' <= b && b <= b'F' {
+                b - b'A' + 10
+            } else {
+                return None;
+            };
+            n = (n & 0xfff) * 16 + d as u32;
+            self.bump();
+        }
+        Some(n)
+    }
+
+    fn escaped(&mut self) -> Option<char> {
+        let first = self.hex()?;
+        if !(0xd800 <= first && first < 0xdc00) {
+            return char::from_u32(first);
+        }
+        if !self.word(b"\\u") {
+            return None;
+        }
+        let second = self.hex()?;
+        if !(0xdc00 <= second && second < 0xe000) {
+            return None;
+        }
+        char::from_u32(0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00))
+    }
+
+    fn text(&mut self) -> Option<String> {
+        if !self.eat(b'"') {
+            return None;
+        }
+        let mut out = Vec::new();
+        loop {
+            let b = self.peek()?;
+            self.bump();
+            if b == b'"' {
+                return String::from_utf8(out).ok();
+            }
+            if b < 0x20 {
+                return None;
+            }
+            if b != b'\\' {
+                out.push(b);
+                continue;
+            }
+            let e = self.peek()?;
+            self.bump();
+            match e {
+                b'"' | b'\\' | b'/' => out.push(e),
+                b'b' => out.push(0x08),
+                b'f' => out.push(0x0c),
+                b'n' => out.push(b'\n'),
+                b'r' => out.push(b'\r'),
+                b't' => out.push(b'\t'),
+                b'u' => {
+                    let mut one = String::new();
+                    one.push(self.escaped()?);
+                    out.extend_from_slice(one.as_bytes());
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn value(&mut self) -> Option<Json> {
+        self.blank();
+        let b = self.peek()?;
+        if b == b'n' {
+            return if self.word(b"null") { Some(Json::Null) } else { None };
+        }
+        if b == b't' {
+            return if self.word(b"true") { Some(Json::Flag(true)) } else { None };
+        }
+        if b == b'f' {
+            return if self.word(b"false") { Some(Json::Flag(false)) } else { None };
+        }
+        if b == b'"' {
+            return Some(Json::Text(self.text()?));
+        }
+        if b == b'[' {
+            self.bump();
+            let mut items = Vec::new();
+            self.blank();
+            if self.eat(b']') {
+                return Some(Json::List(items));
+            }
+            loop {
+                items.push(self.value()?);
+                self.blank();
+                if self.eat(b']') {
+                    return Some(Json::List(items));
+                }
+                if !self.eat(b',') {
+                    return None;
+                }
+            }
+        }
+        if b == b'{' {
+            self.bump();
+            let mut fields = Vec::new();
+            self.blank();
+            if self.eat(b'}') {
+                return Some(Json::Object(fields));
+            }
+            loop {
+                self.blank();
+                let key = self.text()?;
+                self.blank();
+                if !self.eat(b':') {
+                    return None;
+                }
+                fields.push((key, self.value()?));
+                self.blank();
+                if self.eat(b'}') {
+                    return Some(Json::Object(fields));
+                }
+                if !self.eat(b',') {
+                    return None;
+                }
+            }
+        }
+        Some(Json::Number(self.number()?))
+    }
+}
+
+pub fn parse(bytes: &[u8]) -> Option<Json> {
+    let mut reader = Reader { bytes, at: 0 };
+    let value = reader.value()?;
+    reader.blank();
+    if reader.at < reader.bytes.len() {
+        return None;
+    }
+    Some(value)
+}
+
+type Got<T> = Result<T, Refusal>;
+
+fn malformed(what: &str) -> Refusal {
+    let mut reason = String::from("malformed request: ");
+    reason.push_str(what);
+    Refusal { kind: Kind::Failed, reason }
+}
+
+fn field<'a>(fields: &'a [(String, Json)], name: &str) -> Got<&'a Json> {
+    for (key, value) in fields {
+        if key.as_str() == name {
+            return Ok(value);
+        }
+    }
+    Err(malformed(name))
+}
+
+fn has(fields: &[(String, Json)], name: &str) -> bool {
+    for (key, _) in fields {
+        if key.as_str() == name {
+            return true;
+        }
+    }
+    false
+}
+
+fn number(j: &Json) -> Got<f64> {
+    match j {
+        Json::Number(text) => match text.as_str().parse::<f64>() {
+            Ok(x) => Ok(x),
+            Err(_) => Err(malformed("a number")),
+        },
+        _ => Err(malformed("a number")),
+    }
+}
+
+fn whole(j: &Json) -> Got<u64> {
+    let Json::Number(text) = j else { return Err(malformed("an integer")) };
+    let mut n: u64 = 0;
+    let mut fraction = false;
+    for &b in text.as_bytes() {
+        if b == b'.' && !fraction {
+            fraction = true;
+        } else if fraction && b == b'0' {
+        } else if !fraction && b'0' <= b && b <= b'9' {
+            if n > (1 << 53) {
+                return Err(malformed("an integer"));
+            }
+            n = n * 10 + (b - b'0') as u64;
+        } else {
+            return Err(malformed("an integer"));
+        }
+    }
+    if n > (1 << 53) {
+        return Err(malformed("an integer"));
+    }
+    Ok(n)
+}
+
+fn text(j: &Json) -> Got<String> {
+    match j {
+        Json::Text(t) => Ok(t.clone()),
+        _ => Err(malformed("a string")),
+    }
+}
+
+fn list(j: &Json) -> Got<&[Json]> {
+    match j {
+        Json::List(items) => Ok(items.as_slice()),
+        _ => Err(malformed("a list")),
+    }
+}
+
+fn object(j: &Json) -> Got<&[(String, Json)]> {
+    match j {
+        Json::Object(fields) => Ok(fields.as_slice()),
+        _ => Err(malformed("an object")),
+    }
+}
+
+fn numbers(j: &Json) -> Got<Vec<f64>> {
+    let mut out = Vec::new();
+    for item in list(j)? {
+        out.push(number(item)?);
+    }
+    Ok(out)
+}
+
+fn wholes(j: &Json) -> Got<Vec<u64>> {
+    let mut out = Vec::new();
+    for item in list(j)? {
+        out.push(whole(item)?);
+    }
+    Ok(out)
+}
+
+fn p2(j: &Json) -> Got<P2> {
+    match list(j)? {
+        [x, y] => Ok([number(x)?, number(y)?]),
+        _ => Err(malformed("a point of two numbers")),
+    }
+}
+
+fn p3(j: &Json) -> Got<P3> {
+    match list(j)? {
+        [x, y, z] => Ok([number(x)?, number(y)?, number(z)?]),
+        _ => Err(malformed("a point of three numbers")),
+    }
+}
+
+fn row4(j: &Json) -> Got<[f64; 4]> {
+    match list(j)? {
+        [a, b, c, d] => Ok([number(a)?, number(b)?, number(c)?, number(d)?]),
+        _ => Err(malformed("a row of four numbers")),
+    }
+}
+
+fn placement(j: &Json) -> Got<Placement> {
+    match list(j)? {
+        [a, b, c] => Ok([row4(a)?, row4(b)?, row4(c)?]),
+        _ => Err(malformed("three rows")),
+    }
+}
+
+fn p2s(j: &Json) -> Got<Vec<P2>> {
+    let mut out = Vec::new();
+    for item in list(j)? {
+        out.push(p2(item)?);
+    }
+    Ok(out)
+}
+
+fn p3s(j: &Json) -> Got<Vec<P3>> {
+    let mut out = Vec::new();
+    for item in list(j)? {
+        out.push(p3(item)?);
+    }
+    Ok(out)
+}
+
+fn rows(j: &Json) -> Got<Vec<Vec<f64>>> {
+    let mut out = Vec::new();
+    for item in list(j)? {
+        out.push(numbers(item)?);
+    }
+    Ok(out)
+}
+
+fn rays(j: &Json) -> Got<Vec<(P3, P3)>> {
+    let mut out = Vec::new();
+    for item in list(j)? {
+        match list(item)? {
+            [o, d] => out.push((p3(o)?, p3(d)?)),
+            _ => return Err(malformed("a ray")),
+        }
+    }
+    Ok(out)
+}
+
+fn frame(j: &Json) -> Got<Frame> {
+    let o = object(j)?;
+    Ok(Frame { origin: p3(field(o, "origin")?)?, x: p3(field(o, "x")?)?, y: p3(field(o, "y")?)?, z: p3(field(o, "z")?)? })
+}
+
+fn segment(j: &Json) -> Got<Segment> {
+    let o = object(j)?;
+    if has(o, "line") {
+        return match list(field(o, "line")?)? {
+            [a, b] => Ok(Segment::Line(p2(a)?, p2(b)?)),
+            _ => Err(malformed("a line of two points")),
+        };
+    }
+    if has(o, "arc") {
+        let a = object(field(o, "arc")?)?;
+        return Ok(Segment::Arc {
+            center: p2(field(a, "center")?)?,
+            radius: number(field(a, "radius")?)?,
+            start: number(field(a, "start")?)?,
+            sweep: number(field(a, "sweep")?)?,
+        });
+    }
+    if has(o, "conic") {
+        let c = object(field(o, "conic")?)?;
+        return Ok(Segment::Conic {
+            a: p2(field(c, "a")?)?,
+            apex: p2(field(c, "apex")?)?,
+            b: p2(field(c, "b")?)?,
+            w: number(field(c, "w")?)?,
+        });
+    }
+    if has(o, "gn") {
+        let g = object(field(o, "gn")?)?;
+        return Ok(Segment::Gn {
+            a: p2(field(g, "a")?)?,
+            apex: p2(field(g, "apex")?)?,
+            b: p2(field(g, "b")?)?,
+            order: whole(field(g, "order")?)?,
+            w: number(field(g, "w")?)?,
+        });
+    }
+    let s = object(field(o, "spline")?)?;
+    Ok(Segment::Spline(Spline2 { degree: whole(field(s, "degree")?)?, knots: numbers(field(s, "knots")?)?, ctrl: p2s(field(s, "ctrl")?)? }))
+}
+
+fn profile(j: &Json) -> Got<Profile> {
+    let mut loops = Vec::new();
+    for l in list(j)? {
+        let mut segments = Vec::new();
+        for s in list(l)? {
+            segments.push(segment(s)?);
+        }
+        loops.push(segments);
+    }
+    Ok(loops)
+}
+
+fn profiles(j: &Json) -> Got<Vec<Profile>> {
+    let mut out = Vec::new();
+    for item in list(j)? {
+        out.push(profile(item)?);
+    }
+    Ok(out)
+}
+
+fn path(j: &Json) -> Got<Vec<Piece>> {
+    let mut out = Vec::new();
+    for item in list(j)? {
+        let o = object(item)?;
+        if has(o, "line") {
+            out.push(Piece::Run(number(field(o, "line")?)?));
+        } else {
+            let a = object(field(o, "arc")?)?;
+            out.push(Piece::Bend { radius: number(field(a, "radius")?)?, angle: number(field(a, "angle")?)? });
+        }
+    }
+    Ok(out)
+}
+
+fn spline3(j: &Json) -> Got<Spline3> {
+    let o = object(j)?;
+    Ok(Spline3 { degree: whole(field(o, "degree")?)?, knots: numbers(field(o, "knots")?)?, ctrl: p3s(field(o, "ctrl")?)? })
+}
+
+fn make(cmd: &str, o: &[(String, Json)]) -> Got<Option<Make>> {
+    let f = |name: &str| field(o, name);
+    let n = |name: &str| number(field(o, name)?);
+    Ok(Some(match cmd {
+        "box" => Make::Cuboid { frame: frame(f("frame")?)?, size: p3(f("size")?)? },
+        "cylinder" => Make::Cylinder { frame: frame(f("frame")?)?, radius: n("radius")?, height: n("height")? },
+        "sphere" => Make::Sphere { frame: frame(f("frame")?)?, radius: n("radius")? },
+        "torus" => Make::Torus { frame: frame(f("frame")?)?, major: n("major")?, minor: n("minor")? },
+        "cone" => Make::Cone { frame: frame(f("frame")?)?, bottom: n("bottom")?, top: n("top")?, height: n("height")? },
+        "extrude" => Make::Extrude { frame: frame(f("frame")?)?, profile: profile(f("profile")?)?, height: n("height")? },
+        "revolve" => Make::Revolve { frame: frame(f("frame")?)?, profile: profile(f("profile")?)?, angle: n("angle")? },
+        "screw" => Make::Screw { frame: frame(f("frame")?)?, profile: profile(f("profile")?)?, rise: n("rise")?, angle: n("angle")? },
+        "loft" => Make::Loft {
+            frame: frame(f("frame")?)?,
+            profile: profile(f("profile")?)?,
+            scale: n("scale")?,
+            height: n("height")?,
+            top: profile(f("top")?)?,
+        },
+        "loft_through" => Make::LoftThrough { frame: frame(f("frame")?)?, profiles: profiles(f("profiles")?)?, heights: numbers(f("heights")?)? },
+        "sweep" => Make::Sweep { frame: frame(f("frame")?)?, profile: profile(f("profile")?)?, path: path(f("path")?)? },
+        "sweep_path" => Make::SweepPath {
+            frame: frame(f("frame")?)?,
+            profile: profile(f("profile")?)?,
+            path: spline3(f("path")?)?,
+            twist: n("twist")?,
+        },
+        "slab" => Make::Slab {
+            frame: frame(f("frame")?)?,
+            size: p2(f("size")?)?,
+            knots_u: numbers(f("knots_u")?)?,
+            knots_v: numbers(f("knots_v")?)?,
+            heights: rows(f("heights")?)?,
+        },
+        _ => return Ok(None),
+    }))
+}
+
+fn edit(cmd: &str, o: &[(String, Json)]) -> Got<Option<Edit>> {
+    let f = |name: &str| field(o, name);
+    let n = |name: &str| number(field(o, name)?);
+    Ok(Some(match cmd {
+        "fillet" => Edit::Fillet { edges: p3s(f("edges")?)?, radius: n("radius")? },
+        "fillet_radii" => Edit::FilletRadii { edges: p3s(f("edges")?)?, radii: numbers(f("radii")?)? },
+        "fillet_variable" => Edit::FilletVariable { edge: p3(f("edge")?)?, from: p3(f("from")?)?, r_from: n("r_from")?, r_to: n("r_to")? },
+        "fillet_conic" => Edit::FilletConic { edges: p3s(f("edges")?)?, setback: n("setback")?, rho: n("rho")? },
+        "fillet_g2" => Edit::FilletG2 { edges: p3s(f("edges")?)?, offset: n("offset")?, center: n("center")? },
+        "fillet_setback" => Edit::FilletSetback { edges: p3s(f("edges")?)?, radius: n("radius")?, setback: n("setback")? },
+        "fillet_setback_g2" => Edit::FilletSetbackG2 { edges: p3s(f("edges")?)?, radius: n("radius")?, setback: n("setback")? },
+        "fillet_faces" => Edit::FilletFaces { face_a: p3(f("face_a")?)?, face_b: p3(f("face_b")?)?, radius: n("radius")? },
+        "full_round" => Edit::FullRound { side_a: p3(f("side_a")?)?, middle: p3(f("middle")?)?, side_b: p3(f("side_b")?)? },
+        "chamfer" => Edit::Chamfer { edges: p3s(f("edges")?)?, distance: n("distance")? },
+        "chamfer_two" => Edit::ChamferTwo { edge: p3(f("edge")?)?, face: p3(f("face")?)?, d1: n("d1")?, d2: n("d2")? },
+        "chamfer_distances" => Edit::ChamferDistances { edges: p3s(f("edges")?)?, distances: numbers(f("distances")?)? },
+        "offset" => Edit::Offset { distance: n("distance")? },
+        "offset_faces" => Edit::OffsetFaces { faces: p3s(f("faces")?)?, distance: n("distance")? },
+        "delete_faces" => Edit::DeleteFaces { faces: p3s(f("faces")?)? },
+        "move_faces" => Edit::MoveFaces { faces: p3s(f("faces")?)?, matrix: placement(f("matrix")?)? },
+        "thicken" => Edit::Thicken { faces: p3s(f("faces")?)?, thickness: n("thickness")? },
+        "shell" => Edit::Shell { open: p3s(f("open")?)?, thickness: n("thickness")? },
+        "draft" => Edit::Draft { faces: p3s(f("faces")?)?, origin: p3(f("origin")?)?, pull: p3(f("pull")?)?, angle: n("angle")? },
+        "transform" => Edit::Transform { matrix: placement(f("matrix")?)? },
+        "affine" => Edit::Affine { matrix: placement(f("matrix")?)? },
+        _ => return Ok(None),
+    }))
+}
+
+fn ask(cmd: &str, o: &[(String, Json)]) -> Got<Option<Ask>> {
+    let f = |name: &str| field(o, name);
+    let n = |name: &str| number(field(o, name)?);
+    Ok(Some(match cmd {
+        "volume" => Ask::Volume,
+        "area" => Ask::Area,
+        "classify" => Ask::Classify { points: p3s(f("points")?)? },
+        "closest" => Ask::Closest { points: p3s(f("points")?)? },
+        "normal" => Ask::Normal { points: p3s(f("points")?)? },
+        "curvature" => Ask::Curvature { points: p3s(f("points")?)? },
+        "check" => Ask::Check,
+        "centroid" => Ask::Centroid,
+        "inertia" => Ask::Inertia,
+        "betti" => Ask::Betti,
+        "section_area" => Ask::SectionArea { origin: p3(f("origin")?)?, normal: p3(f("normal")?)? },
+        "section" => Ask::Section { origin: p3(f("origin")?)?, normal: p3(f("normal")?)?, tolerance: n("tolerance")? },
+        "project" => Ask::Project { direction: p3(f("direction")?)?, tolerance: n("tolerance")? },
+        "bounding_box" => Ask::BoundingBox,
+        "mesh" => Ask::Mesh { tolerance: n("tolerance")? },
+        "display" => Ask::Display { tolerance: n("tolerance")? },
+        "raycast" => {
+            if has(o, "rays") {
+                Ask::Raycasts { rays: rays(f("rays")?)? }
+            } else {
+                Ask::Raycast { origin: p3(f("origin")?)?, direction: p3(f("direction")?)? }
+            }
+        }
+        "write_step" => Ask::WriteStep,
+        _ => return Ok(None),
+    }))
+}
+
+pub fn request(j: &Json) -> Got<Request> {
+    let o = object(j)?;
+    let cmd = text(field(o, "cmd")?)?;
+    let cmd = cmd.as_str();
+    let s = || whole(field(o, "s")?);
+    if cmd == "hello" {
+        return Ok(Request::Hello);
+    }
+    if cmd == "reset" {
+        return Ok(Request::Reset);
+    }
+    for (name, op) in [("union", Boolean::Union), ("intersection", Boolean::Intersection), ("difference", Boolean::Difference)] {
+        if cmd == name {
+            return Ok(Request::Combine(op, whole(field(o, "a")?)?, whole(field(o, "b")?)?));
+        }
+    }
+    for (name, pair) in [("distance", Pair::Distance), ("interference", Pair::Interference)] {
+        if cmd == name {
+            return Ok(Request::Measure(pair, whole(field(o, "a")?)?, whole(field(o, "b")?)?));
+        }
+    }
+    if cmd == "union_all" {
+        return Ok(Request::UnionAll(wholes(field(o, "solids")?)?));
+    }
+    if cmd == "difference_all" {
+        return Ok(Request::DifferenceAll(whole(field(o, "target")?)?, wholes(field(o, "tools")?)?));
+    }
+    if cmd == "split" {
+        return Ok(Request::Split { s: s()?, origin: p3(field(o, "origin")?)?, normal: p3(field(o, "normal")?)? });
+    }
+    if cmd == "sew" {
+        return Ok(Request::Load(Read::Sew { text: text(field(o, "text")?)?, tolerance: number(field(o, "tolerance")?)? }));
+    }
+    if cmd == "read_step" {
+        return Ok(Request::Load(Read::Step { text: text(field(o, "text")?)? }));
+    }
+    if let Some(m) = make(cmd, o)? {
+        return Ok(Request::Build(m));
+    }
+    if let Some(e) = edit(cmd, o)? {
+        return Ok(Request::Change(s()?, e));
+    }
+    if let Some(a) = ask(cmd, o)? {
+        return Ok(Request::Query(s()?, a));
+    }
+    Ok(Request::Unknown(String::from(cmd)))
+}
+
+fn add(out: &mut Vec<u8>, text: &str)
+    ensures { out.new ≡ out.old ++ text.now }
+{
+    for &b in text.as_bytes() {
+        out.push(b);
+    }
+}
+
+trait Put {
+    fn put(&self, out: &mut Vec<u8>)
+        ensures { specs.newlines out.new ≡ specs.newlines out.old };
+}
+
+impl Put for f64 {
+    fn put(&self, out: &mut Vec<u8>) {
+        if self.is_finite() {
+            add(out, &self.to_string());
+        } else {
+            add(out, "null");
+        }
+    }
+}
+
+impl Put for u64 {
+    fn put(&self, out: &mut Vec<u8>) {
+        add(out, &self.to_string());
+    }
+}
+
+impl Put for bool {
+    fn put(&self, out: &mut Vec<u8>) {
+        add(out, if *self { "true" } else { "false" });
+    }
+}
+
+impl Put for &str {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(b'"');
+        for &b in self.as_bytes() {
+            match b {
+                b'"' => add(out, "\\\""),
+                b'\\' => add(out, "\\\\"),
+                b'\n' => add(out, "\\n"),
+                b'\r' => add(out, "\\r"),
+                b'\t' => add(out, "\\t"),
+                _ if b < 0x20 => {
+                    add(out, if b < 0x10 { "\\u000" } else { "\\u001" });
+                    let d = b % 16;
+                    out.push(if d < 10 { b'0' + d } else { b'a' + d - 10 });
+                }
+                _ => out.push(b),
+            }
+        }
+        out.push(b'"');
+    }
+}
+
+impl Put for String {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.as_str().put(out);
+    }
+}
+
+impl Put for Side {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Side::In => "in",
+            Side::On => "on",
+            Side::Out => "out",
+        }
+        .put(out);
+    }
+}
+
+impl<T: Put> Put for Option<T> {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Some(x) => x.put(out),
+            None => add(out, "null"),
+        }
+    }
+}
+
+impl<T: Put> Put for &[T] {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(b'[');
+        let mut first = true;
+        for x in *self {
+            if !first {
+                out.push(b',');
+            }
+            first = false;
+            x.put(out);
+        }
+        out.push(b']');
+    }
+}
+
+impl<T: Put> Put for Vec<T> {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.as_slice().put(out);
+    }
+}
+
+impl<T: Put, const N: usize> Put for [T; N] {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.as_slice().put(out);
+    }
+}
+
+fn entry<T: Put>(out: &mut Vec<u8>, first: bool, key: &str, value: &T)
+    ensures { specs.newlines out.new ≡ specs.newlines out.old }
+{
+    out.push(if first { b'{' } else { b',' });
+    key.put(out);
+    out.push(b':');
+    value.put(out);
+}
+
+impl Put for Shaded {
+    fn put(&self, out: &mut Vec<u8>) {
+        entry(out, true, "positions", &self.positions);
+        entry(out, false, "normals", &self.normals);
+        entry(out, false, "triangles", &self.triangles);
+        out.push(b'}');
+    }
+}
+
+impl Put for Answer {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Answer::Number(x) => x.put(out),
+            Answer::Text(t) => t.put(out),
+            Answer::Texts(ts) => ts.put(out),
+            Answer::Sides(sides) => sides.put(out),
+            Answer::Points(ps) => ps.put(out),
+            Answer::Bounds(corners) => corners.put(out),
+            Answer::Normals(ns) => ns.put(out),
+            Answer::Curvatures(ks) => ks.put(out),
+            Answer::MaybePoint(p) => p.put(out),
+            Answer::Matrix(rows) => rows.put(out),
+            Answer::Overlap { volume, gap } => {
+                entry(out, true, "volume", volume);
+                entry(out, false, "gap", gap);
+                out.push(b'}');
+            }
+            Answer::Counts(ns) => ns.put(out),
+            Answer::Polylines(lines) => lines.put(out),
+            Answer::Projection { visible, hidden } => {
+                entry(out, true, "visible", visible);
+                entry(out, false, "hidden", hidden);
+                out.push(b'}');
+            }
+            Answer::Triangles { positions, triangles } => {
+                entry(out, true, "positions", positions);
+                entry(out, false, "triangles", triangles);
+                out.push(b'}');
+            }
+            Answer::Drawing { faces, edges, edge_faces, edge_turns, edge_split, seams } => {
+                entry(out, true, "faces", faces);
+                entry(out, false, "edges", edges);
+                entry(out, false, "edge_faces", edge_faces);
+                entry(out, false, "edge_turns", edge_turns);
+                entry(out, false, "edge_split", edge_split);
+                entry(out, false, "seams", seams);
+                out.push(b'}');
+            }
+            Answer::Lengths(xs) => xs.put(out),
+            Answer::LengthLists(lists) => lists.put(out),
+        }
+    }
+}
+
+impl Put for About {
+    fn put(&self, out: &mut Vec<u8>) {
+        entry(out, true, "name", &self.name);
+        entry(out, false, "version", &self.version);
+        entry(out, false, "tolerance", &self.tolerance);
+        entry(out, false, "configuration", &self.configuration);
+        entry(out, false, "protocol", &crate::PROTOCOL);
+        entry(out, false, "supports", &self.supports);
+        out.push(b'}');
+    }
+}
+
+impl Put for Kind {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Kind::Unsupported => "unsupported",
+            Kind::Invalid => "invalid",
+            Kind::Failed => "failed",
+        }
+        .put(out);
+    }
+}
+
+pub fn reply(r: &Reply) -> Vec<u8>
+    ensures { specs.newlines result ≡ 1 }
+{
+    let mut out = Vec::new();
+    match r {
+        Reply::Refused(why) => {
+            entry(&mut out, true, "err", &why.reason);
+            entry(&mut out, false, "kind", &why.kind);
+        }
+        Reply::Done => entry(&mut out, true, "ok", &None::<u64>),
+        Reply::Greeting(about) => entry(&mut out, true, "ok", about),
+        Reply::Solid(h) => entry(&mut out, true, "ok", h),
+        Reply::Solids(a, b) => entry(&mut out, true, "ok", &[*a, *b]),
+        Reply::Answered(a) => entry(&mut out, true, "ok", a),
+    }
+    out.push(b'}');
+    out.push(b'\n');
+    out
+}
