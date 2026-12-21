@@ -191,7 +191,7 @@ pub fn contours(wide: [Real; 2], f: &dyn Fn(V2) -> (Real, V2), off: &dyn Fn(V2) 
         }
     }
     let mut out = Sections::default();
-    traced(&square, None, &field, square.bounds().grow(s.tol.merge), &mut points, &[], s, &mut out);
+    traced(&square, None, &field, square.bounds().grow(s.tol.merge), &mut points, &[], None, s, &mut out);
     (out.arcs.into_iter().map(|a| Path { curve: a.curve, range: a.range, along: true }).collect(), out.lost)
 }
 

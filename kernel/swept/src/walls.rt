@@ -5,7 +5,7 @@ use crate::Screw;
 use brep::{Body, Made, Parts, Path, Refusal, Use};
 use engine::{Candidates, Oracle, Solid};
 use geom::{Frame, Twist, V3};
-use meet::{hits, slips, Field, Search};
+use meet::{hits, slips, Field, Search, Tail};
 use numeric::Tol;
 use shape::{Curve, Surface, TURN};
 
@@ -18,6 +18,7 @@ pub struct Walls {
     same: Vec<[usize; 2]>,
     pub lies: Vec<[usize; 2]>,
     pub grazes: Vec<[usize; 2]>,
+    pub onward: Vec<([usize; 2], Vec<Tail>)>,
     kin: Vec<usize>,
     pub search: Search,
     /// Of the faces drawn, the first on each surface that is drawn whole.
@@ -53,11 +54,11 @@ impl Drawn {
 
 impl Walls {
     pub fn new(parts: Parts, tol: Tol) -> Walls {
-        Walls { parts, group: Vec::new(), touch: Vec::new(), same: Vec::new(), lies: Vec::new(), grazes: Vec::new(), kin: Vec::new(), search: Search::new(tol), still: Vec::new() }
+        Walls { parts, group: Vec::new(), touch: Vec::new(), same: Vec::new(), lies: Vec::new(), grazes: Vec::new(), onward: Vec::new(), kin: Vec::new(), search: Search::new(tol), still: Vec::new() }
     }
 
     pub fn build(&self, oracle: &Oracle) -> Made<Body> {
-        let c = Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, same: &self.same, lies: &self.lies, grazes: &self.grazes, kin: &self.kin };
+        let c = Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, same: &self.same, lies: &self.lies, grazes: &self.grazes, onward: &self.onward, kin: &self.kin };
         engine::build(&c, self.search.tol, oracle)
     }
 

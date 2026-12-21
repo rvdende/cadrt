@@ -4,7 +4,7 @@ use crate::points::Points;
 use crate::sweep::pairs;
 use brep::{Parts, Path, Region, Side};
 use geom::{Bounds, V3};
-use meet::{grazed, hits, sections, Field, Hits, Search};
+use meet::{grazed, parted, hits, sections, Field, Hits, Search, Tail};
 use shape::Curve;
 use std::collections::{BTreeSet, HashMap};
 
@@ -20,13 +20,15 @@ pub struct Candidates<'a> {
     pub lies: &'a [[usize; 2]],
     /// Edges that lie in faces to which the sheets that end there are tangent all along them.
     pub grazes: &'a [[usize; 2]],
+    /// Faces that go on smoothly into each other along a side, and the places on it where they part and cross from there on.
+    pub onward: &'a [([usize; 2], Vec<Tail>)],
     /// Edges of one kin meet only at their ends. Those past the end of the list have none.
     pub kin: &'a [usize],
 }
 
 impl<'a> Candidates<'a> {
     pub fn new(parts: &'a Parts, group: &'a [usize]) -> Candidates<'a> {
-        Candidates { parts, group, touch: &[], same: &[], lies: &[], grazes: &[], kin: &[] }
+        Candidates { parts, group, touch: &[], same: &[], lies: &[], grazes: &[], onward: &[], kin: &[] }
     }
 }
 
@@ -137,6 +139,13 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
             on[f].extend(lines[e].ends);
         }
     }
+    for (pair, tails) in c.onward {
+        for &(p, _) in tails {
+            let i = points.add(p);
+            on[pair[0]].insert(i);
+            on[pair[1]].insert(i);
+        }
+    }
     let boxes: Vec<Bounds> = regions.iter().map(|r| r.bounds().grow(merge)).collect();
 
     let edge_boxes: Vec<Bounds> = lines.iter().map(|l| l.bounds).collect();
@@ -211,7 +220,8 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
             let mine = |e: usize| lines[e].edge_of.contains(&f);
             c.grazes.iter().filter(|x| x[1] == g && mine(x[0])).map(|x| Path { curve: lines[x[0]].curve.clone(), range: lines[x[0]].range, along: true }).collect()
         };
-        let touching = grazed(a, b, &rims(f, g), &mut known, s).or_else(|| grazed(b, a, &rims(g, f), &mut known, s));
+        let onward = c.onward.iter().find(|x| x.0 == [f, g] || x.0 == [g, f]).map(|x| parted(a, b, &mut known, &both, &x.1, s));
+        let touching = onward.or_else(|| grazed(a, b, &rims(f, g), &mut known, s)).or_else(|| grazed(b, a, &rims(g, f), &mut known, s));
         let found = touching.unwrap_or_else(|| sections(a, b, &mut known, &both, s));
         lost.extend(found.lost);
         let mut number = shared;

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, Tol, TWO, ZERO};
 use numeric::cheb::{self, smooth, Rule};
+use crate::folds::unfolded;
 use crate::walls::Walls;
 use brep::{lost, Body, Made, Path, Refusal, Region, Side};
 use engine::Solid;
 use geom::{v2, Bounds, Frame, V2, V3};
 use make::{cover, sheet, Drive};
-use meet::{contours, laid};
+use meet::{contours, laid, Tail};
 use nurbs::basis::clamped;
 use nurbs::{fit_surface, lift, Patch};
-use shape::{Surface, TURN};
+use shape::{Sheet, Surface, TURN};
 
 /// The degree that these sheets are fitted in: the kernel's own traces are quintics.
 const DEGREE: usize = 5;
@@ -20,6 +21,17 @@ struct Chart<'a> {
     across: [Real; 2],
     spell: [Real; 2],
     at: Box<dyn Fn(Real, Real) -> Option<V3> + Drop + 'a>,
+    /// The way out of the body there, or into it.
+    out: Box<dyn Fn(Real, Real) -> V3 + Drop + 'a>,
+}
+
+/// A face drawn of a chart, which is told by its number and spell, and the middles of its sides.
+#[derive(Drop)]
+struct Drawn {
+    of: (usize, [Real; 2]),
+    part: [[Real; 2]; 2],
+    face: usize,
+    rims: [V3; 4],
 }
 
 /// A part of an edge that does not close, and the body's faces there.
@@ -96,49 +108,56 @@ impl Walls {
             if slid[f] || all[f].is_empty() {
                 continue;
             }
-            let mut drawn: Vec<(usize, Vec<V3>)> = Vec::new();
+            let mut drawn: Vec<Drawn> = Vec::new();
             for &w in &spells {
-                for c in self.charts(&all[f], m, w, rate, size)? {
-                    let Some(s) = self.fitted(&c) else {
+                for (i, c) in self.charts(&all[f], m, w, rate, size)?.iter().enumerate() {
+                    let Some(sheet) = self.fitted(c) else {
                         return Err(Refusal::Unsupported("a face that for a moment slides along itself".to_string()));
                     };
-                    let here = seams.iter().filter(|s| s.1 == f && s.2 == w).map(|s| s.0);
-                    let lies: Vec<usize> = here.filter(|&e| s.off(self.parts.edges[e].mid_point(), None) <= tol.merge).collect();
-                    let mid = [c.across, c.spell].map(|r| HALF * (r[0] + r[1]));
-                    let inside = (c.at)(mid[0], mid[1]).is_some_and(|x| {
-                        let p = m.at(mid[1])[0].inverse().point(x);
-                        all[f].iter().any(|r| r.has(p) != Side::Out)
-                    });
-                    if lies.is_empty() && !inside {
-                        continue;
-                    }
-                    let Some(face) = self.whole(&s, room) else { continue };
-                    // The middles of its sides: the next part of the same sheet has one of them too, and is tangent there.
-                    let rims = [(c.across[0], mid[1]), (c.across[1], mid[1]), (mid[0], c.spell[0]), (mid[0], c.spell[1])];
-                    let rims: Vec<V3> = rims.into_iter().filter_map(|(a, t)| (c.at)(a, t)).collect();
-                    for (d, theirs) in &drawn {
-                        if rims.iter().any(|p| theirs.iter().any(|q| p.dist(*q) <= tol.merge)) {
-                            self.touch.push([*d, face]);
-                        }
-                    }
-                    for e in lies {
-                        let tangent: Vec<usize> = self.lies.iter().filter(|l| l[0] == e && sheets.contains(&l[1])).map(|l| l[1]).collect();
-                        self.touch.extend(tangent.into_iter().map(|d| [d, face]));
-                        self.lies.push([e, face]);
-                    }
-                    // Where the motion starts and where it stops what a face leaves behind is tangent to it.
-                    for (k, t) in [ZERO, ONE].into_iter().enumerate() {
-                        if c.spell[k] != t {
+                    let whole = sheet.s.clone();
+                    let (parts, tails) = unfolded(&sheet, &|q| (c.out)(q.x, q.y), &self.search)?;
+                    for part in parts {
+                        let [across, spell] = part;
+                        let s = Surface::spline(whole.between(across, spell));
+                        let here = seams.iter().filter(|s| s.1 == f && s.2 == w).map(|s| s.0);
+                        let lies: Vec<usize> = here.filter(|&e| s.off(self.parts.edges[e].mid_point(), None) <= tol.merge).collect();
+                        let mid = part.map(|r| HALF * (r[0] + r[1]));
+                        let at = m.at(mid[1])[0].inverse().point(whole.point(mid[0], mid[1]));
+                        if lies.is_empty() && !all[f].iter().any(|r| r.has(at) != Side::Out) {
                             continue;
                         }
-                        let Some(mid) = (c.at)(mid[0], t) else { continue };
-                        let sides: Vec<usize> = self.parts.faces[face].loops.iter().flatten().map(|u| u.edge).collect();
-                        let near = |e: &usize| { let x = &self.parts.edges[*e]; x.curve.point(x.curve.nearest(mid, x.range[0], x.range[1])).dist(mid) <= tol.merge };
-                        if let Some(e) = sides.into_iter().find(near) {
-                            self.grazes.extend((0..on.len()).filter(|&g| on[g] == f).map(|g| [e, k * on.len() + g]));
+                        let Some(face) = self.whole(&s, room) else { continue };
+                        // The middles of its sides: the next part of the same sheet has one of them too, and is tangent there.
+                        let rims = [(across[0], mid[1]), (across[1], mid[1]), (mid[0], spell[0]), (mid[0], spell[1])].map(|(a, t)| whole.point(a, t));
+                        for d in &drawn {
+                            let sits = |q: &V2, r: &[[Real; 2]; 2]| (q.x - r[0][0]) * (q.x - r[0][1]) <= 0.0 && (q.y - r[1][0]) * (q.y - r[1][1]) <= 0.0;
+                            let cut = |q: &V2| d.of == (i, w) && sits(q, &part) && sits(q, &d.part);
+                            let here: Vec<Tail> = tails.iter().filter(|t| cut(&t.0)).map(|t| t.1).collect();
+                            if !here.is_empty() || rims.iter().any(|p| d.rims.iter().any(|q| p.dist(*q) <= tol.merge)) {
+                                self.onward.push(([d.face, face], here));
+                            }
                         }
+                        for e in lies {
+                            let tangent: Vec<usize> = self.lies.iter().filter(|l| l[0] == e && sheets.contains(&l[1])).map(|l| l[1]).collect();
+                            self.touch.extend(tangent.into_iter().map(|d| [d, face]));
+                            self.lies.push([e, face]);
+                        }
+                        // Where the motion starts and where it stops what a face leaves behind is tangent to it.
+                        for (k, t) in [ZERO, ONE].into_iter().enumerate() {
+                            if spell[k] != t {
+                                continue;
+                            }
+                            let sides: Vec<usize> = self.parts.faces[face].loops.iter().flatten().map(|u| u.edge).collect();
+                            let near = |e: &usize| {
+                                let x = &self.parts.edges[*e];
+                                x.curve.point(x.curve.nearest(rims[2 + k], x.range[0], x.range[1])).dist(rims[2 + k]) <= tol.merge
+                            };
+                            if let Some(e) = sides.into_iter().find(near) {
+                                self.grazes.extend((0..on.len()).filter(|&g| on[g] == f).map(|g| [e, k * on.len() + g]));
+                            }
+                        }
+                        drawn.push(Drawn { of: (i, w), part, face, rims });
                     }
-                    drawn.push((face, rims));
                 }
             }
         }
@@ -244,14 +263,14 @@ impl Walls {
     }
 
     /// A sheet through the places of a chart, unless it has none in some of them.
-    fn fitted(&self, c: &Chart) -> Option<Surface> {
+    fn fitted(&self, c: &Chart) -> Option<Sheet> {
         let known = |a: Real| self.search.rule.nodes.iter().all(|&x| (c.at)(a, c.spell[0] + (c.spell[1] - c.spell[0]) * x).is_some());
         if !self.search.rule.nodes.iter().all(|&x| known(c.across[0] + (c.across[1] - c.across[0]) * x)) {
             return None;
         }
         let knots = [clamped(&c.across, DEGREE, 1), clamped(&c.spell, DEGREE, 1)];
         let at = |a: Real, t: Real| lift((c.at)(a, t).unwrap_or(V3::ZERO), 1.0);
-        Some(Surface::spline(fit_surface([DEGREE; 2], knots, [false; 2], self.search.tol.fit, &at)))
+        Some(Sheet::new(fit_surface([DEGREE; 2], knots, [false; 2], self.search.tol.fit, &at)))
     }
 
     /// Where a face slips along itself in a spell.
@@ -286,7 +305,7 @@ impl Walls {
                         let p = f.o - n * (h / (l * l)) + n.cross(f.z) * (a / l);
                         if p.is_finite() { Some(m.at(t)[0].point(p)) } else { None }
                     };
-                    out.push(Chart { across: [-far, far], spell: part, at: Box::new(at) });
+                    out.push(Chart { across: [-far, far], spell: part, at: Box::new(at), out: Box::new(move |_, t| m.at(t)[0].vector(f.z)) });
                 }
             }
             Surface::Sphere { f, r } => {
@@ -305,13 +324,16 @@ impl Walls {
                         continue;
                     }
                     for across in [[ZERO, PI], [PI, TURN]] {
-                        let at = move |a: Real, t: Real| {
+                        let toward = move |a: Real, t: Real| {
                             let z = way(t);
                             let x = k.cross(z).unit();
-                            let p = o + (x * a.cos() + z.cross(x) * a.sin()) * r;
+                            x * a.cos() + z.cross(x) * a.sin()
+                        };
+                        let at = move |a: Real, t: Real| {
+                            let p = o + toward(a, t) * r;
                             if p.is_finite() { Some(m.at(t)[0].point(p)) } else { None }
                         };
-                        out.push(Chart { across, spell: [a, b], at: Box::new(at) });
+                        out.push(Chart { across, spell: [a, b], at: Box::new(at), out: Box::new(move |a, t| m.at(t)[0].vector(toward(a, t))) });
                     }
                 }
             }
@@ -325,12 +347,15 @@ impl Walls {
                 let across = if major.is_some() { halves(us, us[1] - us[0] > PI) } else { vec![vs] };
                 for across in across {
                     for side in [ONE, -ONE] {
-                        let at = move |a: Real, t: Real| {
+                        let toward = move |a: Real, t: Real| {
                             let (c, along) = spine(a);
-                            let n = along.cross(m.twist(t)[0].at(c)).unit();
-                            if n.is_finite() { Some(m.at(t)[0].point(c + n * (r * side))) } else { None }
+                            along.cross(m.twist(t)[0].at(c)).unit()
                         };
-                        out.push(Chart { across, spell: w, at: Box::new(at) });
+                        let at = move |a: Real, t: Real| {
+                            let n = toward(a, t);
+                            if n.is_finite() { Some(m.at(t)[0].point(spine(a).0 + n * (r * side))) } else { None }
+                        };
+                        out.push(Chart { across, spell: w, at: Box::new(at), out: Box::new(move |a, t| m.at(t)[0].vector(toward(a, t))) });
                     }
                 }
             }

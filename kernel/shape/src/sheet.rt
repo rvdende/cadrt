@@ -19,6 +19,8 @@ pub struct Sheet {
 #[derive(Drop)]
 struct Cell {
     middle: V2,
+    /// The piece, where the surface may fold in it.
+    folded: Option<BSurface>,
     bounds: Bounds,
     frame: Frame,
     within: Bounds,
@@ -81,6 +83,16 @@ impl Sheet {
             }
         };
         v2(fix(q.x, 0), fix(q.y, 1))
+    }
+
+    /// How long the line through the middle of it is, each way.
+    pub fn long(&self) -> [Real; 2] {
+        [0, 1].map(|way| {
+            let [a, b] = self.s.range(1 - way);
+            let c = self.s.iso(way, HALF * (a + b));
+            let r = c.range();
+            crate::Curve::spline(c).length(r[0], r[1])
+        })
     }
 
     pub fn patch(&self, u: Real, v: Real, order: usize) -> Patch {
@@ -197,15 +209,66 @@ impl Sheet {
             if c.within.dist2(c.frame.local(p)) >= best.1 * best.1 {
                 continue;
             }
-            let found = self.foot(p, c.middle);
-            if found.1 < best.1 {
-                best = found;
-                if numeric::negligible(best.1, p.largest()) {
-                    break;
+            match &c.folded {
+                Some(s) => {
+                    let before = best.1;
+                    self.about_fold(p, s, &mut best);
+                    if best.1 < before {
+                        let found = self.foot(p, best.0);
+                        if found.1 < best.1 {
+                            best = found;
+                        }
+                    }
                 }
+                None => {
+                    let found = self.foot(p, c.middle);
+                    if found.1 < best.1 {
+                        best = found;
+                    }
+                }
+            }
+            if numeric::negligible(best.1, p.largest()) {
+                break;
             }
         }
         best
+    }
+
+    /// The nearest place of a piece in which the surface folds. A point near that has a foot on either side of it, and
+    /// Newton's method goes to the right one from no farther than about as far as that is from the fold: quartered toward the
+    /// fold, the piece has a part like that about each.
+    fn about_fold(&self, p: V3, piece: &BSurface, best: &mut (V2, Real)) {
+        let (u, v) = (piece.range(0), piece.range(1));
+        let (middle, frame, within) = laid(piece);
+        let flat = if within.is_empty() { ZERO } else { within.dist2(frame.local(p)) };
+        let least = flat.max(piece.bounds(u, v).dist2(p)).sqrt();
+        let here = piece.point(middle.x, middle.y).dist(p);
+        if here < best.1 {
+            *best = (middle, here);
+        }
+        if least >= best.1 || numeric::negligible(best.1, p.largest()) {
+            return;
+        }
+        // What is nearer by less than points are told apart by is as good. A piece closes in on its middle, so it comes to that.
+        let ends = best.1 - least <= self.close;
+        if ends || !folds(piece, &frame) {
+            let found = self.foot(p, middle);
+            if found.1 < best.1 {
+                *best = found;
+            }
+            return;
+        }
+        let mut parts = Vec::with_capacity(4);
+        for a in [[u[0], middle.x], [middle.x, u[1]]] {
+            for b in [[v[0], middle.y], [middle.y, v[1]]] {
+                let part = piece.between(a, b);
+                parts.push((part.bounds(a, b).dist2(p), part));
+            }
+        }
+        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, part) in parts {
+            self.about_fold(p, &part, best);
+        }
     }
 
     pub fn poles_at(&self, p: V3, close: Real) -> Vec<Pole> {
@@ -253,7 +316,7 @@ fn pole(s: &BSurface, way: usize, end: usize, close: Real) -> Option<V3> {
 
 /// Cells whose control polygons turn no more than a drawn chord's arc, but none smaller than the drawing: about a pole the
 /// direction turns at every scale. Newton's method from a cell's middle finds the one foot it has of any point nearer than
-/// the surface's radius.
+/// the surface's radius, unless the surface folds in it.
 fn divide(s: &BSurface, smallest: Real, close: Real, out: &mut Vec<Cell>) {
     let (u, v) = (s.range(0), s.range(1));
     let bounds = s.bounds(u, v);
@@ -270,11 +333,43 @@ fn divide(s: &BSurface, smallest: Real, close: Real, out: &mut Vec<Cell>) {
         }
         return;
     }
+    let (middle, frame, within) = laid(s);
+    let folded = if folds(s, &frame) { Some(s.clone()) } else { None };
+    out.push(Cell { middle, folded, bounds, frame, within });
+}
+
+/// The middle of a piece, a frame along it there, and the box in that about it; none where it has no normal.
+fn laid(s: &BSurface) -> (V2, Frame, Bounds) {
+    let (u, v) = (s.range(0), s.range(1));
     let middle = v2(HALF * (u[0] + u[1]), HALF * (v[0] + v[1]));
     let j = s.patch(middle.x, middle.y, 1);
     let frame = Frame::toward(j.p, j.u.cross(j.v), j.u);
     let within = s.points.iter().fold(Bounds::EMPTY, |b, h| b.with(frame.local(nurbs::drop(*h))));
-    out.push(Cell { middle, bounds, frame, within });
+    (middle, frame, if frame.z.is_finite() && frame.x.is_finite() { within } else { Bounds::EMPTY })
+}
+
+/// Whether the surface may turn over in a piece as its normal at the middle sees it: not where each leg of the net one way
+/// turns the same way about that to each leg the other way, as the derivatives are sums of the legs with weights above nought.
+fn folds(s: &BSurface, f: &Frame) -> bool {
+    let [n, m] = s.size;
+    let at = |i: usize, j: usize| {
+        let p = f.local(nurbs::drop(s.points[i * m + j]));
+        v2(p.x, p.y)
+    };
+    let mut legs: [Vec<V2>; 2] = [Vec::new(), Vec::new()];
+    for i in 0..n {
+        for j in 0..m {
+            if i > 0 {
+                legs[0].push(at(i, j) - at(i - 1, j));
+            }
+            if j > 0 {
+                legs[1].push(at(i, j) - at(i, j - 1));
+            }
+        }
+    }
+    let most = |l: &Vec<V2>| l.iter().map(|d| d.norm()).fold(ZERO, |a, b| a.max(b));
+    let least = -numeric::tol::noise(most(&legs[0]) * most(&legs[1]));
+    legs[0].iter().any(|a| legs[1].iter().any(|b| !(a.cross(*b) >= least)))
 }
 
 fn turning(s: &BSurface, way: usize, close: Real) -> Real {

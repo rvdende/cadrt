@@ -224,7 +224,7 @@ impl Region {
         let mut c = [v2(0.0, 0.0); TERMS];
         for i in 0..TERMS {
             let x = (PI * (real(i) + HALF) / real(TERMS)).cos();
-            let y = self.place(curve.point(t[0] + (t[1] - t[0]) * (HALF + HALF * x)));
+            let y = self.placed(curve.point(t[0] + (t[1] - t[0]) * (HALF + HALF * x)), a.lerp(b, HALF + HALF * x));
             let mut now = [ONE, x];
             for k in 0..TERMS {
                 c[k] = c[k] + y * (now[0] * TWO / real(TERMS));
@@ -245,6 +245,11 @@ impl Region {
 
     pub fn place(&self, p: V3) -> V2 {
         self.chart.of(self.chart.surface.invert(p, None))
+    }
+
+    /// The same, sought from near `guess` first: beside a fold a surface has other places about as near.
+    fn placed(&self, p: V3, guess: V2) -> V2 {
+        self.chart.of(self.chart.surface.invert(p, Some(self.chart.back(guess))))
     }
 
     pub fn params(&self, x: V2) -> V2 {
@@ -296,9 +301,18 @@ impl Region {
         if !(apart > ZERO) || (s.t[1] - s.t[0]).abs() <= (range[1] - range[0]) * PART || s.stray <= noise(s.a.norm() + s.b.norm()) {
             return None;
         }
-        let m = self.place(curve.point(mid));
+        let m = self.placed(curve.point(mid), s.a.lerp(s.b, HALF));
         let path = s.path?;
-        Some([self.step(s.ring, path, [s.t[0], mid], s.a, m), self.step(s.ring, path, [mid, s.t[1]], m, s.b)])
+        let [a, b] = [self.step(s.ring, path, [s.t[0], mid], s.a, m), self.step(s.ring, path, [mid, s.t[1]], m, s.b)];
+        // Where a sheet has others of its places as near as it is told, what is known of the parameters ends. A stretch so
+        // short is straight as far as that tells, so that a half of it would be clearer by far were there more to know.
+        if let Surface::Spline(sheet) = &self.chart.surface {
+            let short = curve.point(s.t[0]).dist2(curve.point(s.t[1])) <= sheet.close() * sheet.bounds.diagonal();
+            if short && a.stray.min(b.stray) > HALF * s.stray {
+                return None;
+            }
+        }
+        Some([a, b])
     }
 
     /// Whether a loop runs round what it encloses with that on its left. `slit` tells which of its paths it also runs
@@ -310,9 +324,16 @@ impl Region {
         loop {
             let sum: Real = steps.iter().map(|s| HALF * (s.a - o).cross(s.b - o)).fold(ZERO, |a, b| a + b);
             // Between a stretch and its chord there is no more than there is this near the chord on one side of it.
-            let miss: Real = steps.iter().map(|s| s.stray * (s.a.dist(s.b) + TWO * s.stray)).fold(ZERO, |a, b| a + b);
-            let halves: Vec<Step> = steps.iter().flat_map(|s| self.halves(s).map_or(vec![*s], |h| h.to_vec())).collect();
-            if sum.abs() > miss || halves.len() == steps.len() {
+            let missed = |s: &Step| s.stray * (s.a.dist(s.b) + TWO * s.stray);
+            let miss = steps.iter().map(missed).fold(ZERO, |a, b| a + b);
+            if sum.abs() > miss {
+                return (sum > 0.0) != self.flip;
+            }
+            // No more than their share of what has to go is left with those that are kept as they are.
+            let share = HALF * sum.abs().max(HALF * miss) / real(steps.len());
+            let finer = |s: &Step| if missed(s) > share { self.halves(s) } else { None };
+            let halves: Vec<Step> = steps.iter().flat_map(|s| finer(s).map_or(vec![*s], |h| h.to_vec())).collect();
+            if halves.len() == steps.len() {
                 return (sum > 0.0) != self.flip;
             }
             steps = halves;
@@ -444,12 +465,19 @@ impl Region {
             let p = self.surface.point(best.1);
             let Some((d, [i, j], t)) = self.nearest_edge(p) else { return best };
             let x = p + (p - self.loops[i][j].curve.point(t));
-            let q = self.surface.invert(x, Some(best.1));
+            let q = match &self.surface {
+                Surface::Spline(s) => s.foot(x, best.1).0,
+                s => s.invert(x, Some(best.1)),
+            };
             let there = self.nearest_edge(self.surface.point(q)).map_or(ZERO, |e| e.0);
             if !(there > d) || self.side(self.chart.of(q)) != Side::In {
                 return best;
             }
             best = (there, q);
+            // Away from one edge alone it is twice as far each time: where it is not nearly, others are about as near.
+            if there < d * (ONE + HALF) {
+                return best;
+            }
         }
         best
     }

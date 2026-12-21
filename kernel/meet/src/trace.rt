@@ -223,7 +223,7 @@ impl<'a> Pair<'a> {
 
     /// The curve at a crossing, the way of `d`, if there is any of it beside: a third of the digits away, where what
     /// rounding does and what the distance does are alike. How it bends the normals do not tell there.
-    fn limit(&self, x: V3, d: V3) -> Option<Jet> {
+    pub fn limit(&self, x: V3, d: V3) -> Option<Jet> {
         let beside = self.onto(x + d * (self.size * EPSILON.cbrt()))?;
         self.jet(beside, d).map(|_| Jet { x, t: d, k: None })
     }

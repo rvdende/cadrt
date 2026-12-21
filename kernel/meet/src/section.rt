@@ -42,7 +42,19 @@ pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, both: &[Path], s: 
         }
         return out;
     }
-    traced(a, Some(b), &|| Field::of(&b.surface), within, points, both, s, &mut out);
+    traced(a, Some(b), &|| Field::of(&b.surface), within, points, both, None, s, &mut out);
+    out
+}
+
+/// A place where a sheet that goes on smoothly begins to pass through itself, and the way that the crossing leaves it.
+pub type Tail = (V3, V3);
+
+/// What two faces share that go on smoothly into each other along a side, but for that. Past it either is the other, so that
+/// no gap between them tells a crossing: those are followed from the tails on it and from the points known.
+pub fn parted(a: &Region, b: &Region, points: &mut Vec<V3>, both: &[Path], tails: &[Tail], s: &Search) -> Sections {
+    let within = overlap(&a.bounds().grow(s.tol.merge), &b.bounds().grow(s.tol.merge));
+    let mut out = Sections::default();
+    traced(a, Some(b), &|| Field::of(&b.surface), within, points, both, Some(tails), s, &mut out);
     out
 }
 
@@ -62,7 +74,7 @@ pub fn slips(a: &Region, way: &Twist, rate: Real, points: &mut Vec<V3>, s: &Sear
         }
         return out;
     }
-    traced(a, None, &|| Field::slip(&a.surface, *way, rate), within, points, &[], s, &mut out);
+    traced(a, None, &|| Field::slip(&a.surface, *way, rate), within, points, &[], None, s, &mut out);
     out
 }
 
@@ -117,12 +129,14 @@ pub fn traced<'a>(
     within: Bounds,
     points: &mut Vec<V3>,
     both: &[Path],
+    onward: Option<&[Tail]>,
     s: &Search,
     out: &mut Sections,
 ) {
     let near = |x: V3| near_in(a, x, s) && b.map_or(true, |b| near_in(b, x, s));
-    let shared = overlaps(a, &field(), &within, s);
-    let theirs = b.map_or(Vec::new(), |b| rims(&b.surface, &overlaps(b, &Field::of(&a.surface), &within, s)));
+    let apart = onward.is_none();
+    let shared = if apart { overlaps(a, &field(), &within, s) } else { Vec::new() };
+    let theirs = b.filter(|_| apart).map_or(Vec::new(), |b| rims(&b.surface, &overlaps(b, &Field::of(&a.surface), &within, s)));
     for c in rims(&a.surface, &shared).into_iter().chain(theirs) {
         for p in c.range().unwrap_or_default().map(|t| c.point(t)) {
             if near(p) && !points.iter().any(|&q| s.same(p, q)) {
@@ -145,7 +159,8 @@ pub fn traced<'a>(
         })
     };
     let mut seeds = Vec::new();
-    for x in starts(a, &field(), &within, &shared, s) {
+    let begun = if apart { starts(a, &field(), &within, &shared, s) } else { Vec::new() };
+    for x in begun {
         match pair.touching(x) {
             Some(c) => {
                 if !pair.crossing(&c).is_empty() && !points.iter().any(|&p| s.same(p, c.x)) && near(c.x) && !beside(c.x) {
@@ -174,7 +189,11 @@ pub fn traced<'a>(
         })
     };
     let new = |j: &Jet| pair.onto(j.x + j.t * clear).map_or(true, |x| !known(x) && !(beside(x) && sets_out(j)));
-    let ways: Vec<Vec<Jet>> = points.iter().map(|&p| pair.leaving(p).into_iter().filter(&new).collect()).collect();
+    let leaving = |p: V3| match onward.unwrap_or(&[]).iter().find(|t| s.same(t.0, p)) {
+        Some(&(x, way)) => pair.limit(x, way).into_iter().collect(),
+        None => pair.leaving(p).into_iter().filter(&new).collect(),
+    };
+    let ways: Vec<Vec<Jet>> = points.iter().map(|&p| leaving(p)).collect();
     let mut done: Vec<[usize; 2]> = Vec::new();
     let mut seen: Vec<Arc> = Vec::new();
     for i in 0..points.len() {
