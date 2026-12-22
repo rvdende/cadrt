@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, Real, Tol, INFINITY};
+use crate::Solid;
+use brep::{Body, Edge, Face, Made, Parts, Refusal, Use};
+use geom::V3;
+use shape::{Curve, Surface};
+use std::collections::BTreeMap;
+
+/// Loose faces as one solid: corners within `within` of each other are one, as are edges between them that keep that
+/// close, and faces turn so that each edge runs both ways and the solid is inside.
+pub fn stitch(parts: Parts, within: Real) -> Made<Body> {
+    let mut joined = mend(parts, within)?;
+    turn_alike(&mut joined.faces)?;
+    let body = joined.body()?;
+    let tol = body.tol();
+    outward(body, tol)
+}
+
+/// Faces whose corners within `within` of each other are one, as are the edges between them that keep that close. Each
+/// corner is put where its faces meet, and a straight edge runs straight between its corners.
+pub fn mend(parts: Parts, within: Real) -> Made<Parts> {
+    let all = parts.vertices.iter().fold(geom::Bounds::EMPTY, |b, &p| b.with(p));
+    let tol = Tol::of(all.diagonal(), all.reach());
+    let corner = corners(&parts.vertices, within);
+    let mut uses: Vec<Vec<usize>> = vec![Vec::new(); parts.edges.len()];
+    for (i, f) in parts.faces.iter().enumerate() {
+        for u in f.loops.iter().flatten() {
+            uses[u.edge].push(i);
+        }
+    }
+    let mut by_ends: BTreeMap<[usize; 2], Vec<usize>> = BTreeMap::new();
+    let mut faces_at: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (e, edge) in parts.edges.iter().enumerate() {
+        if !uses[e].is_empty() {
+            let [a, b] = edge.ends.map(|v| corner[v]);
+            by_ends.entry([a.min(b), a.max(b)]).or_default().push(e);
+            for c in [a, b] {
+                faces_at.entry(c).or_default().extend(uses[e].iter().copied());
+            }
+        }
+    }
+    let mut members: BTreeMap<usize, Vec<V3>> = BTreeMap::new();
+    for (v, &c) in corner.iter().enumerate() {
+        members.entry(c).or_default().push(parts.vertices[v]);
+    }
+    let mut out = Parts::new();
+    let mut new_vertex: BTreeMap<usize, usize> = BTreeMap::new();
+    for (c, points) in &members {
+        let mean = points.iter().fold(V3::ZERO, |s, &p| s + p) / Real::new(points.len() as f64);
+        let mut faces = faces_at.remove(c).unwrap_or_default();
+        faces.sort_unstable();
+        faces.dedup();
+        let surfaces: Vec<&Surface> = faces.into_iter().map(|f| &parts.faces[f].surface).collect();
+        new_vertex.insert(*c, out.vertex(meet(mean, &surfaces, tol)));
+    }
+    let mut renamed: BTreeMap<usize, Use> = BTreeMap::new();
+    for (&[a, b], edges) in &by_ends {
+        let mut left: Vec<usize> = edges.clone();
+        while let Some(first) = left.first().copied() {
+            let group: Vec<usize> = left.iter().copied().filter(|&e| e == first || alike(&parts.edges[first], &parts.edges[e], within)).collect();
+            left.retain(|e| !group.contains(e));
+            let count: usize = group.iter().map(|&e| uses[e].len()).sum();
+            let rep = &parts.edges[first];
+            if count != 2 {
+                let what = if count < 2 { "leave an edge open" } else { "meet more than two at an edge" };
+                return Err(Refusal::Invalid(format!("the faces {what} near {}", brep::place(rep.mid_point()))));
+            }
+            let ends = rep.ends.map(|v| new_vertex[&corner[v]]);
+            let at = ends.map(|v| out.vertices[v]);
+            let (curve, range) = match &rep.curve {
+                Curve::Line { .. } if a != b => Curve::segment(at[0], at[1]),
+                c => (c.clone(), refit(rep, at)),
+            };
+            let made = out.edge(curve, range, ends);
+            for &e in &group {
+                renamed.insert(e, Use { edge: made, along: same_way(rep, &parts.edges[e], &corner) });
+            }
+        }
+    }
+    for f in parts.faces {
+        let loops = f.loops.iter().map(|l| l.iter().map(|u| Use { along: u.along == renamed[&u.edge].along, ..renamed[&u.edge] }).collect()).collect();
+        out.face(f.surface, f.flip, loops);
+    }
+    Ok(out)
+}
+
+fn corners(points: &[V3], within: Real) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..points.len()).collect();
+    order.sort_by(|&a, &b| points[a].x.total_cmp(&points[b].x));
+    let mut root: Vec<usize> = (0..points.len()).collect();
+    for (i, &a) in order.iter().enumerate() {
+        for &b in order[i + 1..].iter().take_while(|&&b| points[b].x - points[a].x <= within) {
+            if points[a].dist(points[b]) <= within {
+                let (x, y) = (find(&mut root, a), find(&mut root, b));
+                root[x.max(y)] = x.min(y);
+            }
+        }
+    }
+    (0..points.len()).map(|i| find(&mut root, i)).collect()
+}
+
+fn find(root: &mut [usize], mut i: usize) -> usize {
+    while root[i] != i {
+        root[i] = root[root[i]];
+        i = root[i];
+    }
+    i
+}
+
+/// The point nearest all the surfaces, by projecting onto each in turn until a round moves it no more than they can
+/// tell apart, or no less than the last.
+fn meet(start: V3, surfaces: &[&Surface], tol: Tol) -> V3 {
+    let mut p = start;
+    let mut last = INFINITY;
+    loop {
+        let q = surfaces.iter().fold(p, |p, s| s.point(s.invert(p, None)));
+        let moved = q.dist(p);
+        p = q;
+        if moved <= tol.fit || moved >= last {
+            return p;
+        }
+        last = moved;
+    }
+}
+
+fn alike(a: &Edge, b: &Edge, within: Real) -> bool {
+    let near = |x: &Edge, p: V3| x.at(x.curve.nearest(p, x.range[0], x.range[1])).dist(p) <= within;
+    near(b, a.mid_point()) && near(a, b.mid_point())
+}
+
+fn same_way(a: &Edge, b: &Edge, corner: &[usize]) -> bool {
+    let (x, y) = (a.ends.map(|v| corner[v]), b.ends.map(|v| corner[v]));
+    if x[0] != x[1] {
+        return x == y;
+    }
+    let t = b.curve.nearest(a.mid_point(), b.range[0], b.range[1]);
+    a.curve.tangent(a.mid()).dot(b.curve.tangent(t)) > 0.0
+}
+
+fn refit(e: &Edge, at: [V3; 2]) -> [Real; 2] {
+    if e.curve.period().is_none() {
+        return at.map(|p| e.curve.nearest(p, e.range[0], e.range[1]));
+    }
+    let start = shape::near(e.curve.nearest_whole(at[0]), e.range[0]);
+    [start, shape::near(e.curve.nearest_whole(at[1]), start + e.range[1] - e.range[0])]
+}
+
+/// Faces turned so that the two that share an edge run it opposite ways, or nothing where no turning does that.
+fn turn_alike(faces: &mut [Face]) -> Made<()> {
+    let mut by_edge: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
+    for (i, f) in faces.iter().enumerate() {
+        for u in f.loops.iter().flatten() {
+            by_edge.entry(u.edge).or_default().push((i, u.along));
+        }
+    }
+    let mut turned: Vec<Option<bool>> = vec![None; faces.len()];
+    for start in 0..faces.len() {
+        if turned[start].is_some() {
+            continue;
+        }
+        turned[start] = Some(false);
+        let mut todo = vec![start];
+        while let Some(i) = todo.pop() {
+            for u in faces[i].loops.iter().flatten() {
+                for &(j, along) in &by_edge[&u.edge] {
+                    if j == i && along == u.along {
+                        continue;
+                    }
+                    let want = (turned[i] == Some(true)) != (along == u.along);
+                    match turned[j] {
+                        None => {
+                            turned[j] = Some(want);
+                            todo.push(j);
+                        }
+                        Some(t) if t != want => {
+                            return Err(Refusal::Invalid("the faces cannot all be turned one way".to_string()));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    for (f, t) in faces.iter_mut().zip(turned) {
+        if t == Some(true) {
+            f.flip = !f.flip;
+            for l in f.loops.iter_mut() {
+                l.reverse();
+                for u in l.iter_mut() {
+                    u.along = !u.along;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Each shell turned to face away from what it bounds, and inward where it is inside an odd number of others.
+fn outward(body: Body, tol: Tol) -> Made<Body> {
+    let shells = body.shells();
+    let alone = |s: &[usize]| {
+        let mut p = Parts { vertices: body.vertices().to_vec(), edges: body.edges().to_vec(), faces: Vec::new() };
+        p.faces.extend(s.iter().map(|&f| body.faces()[f].clone()));
+        p.body()
+    };
+    let mut solids = Vec::new();
+    for s in &shells {
+        let b = alone(s)?;
+        let b = match Solid::new(&b, tol).bounded() {
+            Some(true) => b,
+            Some(false) => b.reversed(),
+            None => return Err(Refusal::Failed("cannot tell which side of the faces is inside".to_string())),
+        };
+        solids.push(b);
+    }
+    let mut parts = Parts::new();
+    for (i, s) in shells.iter().enumerate() {
+        let r = body.region(s[0]);
+        let p = r.surface.point(r.inner());
+        let around = solids.iter().enumerate().filter(|&(j, b)| j != i && Solid::new(b, tol).holds(p) == Some(true)).count();
+        parts.add(&(if around % 2 == 1 { solids[i].reversed() } else { solids[i].clone() }).parts(&(0..solids[i].faces().len()).collect::<Vec<_>>()));
+    }
+    Ok(parts.body()?)
+}

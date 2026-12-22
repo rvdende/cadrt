@@ -51,6 +51,9 @@ pub trait Elementary: Copy {
     fn rem_euclid(self, other: Real) -> Real;
     fn hypot(self, other: Real) -> Real;
     fn cbrt(self) -> Real;
+    fn cosh(self) -> Real;
+    fn sinh(self) -> Real;
+    fn asinh(self) -> Real;
     fn powi(self, exponent: i32) -> Real;
     fn powf(self, exponent: Real) -> Real;
     fn signum(self) -> Real;
@@ -109,6 +112,18 @@ impl Elementary for Real {
 
     fn cbrt(self) -> Real {
         Real::new(plain(self).cbrt())
+    }
+
+    fn cosh(self) -> Real {
+        Real::new(plain(self).cosh())
+    }
+
+    fn sinh(self) -> Real {
+        Real::new(plain(self).sinh())
+    }
+
+    fn asinh(self) -> Real {
+        Real::new(plain(self).asinh())
     }
 
     fn powi(self, exponent: i32) -> Real {

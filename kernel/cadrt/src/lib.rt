@@ -346,7 +346,7 @@ impl call::Kernel for Cadrt {
             "union_all", "difference_all", "fillet", "fillet_conic", "chamfer", "chamfer_two", "chamfer_distances", "offset",
             "offset_faces", "delete_faces", "move_faces", "shell", "draft", "transform", "affine", "volume", "area", "classify",
             "centroid", "inertia", "write_step", "loft", "loft_through", "sweep", "sweep_path", "slab", "thicken", "closest",
-            "normal", "curvature", "bounding_box", "split", "section_area", "section",
+            "normal", "curvature", "bounding_box", "split", "section_area", "section", "read_step", "sew",
         ];
         About {
             name: "cadrt".to_string(),
@@ -479,8 +479,16 @@ impl call::Kernel for Cadrt {
         Ok((ours(engine::common(&[s, &half]))?, ours(engine::cut(s, &[&half]))?))
     }
 
-    fn read(&mut self, _read: &Read) -> Result<Body, Refusal> {
-        unsupported("reading STEP")
+    fn read(&mut self, read: &Read) -> Result<Body, Refusal> {
+        match read {
+            Read::Step { text } => ours(step::read(text)),
+            Read::Sew { text, tolerance } => {
+                if !(*tolerance >= 0.0) {
+                    return Err(refusal(Kind::Invalid, "a sewing tolerance that is not a length"));
+                }
+                ours(engine::stitch(ours(step::faces(text))?, r(*tolerance)))
+            }
+        }
     }
 
     fn ask(&mut self, s: &Body, a: &Ask) -> Result<Answer, Refusal> {

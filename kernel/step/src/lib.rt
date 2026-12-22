@@ -3,7 +3,10 @@
 #![targets("x86_64-linux")]
 
 mod lumps;
+mod part21;
+mod read;
 mod write;
 
 pub use lumps::{lumps, Lump};
+pub use read::{faces, read};
 pub use write::write;

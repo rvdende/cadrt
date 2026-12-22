@@ -1,0 +1,865 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{Elementary, Real, Tol, ONE, ZERO};
+use crate::part21::{parse, Instances, Record, Value};
+use brep::{Body, Made, Parts, Path, Refusal, Use};
+use geom::{v3, Affine, Bounds, Frame, V3};
+use nurbs::{lift, BCurve, BSurface, H};
+use shape::{Curve, Surface, TURN};
+use std::collections::HashMap;
+
+#[derive(Drop)]
+struct Reader {
+    file: Instances,
+    length: Real,
+    angle: Real,
+    parts: Parts,
+    merge: Real,
+    within: Real,
+    vertices: HashMap<usize, usize>,
+    edges: HashMap<usize, Option<(usize, bool)>>,
+}
+
+fn broken<T>(why: &str) -> Made<T> {
+    Err(Refusal::Invalid(format!("the file {why}")))
+}
+
+fn arg(r: &Record, i: usize) -> Made<&Value> {
+    match r.args.get(i) {
+        Some(v) => Ok(v),
+        None => broken(&format!("has a {} with too few fields", r.name)),
+    }
+}
+
+fn some<T>(x: Option<T>, why: &str) -> Made<T> {
+    match x {
+        Some(x) => Ok(x),
+        None => broken(why),
+    }
+}
+
+/// The parts of a metre or a radian that SI's prefixes name.
+fn prefix(p: Option<&str>) -> Real {
+    let e: i32 = match p {
+        Some("EXA") => 18,
+        Some("PETA") => 15,
+        Some("TERA") => 12,
+        Some("GIGA") => 9,
+        Some("MEGA") => 6,
+        Some("KILO") => 3,
+        Some("HECTO") => 2,
+        Some("DECA") => 1,
+        Some("DECI") => -1,
+        Some("CENTI") => -2,
+        Some("MILLI") => -3,
+        Some("MICRO") => -6,
+        Some("NANO") => -9,
+        Some("PICO") => -12,
+        _ => 0,
+    };
+    Real::new(10f64.powi(e))
+}
+
+pub fn read(text: &str) -> Made<Body> {
+    let mut r = Reader::new(text)?;
+    let mut solids = Vec::new();
+    for name in ["MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS", "FACETED_BREP", "TESSELLATED_SOLID"] {
+        solids.extend(r.file.named(name));
+    }
+    solids.sort_unstable();
+    if solids.is_empty() {
+        return broken("holds no solid");
+    }
+    let links = r.links()?;
+    let mut bodies = Vec::new();
+    for s in solids {
+        let rec = some(r.file.first(s), "has a solid that is not one entity")?.clone();
+        if rec.name == "TESSELLATED_SOLID" {
+            r.tessellated(&rec)?;
+        } else {
+            let outer = some(arg(&rec, 1)?.id(), "has a solid with no shell")?;
+            r.shell(outer, false)?;
+            if rec.name == "BREP_WITH_VOIDS" {
+                for v in some(arg(&rec, 2)?.ids(), "has voids that are not a list")? {
+                    r.shell(v, false)?;
+                }
+            }
+        }
+        r.vertices.clear();
+        r.edges.clear();
+        let body = engine::mend(std::mem::replace(&mut r.parts, Parts::new()), r.within)?.body()?;
+        let mut places = Vec::new();
+        for rep in r.holding(s) {
+            places.extend(placements(rep, &links, &mut Vec::new()));
+        }
+        if places.is_empty() {
+            places.push(Affine::IDENTITY);
+        }
+        bodies.extend(places.iter().map(|a| body.moved(a)));
+    }
+    let body = Body::together(&bodies.iter().collect::<Vec<_>>());
+    if crate::lumps(&body).is_none() {
+        return broken("has a void that is in no solid");
+    }
+    Ok(body)
+}
+
+/// A representation placed in another: the one placed, the one it is placed in, and the map between them, or nothing
+/// where the two are one.
+#[derive(Clone, Copy)]
+struct Link {
+    child: usize,
+    parent: usize,
+    map: Option<Affine>,
+}
+
+/// Where a representation's items are in the world: once for each way up through what places it.
+fn placements(rep: usize, links: &[Link], seen: &mut Vec<usize>) -> Vec<Affine> {
+    if seen.contains(&rep) {
+        return Vec::new();
+    }
+    seen.push(rep);
+    let mut out = Vec::new();
+    for l in links {
+        match l.map {
+            Some(map) if l.child == rep => {
+                let above = placements(l.parent, links, &mut seen.clone());
+                let above = if above.is_empty() { vec![Affine::IDENTITY] } else { above };
+                out.extend(above.iter().map(|a| a.after(&map)));
+            }
+            None if l.child == rep => out.extend(placements(l.parent, links, seen)),
+            None if l.parent == rep => out.extend(placements(l.child, links, seen)),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn faces(text: &str) -> Made<Parts> {
+    let mut r = Reader::new(text)?;
+    let mut all = r.file.named("ADVANCED_FACE");
+    all.extend(r.file.named("FACE_SURFACE"));
+    all.sort_unstable();
+    for f in all {
+        r.face(f, false)?;
+    }
+    Ok(r.parts)
+}
+
+impl Reader {
+    fn new(text: &str) -> Made<Reader> {
+        let file = some(parse(text), "is not in the exchange structure of ISO 10303-21")?;
+        let mut r = Reader { file, length: ONE, angle: ONE, parts: Parts::new(), merge: ZERO, within: ZERO, vertices: HashMap::new(), edges: HashMap::new() };
+        if let Some(&c) = r.file.named("GLOBAL_UNIT_ASSIGNED_CONTEXT").first() {
+            let units = r.file.get(c, "GLOBAL_UNIT_ASSIGNED_CONTEXT").and_then(|x| x.args.first()).and_then(|v| v.ids()).unwrap_or_default();
+            for u in units {
+                let records = r.file.all.get(&u).cloned().unwrap_or_default();
+                let scale = r.unit(u)?;
+                if records.iter().any(|x| x.name == "LENGTH_UNIT") {
+                    r.length = scale;
+                }
+                if records.iter().any(|x| x.name == "PLANE_ANGLE_UNIT") {
+                    r.angle = scale;
+                }
+            }
+        }
+        let mut all = Bounds::EMPTY;
+        for p in r.file.named("CARTESIAN_POINT") {
+            all = all.with(r.point(p)?);
+        }
+        r.merge = Tol::of(all.diagonal(), all.reach()).merge;
+        r.within = r.merge;
+        for u in r.file.named("UNCERTAINTY_MEASURE_WITH_UNIT") {
+            let m = r.record(u)?;
+            let of = r.reference(m, 1)?;
+            if r.file.get(of, "LENGTH_UNIT").is_some() {
+                r.within = r.within.max(r.number(m, 0)? * r.unit(of)?);
+            }
+        }
+        Ok(r)
+    }
+
+    /// A unit in millimetres for a length and in radians for an angle.
+    fn unit(&self, id: usize) -> Made<Real> {
+        if let Some(si) = self.file.get(id, "SI_UNIT") {
+            let base = if arg(si, 1)?.word() == Some("METRE") { Real::new(1000.0) } else { ONE };
+            return Ok(base * prefix(arg(si, 0)?.word()));
+        }
+        if let Some(c) = self.file.get(id, "CONVERSION_BASED_UNIT") {
+            let m = some(arg(c, 1)?.id(), "has a unit that is not a measure")?;
+            let measure = some(self.file.first(m), "has a unit that is not a measure")?;
+            let value = some(arg(measure, 0)?.number(), "has a unit with no size")?;
+            let of = some(arg(measure, 1)?.id(), "has a unit with no base")?;
+            return Ok(Real::new(value) * self.unit(of)?);
+        }
+        Ok(ONE)
+    }
+
+    fn record(&self, id: usize) -> Made<&Record> {
+        some(self.file.first(id), &format!("has no simple entity #{id}"))
+    }
+
+    fn number(&self, r: &Record, i: usize) -> Made<Real> {
+        Ok(Real::new(some(arg(r, i)?.number(), &format!("has a {} with a field that is no number", r.name))?))
+    }
+
+    fn reference(&self, r: &Record, i: usize) -> Made<usize> {
+        some(arg(r, i)?.id(), &format!("has a {} with a field that is no reference", r.name))
+    }
+
+    fn triple(&self, id: usize, scale: Real) -> Made<V3> {
+        let r = self.record(id)?;
+        let c = some(arg(r, 1)?.numbers(), "has a point that is not a list of numbers")?;
+        let at = |i: usize| c.get(i).map_or(ZERO, |&x| Real::new(x) * scale);
+        Ok(v3(at(0), at(1), at(2)))
+    }
+
+    fn point(&self, id: usize) -> Made<V3> {
+        self.triple(id, self.length)
+    }
+
+    fn direction(&self, id: usize) -> Made<V3> {
+        let d = self.triple(id, ONE)?;
+        if !(d.norm() > ZERO) {
+            return broken("has a direction of no length");
+        }
+        Ok(d.unit())
+    }
+
+    fn items(&self, id: usize) -> Vec<usize> {
+        self.file.all.get(&id).map_or(Vec::new(), |rs| {
+            rs.iter().filter(|x| x.name.ends_with("REPRESENTATION")).flat_map(|x| x.args.get(1).and_then(|v| v.ids()).unwrap_or_default()).collect()
+        })
+    }
+
+    fn holding(&self, item: usize) -> Vec<usize> {
+        let mut out: Vec<usize> = self.file.all.keys().copied().filter(|&r| self.items(r).contains(&item)).collect();
+        out.sort_unstable();
+        out
+    }
+
+    fn links(&self) -> Made<Vec<Link>> {
+        let mut ids: Vec<usize> = self.file.all.keys().copied().collect();
+        ids.sort_unstable();
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(r) = self.file.all[&id].iter().find(|x| x.name.ends_with("REPRESENTATION_RELATIONSHIP")) {
+                let (child, parent) = (self.reference(r, 2)?, self.reference(r, 3)?);
+                let map = match self.file.get(id, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION") {
+                    Some(t) => Some(self.transformation(some(t.args.first().and_then(|v| v.id()), "has a transformation that is not an entity")?)?),
+                    None => None,
+                };
+                if self.used_in(id).iter().all(|&u| self.whole(u, &mut Vec::new())) {
+                    out.push(Link { child, parent, map });
+                }
+            }
+            if self.file.get(id, "MAPPED_ITEM").is_some() {
+                let m = some(self.file.get(id, "MAPPED_ITEM"), "has a mapped item that is not one")?.clone();
+                let source = self.record(self.reference(&m, 1)?)?.clone();
+                let (origin, child) = (self.frame(self.reference(&source, 0)?)?, self.reference(&source, 1)?);
+                let target = self.frame(self.reference(&m, 2)?)?;
+                let map = Affine::onto(&target).after(&Affine::from(&origin));
+                for parent in self.holding(id) {
+                    out.push(Link { child, parent, map: Some(map) });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn used_in(&self, id: usize) -> Vec<usize> {
+        let mut out: Vec<usize> = self.file.named("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION");
+        out.retain(|&c| self.file.get(c, "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION").is_some_and(|r| r.args.first().and_then(|v| v.id()) == Some(id)));
+        out
+    }
+
+    /// Whether the file holds every entity this one names, and every one they name.
+    fn whole(&self, id: usize, seen: &mut Vec<usize>) -> bool {
+        if seen.contains(&id) {
+            return true;
+        }
+        seen.push(id);
+        let Some(records) = self.file.all.get(&id) else { return false };
+        let mut named = Vec::new();
+        for r in records {
+            for a in &r.args {
+                a.refs(&mut named);
+            }
+        }
+        named.into_iter().all(|n| self.whole(n, seen))
+    }
+
+    fn transformation(&self, id: usize) -> Made<Affine> {
+        let r = self.record(id)?;
+        match r.name.as_str() {
+            "ITEM_DEFINED_TRANSFORMATION" => {
+                let (from, to) = (self.frame(self.reference(r, 2)?)?, self.frame(self.reference(r, 3)?)?);
+                Ok(Affine::onto(&to).after(&Affine::from(&from)))
+            }
+            name => Err(Refusal::Unsupported(format!("a placement given as {name}"))),
+        }
+    }
+
+    fn frame(&self, id: usize) -> Made<Frame> {
+        let r = self.record(id)?;
+        let o = self.point(self.reference(r, 1)?)?;
+        let z = match arg(r, 2)?.id() {
+            Some(d) => self.direction(d)?,
+            None => V3::Z,
+        };
+        let x = match r.args.get(3).and_then(|v| v.id()) {
+            Some(d) => self.direction(d)?,
+            None => V3::X,
+        };
+        Ok(Frame::toward(o, z, x))
+    }
+
+    fn curve(&self, id: usize, spans: &[V3], way: Option<V3>) -> Made<Curve> {
+        if self.spline(id, "_CURVE") {
+            return Ok(Curve::spline(self.spline_curve(id)?));
+        }
+        let r = self.record(id)?;
+        match r.name.as_str() {
+            "LINE" => {
+                let o = self.point(self.reference(r, 1)?)?;
+                let v = self.record(self.reference(r, 2)?)?;
+                Ok(Curve::Line { o, d: self.direction(self.reference(v, 1)?)? })
+            }
+            "CIRCLE" => Ok(Curve::Circle { f: self.frame(self.reference(r, 1)?)?, r: self.number(r, 2)? * self.length }),
+            "ELLIPSE" => {
+                let f = self.frame(self.reference(r, 1)?)?;
+                Ok(Curve::Ellipse { f, a: self.number(r, 2)? * self.length, b: self.number(r, 3)? * self.length })
+            }
+            "PARABOLA" | "HYPERBOLA" => self.conic(r, spans, way),
+            "SURFACE_CURVE" | "SEAM_CURVE" | "TRIMMED_CURVE" => self.curve(self.reference(r, 1)?, spans, way),
+            name => Err(Refusal::Unsupported(format!("a curve given as {name}"))),
+        }
+    }
+
+    /// A parabola or a hyperbola, which has no closed form here, as the rational quadratic that is exactly its arc between
+    /// the two ends: the middle point is where the tangents at the ends meet, and for the hyperbola its weight is the
+    /// hyperbolic cosine of half the parameter it spans.
+    fn conic(&self, r: &Record, spans: &[V3], way: Option<V3>) -> Made<Curve> {
+        let f = self.frame(self.reference(r, 1)?)?;
+        let parabola = r.name == "PARABOLA";
+        let (a, b) = if parabola { (self.number(r, 2)? * self.length, ZERO) } else { (self.number(r, 2)? * self.length, self.number(r, 3)? * self.length) };
+        let at = |p: V3| {
+            let q = f.local(p);
+            let y = match way {
+                Some(d) => q.y - f.local(f.o + d).y * q.z / f.local(f.o + d).z,
+                None => q.y,
+            };
+            if parabola { y / (a + a) } else { (y / b).asinh() }
+        };
+        let (u, w) = spans.iter().map(|&p| at(p)).fold((numeric::INFINITY, -numeric::INFINITY), |(u, w), t| (u.min(t), w.max(t)));
+        if !(u < w) {
+            return broken("has an edge of no length on a conic");
+        }
+        let point = |t: Real| if parabola { f.point(a * t * t, (a + a) * t, ZERO) } else { f.point(a * t.cosh(), b * t.sinh(), ZERO) };
+        let (m, h) = ((u + w) / 2.0, (w - u) / 2.0);
+        let (middle, weight) = if parabola {
+            (f.point(a * u * w, a * (u + w), ZERO), ONE)
+        } else {
+            (f.point(a * m.cosh() / h.cosh(), b * m.sinh() / h.cosh(), ZERO), h.cosh())
+        };
+        let points = vec![lift(point(u), ONE), lift(middle, weight), lift(point(w), ONE)];
+        let knots = vec![ZERO, ZERO, ZERO, ONE, ONE, ONE];
+        Ok(Curve::spline(some(BCurve::new(2, knots, points), "has a conic that cannot be drawn")?))
+    }
+
+    fn knots(&self, copies: &Value, values: &Value) -> Made<Vec<Real>> {
+        let (c, v) = (some(copies.numbers(), "has knots that are not numbers")?, some(values.numbers(), "has knots that are not numbers")?);
+        if c.len() != v.len() {
+            return broken("has knots and copies that do not pair");
+        }
+        Ok(c.iter().zip(&v).flat_map(|(&n, &k)| vec![Real::new(k); n as usize]).collect())
+    }
+
+    fn weights(&self, id: usize, name: &str) -> Option<Vec<Real>> {
+        let r = self.file.get(id, name)?;
+        let mut out = Vec::new();
+        for v in r.args.first()?.list()? {
+            match v.list() {
+                Some(row) => out.extend(row.iter().map(|x| x.number().map_or(ONE, Real::new))),
+                None => out.push(v.number().map_or(ONE, Real::new)),
+            }
+        }
+        Some(out)
+    }
+
+    /// Knots that a spline's kind stands for where the file gives none: one span, evenly spaced ones, or evenly spaced
+    /// ones that its ends are clamped to.
+    fn implied(&self, id: usize, n: usize, degree: usize) -> Vec<Real> {
+        let names: Vec<String> = self.file.all.get(&id).map_or(Vec::new(), |r| r.iter().map(|x| x.name.clone()).collect());
+        let even = |k: usize| Real::new(k as f64);
+        if names.iter().any(|x| x.starts_with("QUASI_UNIFORM")) {
+            let spans = n - degree;
+            return (0..n + degree + 1).map(|k| even(k.saturating_sub(degree).min(spans))).collect();
+        }
+        if names.iter().any(|x| x.starts_with("UNIFORM")) {
+            return (0..n + degree + 1).map(even).collect();
+        }
+        [vec![ZERO; degree + 1], vec![ONE; degree + 1]].concat()
+    }
+
+    fn spline(&self, id: usize, kind: &str) -> bool {
+        self.file.all.get(&id).is_some_and(|r| {
+            r.iter().any(|x| x.name.contains(kind) && (x.name.contains("SPLINE") || x.name.contains("BEZIER") || x.name.contains("UNIFORM")))
+        })
+    }
+
+    fn spline_curve(&self, id: usize) -> Made<BCurve> {
+        let (body, knots) = match self.file.get(id, "B_SPLINE_CURVE") {
+            Some(b) => (b.args.clone(), self.file.get(id, "B_SPLINE_CURVE_WITH_KNOTS").map(|k| k.args.clone())),
+            None => {
+                let r = self.record(id)?;
+                let k = if r.name == "B_SPLINE_CURVE_WITH_KNOTS" { Some(r.args[6..].to_vec()) } else { None };
+                (r.args[1..].to_vec(), k)
+            }
+        };
+        let degree = some(body.first().and_then(|v| v.number()), "has a spline with no degree")? as usize;
+        let ids = some(body.get(1).and_then(|v| v.ids()), "has a spline with no points")?;
+        let knots = match knots {
+            Some(k) if k.len() >= 2 => self.knots(&k[0], &k[1])?,
+            _ => self.implied(id, ids.len(), degree),
+        };
+        let weights = self.weights(id, "RATIONAL_B_SPLINE_CURVE").unwrap_or_else(|| vec![ONE; ids.len()]);
+        let points = ids.iter().zip(&weights).map(|(&p, &w)| Ok(lift(self.point(p)?, w))).collect::<Made<Vec<H>>>()?;
+        some(BCurve::new(degree, knots, points), "has a spline whose knots and points do not agree")
+    }
+
+    fn spline_surface(&self, id: usize) -> Made<BSurface> {
+        let (body, knots) = match self.file.get(id, "B_SPLINE_SURFACE") {
+            Some(b) => (b.args.clone(), self.file.get(id, "B_SPLINE_SURFACE_WITH_KNOTS").map(|k| k.args.clone())),
+            None => {
+                let r = self.record(id)?;
+                let k = if r.name == "B_SPLINE_SURFACE_WITH_KNOTS" { Some(r.args[8..].to_vec()) } else { None };
+                (r.args[1..].to_vec(), k)
+            }
+        };
+        let degree = [0, 1].map(|k| body.get(k).and_then(|v| v.number()).unwrap_or(0.0) as usize);
+        let rows = some(body.get(2).and_then(|v| v.list()), "has a spline surface with no points")?;
+        let net: Vec<Vec<usize>> = some(rows.iter().map(|r| r.ids()).collect(), "has a spline surface whose points are not rows")?;
+        let size = [net.len(), net.first().map_or(0, |r| r.len())];
+        if net.iter().any(|r| r.len() != size[1]) || degree.iter().any(|&d| d < 1) {
+            return broken("has a spline surface whose rows differ");
+        }
+        let knots = match knots {
+            Some(k) if k.len() >= 4 => [self.knots(&k[0], &k[2])?, self.knots(&k[1], &k[3])?],
+            _ => [0, 1].map(|i| self.implied(id, size[i], degree[i])),
+        };
+        if (0..2).any(|i| knots[i].len() != size[i] + degree[i] + 1) {
+            return broken("has a spline surface whose knots and points do not agree");
+        }
+        let weights = self.weights(id, "RATIONAL_B_SPLINE_SURFACE").unwrap_or_else(|| vec![ONE; size[0] * size[1]]);
+        let points = net.iter().flatten().zip(&weights).map(|(&p, &w)| Ok(lift(self.point(p)?, w))).collect::<Made<Vec<H>>>()?;
+        Ok(BSurface { degree, knots, size, points })
+    }
+
+    fn surface(&self, id: usize, around: &[V3]) -> Made<Surface> {
+        if self.spline(id, "_SURFACE") {
+            return Ok(Surface::spline(self.spline_surface(id)?));
+        }
+        let r = self.record(id)?;
+        let length = |i: usize| -> Made<Real> { Ok(self.number(r, i)? * self.length) };
+        match r.name.as_str() {
+            "PLANE" => Ok(Surface::Plane(self.frame(self.reference(r, 1)?)?)),
+            "CYLINDRICAL_SURFACE" => Ok(Surface::Cylinder { f: self.frame(self.reference(r, 1)?)?, r: length(2)? }),
+            "SPHERICAL_SURFACE" => Ok(Surface::Sphere { f: self.frame(self.reference(r, 1)?)?, r: length(2)? }),
+            "TOROIDAL_SURFACE" => Ok(Surface::Torus { f: self.frame(self.reference(r, 1)?)?, major: length(2)?, minor: length(3)? }),
+            "DEGENERATE_TOROIDAL_SURFACE" => {
+                let outer = arg(r, 4)?.truth().unwrap_or(true);
+                let major = length(2)?;
+                Ok(Surface::Torus { f: self.frame(self.reference(r, 1)?)?, major: if outer { major } else { -major }, minor: length(3)? })
+            }
+            "CONICAL_SURFACE" => {
+                let f = self.frame(self.reference(r, 1)?)?;
+                let (radius, half) = (length(2)?, self.number(r, 3)? * self.angle);
+                let (sin, cos) = (half.sin(), half.cos());
+                if !(sin > ZERO && cos > ZERO) {
+                    return broken("has a cone that does not open");
+                }
+                Ok(Surface::Cone { f: f.at(f.o - f.z * (radius * cos / sin)), sin, cos })
+            }
+            "SURFACE_OF_REVOLUTION" => self.revolution(r, around),
+            "SURFACE_OF_LINEAR_EXTRUSION" => self.extrusion(r, around),
+            "RECTANGULAR_TRIMMED_SURFACE" => self.surface(self.reference(r, 1)?, around),
+            name => Err(Refusal::Unsupported(format!("a surface given as {name}"))),
+        }
+    }
+
+    /// How far along a curve that is not closed the points of a face go, each taken to the curve along `toward`.
+    fn reach(c: &Curve, around: &[V3], toward: &dyn Fn(V3) -> V3) -> [Real; 2] {
+        if let Some(r) = c.range() {
+            return r;
+        }
+        around.iter().map(|&p| c.nearest_whole(toward(p))).fold([numeric::INFINITY, -numeric::INFINITY], |[a, b], t| [a.min(t), b.max(t)])
+    }
+
+    fn revolution(&self, r: &Record, around: &[V3]) -> Made<Surface> {
+        let axis = self.record(self.reference(r, 2)?)?;
+        let o = self.point(self.reference(axis, 1)?)?;
+        let z = match arg(axis, 2)?.id() {
+            Some(d) => self.direction(d)?,
+            None => V3::Z,
+        };
+        let c = self.curve(self.reference(r, 1)?, &[], None)?;
+        let off = |p: V3| (p - o) - z * (p - o).dot(z);
+        let tries = [c.range().map_or(ZERO, |r| (r[0] + r[1]) / 2.0), ZERO, ONE].map(|t| c.point(t));
+        let probe = tries.into_iter().max_by(|a, b| off(*a).norm().total_cmp(&off(*b).norm())).unwrap_or(o);
+        let f = Frame::toward(o, z, off(probe));
+        let toward = |p: V3| {
+            let q = f.local(p);
+            f.point(q.x.hypot(q.y), ZERO, q.z)
+        };
+        let range = if c.period().is_some() { [ZERO, TURN] } else { Reader::reach(&c, around, &toward) };
+        if !(range[0] < range[1]) {
+            return broken("has a surface of revolution that sweeps no curve");
+        }
+        let b = around.iter().fold(Bounds::of(&[o]), |b, &p| b.with(p));
+        let fine = Tol::of(b.diagonal(), b.reach());
+        let meridian = Path { curve: c, range, along: true };
+        some(make::spun(&meridian, &f, TURN, fine), "has a surface of revolution whose curve lies on its axis")
+    }
+
+    fn extrusion(&self, r: &Record, around: &[V3]) -> Made<Surface> {
+        let v = self.record(self.reference(r, 2)?)?;
+        let d = self.direction(self.reference(v, 1)?)?;
+        let c = self.curve(self.reference(r, 1)?, around, Some(d))?;
+        let foot = |p: V3| {
+            let t = c.nearest_whole(p);
+            let q = c.point(t);
+            p - d * (p - q).dot(d)
+        };
+        let range = if c.period().is_some() { [ZERO, TURN] } else { Reader::reach(&c, around, &foot) };
+        let base = c.point(range[0]);
+        let heights = around.iter().map(|&p| (p - base).dot(d)).fold([numeric::INFINITY, -numeric::INFINITY], |[a, b], h| [a.min(h), b.max(h)]);
+        if !(range[0] < range[1] && heights[0] < heights[1]) {
+            return broken("has a surface of extrusion of no size");
+        }
+        let s = c.to_spline(range[0], range[1]);
+        let mut points = Vec::with_capacity(2 * s.points.len());
+        for &h in &s.points {
+            let p = nurbs::drop(h);
+            for k in heights {
+                points.push(lift(p + d * k, h[3]));
+            }
+        }
+        let knots = [s.knots.clone(), vec![heights[0], heights[0], heights[1], heights[1]]];
+        Ok(Surface::spline(BSurface { degree: [s.degree, 1], knots, size: [s.points.len(), 2], points }))
+    }
+
+    fn vertex(&mut self, id: usize) -> Made<(usize, V3)> {
+        let r = self.record(id)?;
+        let p = self.point(self.reference(r, 1)?)?;
+        if let Some(&v) = self.vertices.get(&id) {
+            return Ok((v, p));
+        }
+        let v = self.corner(p);
+        self.vertices.insert(id, v);
+        Ok((v, self.parts.vertices[v]))
+    }
+
+    fn corner(&mut self, p: V3) -> usize {
+        match self.parts.vertices.iter().position(|&q| q.dist(p) <= self.merge) {
+            Some(v) => v,
+            None => self.parts.vertex(p),
+        }
+    }
+
+    fn triangles(&self, r: &Record) -> Made<Vec<[V3; 3]>> {
+        let coords = self.record(self.reference(r, 1)?)?;
+        let list = some(arg(coords, 2)?.list(), "has coordinates that are not a list")?;
+        let mut points = Vec::with_capacity(list.len());
+        for p in list {
+            let c = some(p.numbers(), "has a coordinate that is not numbers")?;
+            let at = |i: usize| c.get(i).map_or(ZERO, |&x| Real::new(x) * self.length);
+            points.push(v3(at(0), at(1), at(2)));
+        }
+        let face = r.name.ends_with("_FACE");
+        let first = if face { 5 } else { 4 };
+        let index = arg(r, first)?.numbers().unwrap_or_default();
+        let point = |k: f64| -> Made<V3> {
+            let k = k as usize;
+            let k = if index.is_empty() { k } else { some(index.get(k.wrapping_sub(1)).copied(), "has an index past its list")? as usize };
+            some(points.get(k.wrapping_sub(1)).copied(), "has an index past its coordinates")
+        };
+        let mut out = Vec::new();
+        let mut add = |a: f64, b: f64, c: f64| -> Made<()> {
+            if a != b && b != c && c != a {
+                out.push([point(a)?, point(b)?, point(c)?]);
+            }
+            Ok(())
+        };
+        if r.name.starts_with("COMPLEX_") {
+            for strip in arg(r, first + 1)?.list().unwrap_or(&[]) {
+                let s = some(strip.numbers(), "has a strip that is not numbers")?;
+                for k in 0..s.len().saturating_sub(2) {
+                    if k % 2 == 0 { add(s[k], s[k + 1], s[k + 2])? } else { add(s[k + 1], s[k], s[k + 2])? }
+                }
+            }
+            for fan in arg(r, first + 2)?.list().unwrap_or(&[]) {
+                let f = some(fan.numbers(), "has a fan that is not numbers")?;
+                for k in 1..f.len().saturating_sub(1) {
+                    add(f[0], f[k], f[k + 1])?;
+                }
+            }
+        } else {
+            for t in some(arg(r, first + 1)?.list(), "has triangles that are not a list")? {
+                let t = some(t.numbers().filter(|t| t.len() == 3), "has a triangle that is not three indices")?;
+                add(t[0], t[1], t[2])?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Triangles that meet along a side and lie in one plane are one face.
+    fn tessellated(&mut self, r: &Record) -> Made<()> {
+        let mut all = Vec::new();
+        for item in some(arg(r, 1)?.ids(), "has a tessellated solid whose items are not a list")? {
+            let rec = self.record(item)?.clone();
+            match rec.name.as_str() {
+                "TRIANGULATED_FACE" | "COMPLEX_TRIANGULATED_FACE" | "TRIANGULATED_SURFACE_SET" | "COMPLEX_TRIANGULATED_SURFACE_SET" => {
+                    all.extend(self.triangles(&rec)?)
+                }
+                name => return Err(Refusal::Unsupported(format!("a tessellated item given as {name}"))),
+            }
+        }
+        let corners: Vec<[usize; 3]> = all.iter().map(|t| t.map(|p| self.corner(p))).collect();
+        let normal = |t: &[V3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).unit();
+        let mut sides: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        for (i, c) in corners.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (c[k], c[(k + 1) % 3]);
+                sides.entry((a.min(b), a.max(b))).or_default().push(i);
+            }
+        }
+        let mut group: Vec<usize> = (0..all.len()).collect();
+        let root = |g: &Vec<usize>, mut i: usize| {
+            while g[i] != i {
+                i = g[i];
+            }
+            i
+        };
+        let size = all.iter().flatten().fold(Bounds::EMPTY, |b, &p| b.with(p)).diagonal();
+        for ts in sides.values() {
+            for w in ts.windows(2) {
+                let (i, j) = (w[0], w[1]);
+                let flat = (normal(&all[i]) - normal(&all[j])).norm() * size <= self.merge
+                    && all[j].iter().all(|&p| (p - all[i][0]).dot(normal(&all[i])).abs() <= self.merge);
+                if flat {
+                    let (a, b) = (root(&group, i), root(&group, j));
+                    group[a] = b;
+                }
+            }
+        }
+        let mut edges: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut faces: HashMap<usize, Vec<Use>> = HashMap::new();
+        for (i, c) in corners.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (c[k], c[(k + 1) % 3]);
+                let key = (a.min(b), a.max(b));
+                let e = match edges.get(&key) {
+                    Some(&e) => e,
+                    None => {
+                        let (curve, range) = Curve::segment(self.parts.vertices[key.0], self.parts.vertices[key.1]);
+                        let e = self.parts.edge(curve, range, [key.0, key.1]);
+                        edges.insert(key, e);
+                        e
+                    }
+                };
+                faces.entry(root(&group, i)).or_default().push(Use { edge: e, along: a == key.0 });
+            }
+        }
+        let mut roots: Vec<usize> = faces.keys().copied().collect();
+        roots.sort_unstable();
+        for g in roots {
+            let uses = faces.remove(&g).unwrap_or_default();
+            let t = &all[g];
+            let loops = self.rings(uses)?;
+            self.parts.face(Surface::Plane(Frame::toward(t[0], normal(t), t[1] - t[0])), false, loops);
+        }
+        Ok(())
+    }
+
+    fn edge(&mut self, id: usize) -> Made<Option<(usize, bool)>> {
+        if let Some(&e) = self.edges.get(&id) {
+            return Ok(e);
+        }
+        let r = self.record(id)?.clone();
+        if r.name != "EDGE_CURVE" {
+            return Err(Refusal::Unsupported(format!("an edge given as {}", r.name)));
+        }
+        let (v1, p1) = self.vertex(self.reference(&r, 1)?)?;
+        let (v2, p2) = self.vertex(self.reference(&r, 2)?)?;
+        let same = arg(&r, 4)?.truth().unwrap_or(true);
+        let c = self.curve(self.reference(&r, 3)?, &[p1, p2], None)?;
+        let (t1, t2) = (c.nearest_whole(p1), c.nearest_whole(p2));
+        let ([a, b], ends) = if same { ([t1, t2], [v1, v2]) } else { ([t2, t1], [v2, v1]) };
+        let closed = v1 == v2;
+        let whole = c.range().filter(|w| c.point(w[0]).dist(c.point(w[1])) <= self.merge);
+        if closed && c.period().is_none() && whole.is_none() {
+            self.edges.insert(id, None);
+            return Ok(None);
+        }
+        let range = match (c.period(), whole) {
+            (Some(t), _) => {
+                let mut b = b;
+                if closed {
+                    b = a + t;
+                }
+                while b <= a {
+                    b = b + t;
+                }
+                [a, b]
+            }
+            (None, Some(whole)) if closed => whole,
+            _ => [a, b],
+        };
+        if !(range[0] < range[1]) {
+            return broken(&format!("has an edge #{id} that runs against its curve"));
+        }
+        let e = Some((self.parts.edge(c, range, ends), same));
+        self.edges.insert(id, e);
+        Ok(e)
+    }
+
+    fn uses(&mut self, bound: usize) -> Made<Vec<Use>> {
+        let b = self.record(bound)?.clone();
+        let l = self.reference(&b, 1)?;
+        let turned = !arg(&b, 2)?.truth().unwrap_or(true);
+        let lp = self.record(l)?.clone();
+        let mut out = Vec::new();
+        match lp.name.as_str() {
+            "EDGE_LOOP" => {
+                for o in some(arg(&lp, 1)?.ids(), "has a loop that is not a list of edges")? {
+                    let oe = self.record(o)?.clone();
+                    if let Some((edge, same)) = self.edge(self.reference(&oe, 3)?)? {
+                        let way = arg(&oe, 4)?.truth().unwrap_or(true);
+                        out.push(Use { edge, along: way == same });
+                    }
+                }
+            }
+            "POLY_LOOP" => {
+                let ids = some(arg(&lp, 1)?.ids(), "has a loop that is not a list of points")?;
+                let mut corners = Vec::with_capacity(ids.len());
+                for &p in &ids {
+                    let q = self.point(p)?;
+                    corners.push((self.parts.vertex(q), q));
+                }
+                for k in 0..corners.len() {
+                    let (a, b) = (corners[k], corners[(k + 1) % corners.len()]);
+                    let (curve, range) = Curve::segment(a.1, b.1);
+                    out.push(Use { edge: self.parts.edge(curve, range, [a.0, b.0]), along: true });
+                }
+            }
+            "VERTEX_LOOP" => {}
+            name => return Err(Refusal::Unsupported(format!("a loop given as {name}"))),
+        }
+        if turned {
+            out.reverse();
+            for u in &mut out {
+                u.along = !u.along;
+            }
+        }
+        Ok(out)
+    }
+
+    fn ends(&self, u: &Use) -> [usize; 2] {
+        let e = self.parts.edges[u.edge].ends;
+        if u.along { e } else { [e[1], e[0]] }
+    }
+
+    /// The loops of a face, without the seams that its surface closes along: those a face passes both ways.
+    fn rings(&self, all: Vec<Use>) -> Made<Vec<Vec<Use>>> {
+        let mut count: HashMap<usize, usize> = HashMap::new();
+        for u in &all {
+            *count.entry(u.edge).or_insert(0) += 1;
+        }
+        let kept: Vec<Use> = all.into_iter().filter(|u| count[&u.edge] == 1).collect();
+        let mut used = vec![false; kept.len()];
+        let mut out = Vec::new();
+        for s in 0..kept.len() {
+            if used[s] {
+                continue;
+            }
+            used[s] = true;
+            let start = self.ends(&kept[s])[0];
+            let mut ring = vec![kept[s]];
+            let mut at = s;
+            while self.ends(&kept[at])[1] != start {
+                let here = self.ends(&kept[at])[1];
+                let n = kept.len();
+                let Some(next) = (1..n).map(|k| (at + k) % n).find(|&j| !used[j] && self.ends(&kept[j])[0] == here) else {
+                    return broken("has a face whose loop does not close");
+                };
+                used[next] = true;
+                ring.push(kept[next]);
+                at = next;
+            }
+            out.push(ring);
+        }
+        Ok(out)
+    }
+
+    fn face(&mut self, id: usize, turned: bool) -> Made<()> {
+        let r = self.record(id)?.clone();
+        let mut all = Vec::new();
+        for b in some(arg(&r, 1)?.ids(), "has a face whose bounds are not a list")? {
+            all.extend(self.uses(b)?);
+        }
+        let mut around = Vec::new();
+        for u in &all {
+            let e = &self.parts.edges[u.edge];
+            for t in [e.range[0], (e.range[0] + e.range[1]) / 2.0, e.range[1]] {
+                around.push(e.curve.point(t));
+            }
+        }
+        for b in some(arg(&r, 1)?.ids(), "has a face whose bounds are not a list")? {
+            let lp = self.reference(self.record(b)?, 1)?;
+            if let Some(v) = self.file.get(lp, "VERTEX_LOOP") {
+                let v = some(v.args.get(1).and_then(|x| x.id()), "has a vertex loop with no vertex")?;
+                around.push(self.vertex(v)?.1);
+            }
+        }
+        let surface = self.surface(self.reference(&r, 2)?, &around)?;
+        let same = arg(&r, 3)?.truth().unwrap_or(true);
+        let inward = matches!(surface, Surface::Torus { major, .. } if major < ZERO);
+        let mut loops = self.rings(all)?;
+        let mut flip = same == inward;
+        if turned {
+            flip = !flip;
+            for l in &mut loops {
+                l.reverse();
+                for u in l.iter_mut() {
+                    u.along = !u.along;
+                }
+            }
+        }
+        self.parts.face(surface, flip, loops);
+        Ok(())
+    }
+
+    fn shell(&mut self, id: usize, turned: bool) -> Made<()> {
+        let r = self.record(id)?.clone();
+        match r.name.as_str() {
+            "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL" => {
+                let way = arg(&r, 3)?.truth().unwrap_or(true);
+                self.shell(self.reference(&r, 2)?, turned != !way)
+            }
+            "CLOSED_SHELL" | "OPEN_SHELL" => {
+                for f in some(arg(&r, 1)?.ids(), "has a shell whose faces are not a list")? {
+                    let name = self.record(f)?.name.clone();
+                    if name == "ORIENTED_FACE" {
+                        let o = self.record(f)?.clone();
+                        let way = arg(&o, 3)?.truth().unwrap_or(true);
+                        self.face(self.reference(&o, 2)?, turned != !way)?;
+                    } else {
+                        self.face(f, turned)?;
+                    }
+                }
+                Ok(())
+            }
+            name => Err(Refusal::Unsupported(format!("a shell given as {name}"))),
+        }
+    }
+}
