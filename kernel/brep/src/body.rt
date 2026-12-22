@@ -6,6 +6,12 @@ use geom::{Affine, Bounds, V3};
 use numeric::Tol;
 use shape::{Curve, Surface};
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Feature {
+    Face(usize),
+    Edge(usize),
+}
+
 #[derive(Clone, Drop)]
 pub struct Edge {
     pub curve: Curve,
@@ -191,6 +197,28 @@ impl Body {
             out.face(f.surface.clone(), f.flip, loops);
         }
         out
+    }
+
+    pub fn nearest(&self, p: V3) -> Option<(V3, Feature)> {
+        let mut best: Option<(Real, V3, Feature)> = None;
+        for (i, e) in self.edges.iter().enumerate() {
+            let limit = best.map_or(INFINITY, |b| b.0);
+            if e.curve.bounds(e.range[0], e.range[1]).dist2(p).sqrt() >= limit {
+                continue;
+            }
+            let q = e.at(e.curve.nearest(p, e.range[0], e.range[1]));
+            if q.dist(p) < limit {
+                best = Some((q.dist(p), q, Feature::Edge(i)));
+            }
+        }
+        for i in 0..self.faces.len() {
+            let r = self.region(i);
+            let foot = r.surface.point(r.surface.invert(p, None));
+            if foot.dist(p) < best.map_or(INFINITY, |b| b.0) && r.has(foot) == Side::In {
+                best = Some((foot.dist(p), foot, Feature::Face(i)));
+            }
+        }
+        best.map(|b| (b.1, b.2))
     }
 
     pub fn face_at(&self, p: V3) -> Option<usize> {

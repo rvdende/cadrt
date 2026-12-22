@@ -3,6 +3,7 @@ use numeric::{HALF, INFINITY, ONE, Real, ZERO};
 use crate::{invalid, Made};
 use brep::{Path, Region, Side};
 use geom::{v2, Affine, Bounds, Frame, V2, V3};
+use meet::{hits, Field, Search};
 use nurbs::BCurve;
 use shape::{Curve, Surface, TURN};
 
@@ -112,7 +113,50 @@ impl Wire {
                 }
             }
         }
+        if w.crosses() {
+            return invalid("the profile crosses itself");
+        }
         Ok(())
+    }
+
+    /// Whether two of its curves meet anywhere but where one follows the other.
+    fn crosses(&self) -> bool {
+        let fine = self.tol();
+        let search = Search::new(fine);
+        let plane = Surface::Plane(self.frame);
+        let all: Vec<(usize, usize)> = (0..self.loops.len()).flat_map(|i| (0..self.loops[i].len()).map(move |j| (i, j))).collect();
+        let joint = |a: (usize, usize), b: (usize, usize), x: V3| {
+            let n = self.loops[a.0].len();
+            let (p, q) = (&self.loops[a.0][a.1], &self.loops[b.0][b.1]);
+            a.0 == b.0
+                && (((a.1 + 1) % n == b.1 && x.dist(p.to()) <= fine.merge) || ((b.1 + 1) % n == a.1 && x.dist(p.from()) <= fine.merge))
+                && x.dist(q.to()).min(x.dist(q.from())) <= fine.merge
+        };
+        for (k, &a) in all.iter().enumerate() {
+            for &b in &all[k + 1..] {
+                let (p, q) = (&self.loops[a.0][a.1], &self.loops[b.0][b.1]);
+                let within = p.bounds().grow(fine.merge);
+                if !within.meets(&q.bounds()) {
+                    continue;
+                }
+                let wall = Field::Wall { curve: &q.curve, range: q.range, on: &plane };
+                let found = hits(&p.curve, p.range, &wall, &within, &search);
+                let on_q = |t: Real| {
+                    let x = p.curve.point(t);
+                    let foot = q.curve.point(q.curve.nearest(x, q.range[0], q.range[1]));
+                    (x.dist(foot) <= fine.merge).then_some(x)
+                };
+                let met = found.at.iter().filter_map(|&t| on_q(t)).any(|x| !joint(a, b, x));
+                let along = found.along.iter().any(|r| {
+                    let at_joint = r.iter().any(|&t| joint(a, b, p.curve.point(t)));
+                    r[1] - r[0] > ZERO && !at_joint && on_q(HALF * (r[0] + r[1])).is_some()
+                });
+                if met || along {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn bounds(&self) -> Bounds {

@@ -250,7 +250,9 @@ impl Sheet {
             return;
         }
         // What is nearer by less than points are told apart by is as good. A piece closes in on its middle, so it comes to that.
-        let ends = best.1 - least <= self.close;
+        let halves = |r: [Real; 2], m: Real| if r[0] < m && m < r[1] { vec![[r[0], m], [m, r[1]]] } else { vec![r] };
+        let (us, vs) = (halves(u, middle.x), halves(v, middle.y));
+        let ends = best.1 - least <= self.close || us.len() * vs.len() == 1;
         if ends || !folds(piece, &frame) {
             let found = self.foot(p, middle);
             if found.1 < best.1 {
@@ -259,8 +261,8 @@ impl Sheet {
             return;
         }
         let mut parts = Vec::with_capacity(4);
-        for a in [[u[0], middle.x], [middle.x, u[1]]] {
-            for b in [[v[0], middle.y], [middle.y, v[1]]] {
+        for &a in &us {
+            for &b in &vs {
                 let part = piece.between(a, b);
                 parts.push((part.bounds(a, b).dist2(p), part));
             }

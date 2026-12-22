@@ -22,7 +22,7 @@ pub struct Kept {
 /// A point of a region that stands for all of it. Other faces may touch the region along a curve without crossing it, and
 /// on such a curve the sides tell nothing. Those curves have no area, so we take a point that the fewest faces touch: one
 /// that none does, or the first of two that agree.
-fn fair(a: &Arrangement, face: usize, r: &Region, merge: Real) -> Made<(V2, V3)> {
+pub(crate) fn fair(a: &Arrangement, face: usize, r: &Region, merge: Real) -> Made<(V2, V3)> {
     let mut best: Option<(usize, V2, V3)> = None;
     for q in r.inners() {
         let p = r.surface.point(q);

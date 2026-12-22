@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use numeric::{real, Elementary, ONE, Real, Tol, ZERO};
+use crate::{flat, invalid, tube::outward, Leg, Made, Tube, Wire};
+use brep::{Body, Path};
+use geom::{Bounds, V3};
+use nurbs::{basis::clamped, fit_all, lift, through, BCurve, BSurface, H};
+use shape::{Curve, Surface};
+
+/// The least degree whose curvature runs on across its knots.
+const CUBIC: usize = 3;
+
+#[derive(Clone, Drop)]
+struct Walk {
+    paths: Vec<Path>,
+    ends: Vec<Real>,
+    start: Real,
+}
+
+impl Walk {
+    fn new(paths: &[Path]) -> Walk {
+        let mut ends = Vec::with_capacity(paths.len());
+        let mut sum = ZERO;
+        for p in paths {
+            sum = sum + p.curve.length(p.range[0], p.range[1]);
+            ends.push(sum);
+        }
+        Walk { paths: paths.to_vec(), ends, start: ZERO }
+    }
+
+    fn whole(&self) -> Real {
+        self.ends[self.ends.len() - 1]
+    }
+
+    fn before(&self, i: usize) -> Real {
+        if i == 0 { ZERO } else { self.ends[i - 1] }
+    }
+
+    fn gone(p: &Path, t: Real) -> Real {
+        let [a, b] = p.range;
+        if p.along { p.curve.length(a, t) } else { p.curve.length(t, b) }
+    }
+
+    fn at(&self, s: Real) -> V3 {
+        let whole = self.whole();
+        let x = self.start + s * whole;
+        let x = x - whole * (x / whole).floor();
+        let i = self.ends.iter().position(|&e| x < e).unwrap_or(self.ends.len() - 1);
+        let p = &self.paths[i];
+        let goal = x - self.before(i);
+        let t = numeric::roots::between(&|t| Walk::gone(p, t) - goal, p.range[0], p.range[1]);
+        p.curve.point(t)
+    }
+
+    fn nearest(&self, q: V3) -> (Real, V3) {
+        let mut best = (ZERO, self.paths[0].from(), numeric::INFINITY);
+        for (i, p) in self.paths.iter().enumerate() {
+            let t = p.curve.nearest(q, p.range[0], p.range[1]);
+            let x = p.curve.point(t);
+            if x.dist(q) < best.2 {
+                best = (self.before(i) + Walk::gone(p, t), x, x.dist(q));
+            }
+        }
+        (best.0, best.1)
+    }
+
+    fn corners(&self, size: Real, tol: Real) -> Vec<Real> {
+        let n = self.paths.len();
+        let mut out = Vec::new();
+        let end = |p: &Path| p.range[if p.along { 1 } else { 0 }];
+        let begin = |p: &Path| p.range[if p.along { 0 } else { 1 }];
+        for i in 0..n {
+            let (p, q) = (&self.paths[i], &self.paths[(i + 1) % n]);
+            if (p.heading(end(p)) - q.heading(begin(q))).norm() * size > tol {
+                out.push(self.ends[i]);
+            }
+            if let Curve::Spline(c) = &p.curve {
+                for t in c.kinks() {
+                    if t > p.range[0] && t < p.range[1] {
+                        out.push(self.before(i) + Walk::gone(p, t));
+                    }
+                }
+            }
+        }
+        let whole = self.whole();
+        out.into_iter()
+            .map(|x| {
+                let s = (x - self.start) / whole;
+                s - s.floor()
+            })
+            .collect()
+    }
+}
+
+fn middle(l: &[Path]) -> (V3, Real) {
+    let b = l.iter().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds()));
+    (b.middle(), b.diagonal())
+}
+
+fn chains(sections: &[Wire]) -> Option<Vec<Vec<usize>>> {
+    let n = sections[0].loops.len();
+    let mut out: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
+    for k in 1..sections.len() {
+        let (was, now) = (&sections[k - 1], &sections[k]);
+        if now.loops.len() != n {
+            return None;
+        }
+        let mut pairs = Vec::new();
+        for c in 0..n {
+            let i = out[c][k - 1];
+            for j in 0..n {
+                if (was.outer[i] == i) == (now.outer[j] == j) {
+                    pairs.push((middle(&was.loops[i]).0.dist(middle(&now.loops[j]).0), c, j));
+                }
+            }
+        }
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut chained, mut taken) = (vec![false; n], vec![false; n]);
+        for (_, c, j) in pairs {
+            if !chained[c] && !taken[j] {
+                out[c].push(j);
+                chained[c] = true;
+                taken[j] = true;
+            }
+        }
+        if chained.contains(&false) {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn breaks(walks: &[Walk], tol: Tol) -> Vec<Real> {
+    let mut all = Vec::new();
+    let mut close = ONE;
+    for w in walks {
+        let (_, size) = middle(&w.paths);
+        all.extend(w.corners(size, tol.merge));
+        close = close.min(tol.merge / w.whole());
+    }
+    all.sort_by(|a, b| a.total_cmp(b));
+    let mut out: Vec<Real> = Vec::new();
+    for s in all {
+        if out.last().is_none_or(|&l| s - l > close) {
+            out.push(s);
+        }
+    }
+    if out.len() > 1 && out[0] + ONE - out[out.len() - 1] <= close {
+        out.pop();
+    }
+    out
+}
+
+fn side(walks: &[Walk], span: [Real; 2], closed: bool, at: &[Real], tol: Tol) -> (Surface, Vec<BCurve>) {
+    let rows = fit_all(CUBIC, clamped(&span, CUBIC, 1), closed, tol.fit, walks.len(), &|i, s| lift(walks[i].at(s), ONE));
+    let across = (at.len() - 1).min(CUBIC);
+    let columns: Vec<BCurve> = (0..rows[0].points.len()).map(|i| through(across, at, rows.iter().map(|r| r.points[i]).collect())).collect();
+    let (n, m) = (columns.len(), at.len());
+    let points: Vec<H> = columns.iter().flat_map(|c| c.points.clone()).collect();
+    let s = BSurface { degree: [CUBIC, across], knots: [rows[0].knots.clone(), columns[0].knots.clone()], size: [n, m], points };
+    let flat = flat(&s.points.iter().map(|&h| nurbs::drop(h)).collect::<Vec<V3>>(), tol.fit);
+    (flat.map_or_else(|| Surface::spline(s), Surface::Plane), rows)
+}
+
+pub fn loft_through(sections: &[Wire]) -> Made<Body> {
+    let k = sections.len();
+    if k < 2 {
+        return invalid("fewer than two sections");
+    }
+    let all = sections.iter().fold(Bounds::EMPTY, |b, w| b.join(&w.bounds()));
+    let tol = Tol::of(all.diagonal(), all.reach());
+    let (o, up) = (sections[0].frame.o, sections[0].frame.z);
+    let at: Vec<Real> = sections.iter().map(|w| (w.frame.o - o).dot(up)).collect();
+    for w in sections.windows(2) {
+        if w[1].side(&|p| w[0].frame.local(p).z, tol.merge) != Some(true) || w[1].frame.z.dot(up) <= ZERO {
+            return invalid("a section does not lie wholly beyond the plane of the one before");
+        }
+    }
+    let Some(chains) = chains(sections) else {
+        return invalid("the sections do not have loops that pair");
+    };
+    let mut first = Vec::new();
+    let mut last = Vec::new();
+    let mut leg = Leg { rails: Vec::new(), sides: Vec::new(), last: None };
+    for chain in &chains {
+        let mut walks: Vec<Walk> = Vec::with_capacity(k);
+        for (s, &i) in chain.iter().enumerate() {
+            let mut w = Walk::new(&sections[s].loops[i]);
+            let toward = match walks.last() {
+                Some(was) => was.at(ZERO),
+                None => {
+                    let (m, size) = middle(&w.paths);
+                    m + sections[0].frame.x * size
+                }
+            };
+            w.start = w.nearest(toward).0;
+            walks.push(w);
+        }
+        let cuts = breaks(&walks, tol);
+        let ring = cuts.is_empty();
+        let spans: Vec<[Real; 2]> = if ring {
+            vec![[ZERO, ONE]]
+        } else {
+            (0..cuts.len()).map(|j| [cuts[j], if j + 1 < cuts.len() { cuts[j + 1] } else { cuts[0] + ONE }]).collect()
+        };
+        let made: Vec<(Surface, Vec<BCurve>)> = spans.iter().map(|&span| side(&walks, span, ring, &at, tol)).collect();
+        let path = |c: &BCurve, span: [Real; 2]| Path { curve: Curve::spline(c.clone()), range: span, along: true };
+        let (mut low, mut high, mut rails, mut sides) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for ((s, rows), &span) in made.iter().zip(&spans) {
+            let bottom = path(&rows[0], span);
+            let rail = through((k - 1).min(CUBIC), &at, rows.iter().map(|r| r.points[0]).collect());
+            let flip = outward(&bottom, s, up);
+            rails.push(Some((Curve::spline(rail), [at[0], at[k - 1]])));
+            sides.push(Some((s.clone(), flip)));
+            low.push(bottom);
+            high.push(path(&rows[k - 1], span));
+        }
+        if ring && made[0].0.periods()[0].is_none() {
+            return invalid("the side of a loop does not close smoothly");
+        }
+        first.push(low);
+        last.push(high);
+        leg.rails.push(rails);
+        leg.sides.push(sides);
+    }
+    leg.last = Some(last);
+    let caps = [Surface::Plane(sections[0].frame), Surface::Plane(sections[k - 1].frame)];
+    Tube { first, legs: vec![leg], caps, outer: sections[0].outer.clone() }.body()
+}

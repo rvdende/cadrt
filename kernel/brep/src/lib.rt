@@ -8,7 +8,7 @@ mod parts;
 mod refusal;
 mod region;
 
-pub use body::{Body, Edge, Face, Fault, Use};
+pub use body::{Body, Edge, Face, Fault, Feature, Use};
 pub use chart::{winding, Chart};
 pub use parts::Parts;
 pub use refusal::{lost, place, Made, Refusal};

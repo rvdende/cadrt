@@ -4,6 +4,7 @@
 
 mod cover;
 mod drive;
+mod loft;
 mod path;
 mod primitive;
 mod profile;
@@ -13,6 +14,7 @@ mod tube;
 
 pub use cover::{cover, room};
 pub use drive::{Drive, Stride};
+pub use loft::loft_through;
 pub use path::{along, Law, Step, Way};
 pub use primitive::{ball, block, cone, cylinder, torus};
 pub use profile::{arc, area, circle, elliptic, line, polygon, rectangle, spline, Wire};

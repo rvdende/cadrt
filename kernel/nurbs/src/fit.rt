@@ -170,35 +170,53 @@ fn between(at: &[Real]) -> Vec<Real> {
     at.windows(2).map(|w| HALF * (w[0] + w[1])).collect()
 }
 
-/// Makes a closed row of control points run on smoothly where it closes. It moves two of them by no more than the fit is
-/// rough, and is done before the fit is tested.
-fn seal(row: &mut [H]) {
+/// Makes a closed row of control points run on where it closes with the same first derivative, which is linear in them:
+/// rows so sealed stay sealed in any mean of them. It moves three of them by no more than the fit is rough, and is done
+/// before the fit is tested.
+fn seal(row: &mut [H], knots: &[Real], degree: usize) {
     let n = row.len();
     let p = mix(row[0], HALF, row[n - 1], HALF);
-    let (on, back) = (mix(row[1], ONE, p, -ONE), mix(p, ONE, row[n - 2], -ONE));
-    let long = |h: H| h.iter().fold(ZERO, |a, &x| a + x * x).sqrt();
-    let (a, b) = (long(on), long(back));
+    let (first, last) = (knots[degree + 1] - knots[1], knots[n + degree - 1] - knots[n - 1]);
+    let (on, back) = (mix(row[1], ONE / first, row[0], -ONE / first), mix(row[n - 1], ONE / last, row[n - 2], -ONE / last));
+    let d = mix(on, HALF, back, HALF);
     row[0] = p;
     row[n - 1] = p;
-    let t = mix(on, b, back, a);
-    let whole = long(t);
-    if whole > 0.0 {
-        row[1] = mix(p, ONE, t, a / whole);
-        row[n - 2] = mix(p, ONE, t, -b / whole);
-    }
+    row[1] = mix(p, ONE, d, first);
+    row[n - 2] = mix(p, ONE, d, -last);
 }
 
-pub fn fit_values(degree: usize, mut knots: Vec<Real>, closed: bool, tol: Real, f: &dyn Fn(Real) -> H) -> BCurve {
+/// Knots as means of the places, after Piegl and Tiller, The NURBS Book, eq. 9.8.
+pub fn through(degree: usize, at: &[Real], values: Vec<H>) -> BCurve {
+    let n = at.len();
+    let mut knots = vec![at[0]; degree + 1];
+    for j in 1..n - degree {
+        knots.push(at[j..j + degree].iter().fold(ZERO, |a, &b| a + b) / real(degree));
+    }
+    knots.extend(vec![at[n - 1]; degree + 1]);
+    let points = solve(degree, &knots, at, values);
+    BCurve { degree, knots, points }
+}
+
+pub fn fit_values(degree: usize, knots: Vec<Real>, closed: bool, tol: Real, f: &dyn Fn(Real) -> H) -> BCurve {
+    let mut all = fit_all(degree, knots, closed, tol, 1, &|_, x| f(x));
+    all.remove(0)
+}
+
+pub fn fit_all(degree: usize, mut knots: Vec<Real>, closed: bool, tol: Real, count: usize, f: &dyn Fn(usize, Real) -> H) -> Vec<BCurve> {
     loop {
-        let mut c = interpolate(degree, &knots, f);
-        if closed {
-            seal(&mut c.points);
+        let mut all = Vec::with_capacity(count);
+        for i in 0..count {
+            let mut c = interpolate(degree, &knots, &|x| f(i, x));
+            if closed {
+                seal(&mut c.points, &knots, degree);
+            }
+            all.push(c);
         }
         let mut bad = between(&greville(&knots, degree));
-        bad.retain(|&x| crate::drop(c.homogeneous(x, 0)[0]).dist(crate::drop(f(x))) > tol);
+        bad.retain(|&x| all.iter().enumerate().any(|(i, c)| crate::drop(c.homogeneous(x, 0)[0]).dist(crate::drop(f(i, x))) > tol));
         match halved(&knots, &bad) {
             Some(more) => knots = more,
-            None => return c,
+            None => return all,
         }
     }
 }
@@ -212,7 +230,7 @@ pub fn fit_rows(degree: usize, mut knots: Vec<Real>, across: (usize, &[Real]), c
             .map(|j| {
                 let mut points = solve(degree, &knots, &at, rows.iter().map(|r| r[j]).collect());
                 if closed {
-                    seal(&mut points);
+                    seal(&mut points, &knots, degree);
                 }
                 BCurve { degree, knots: knots.clone(), points }
             })
@@ -251,7 +269,7 @@ pub fn fit_surface(
             if closed[way] {
                 s = s.each(way, &|c| {
                     let mut c = c;
-                    seal(&mut c.points);
+                    seal(&mut c.points, &c.knots.clone(), c.degree);
                     c
                 });
             }

@@ -14,7 +14,7 @@ mod fit;
 mod surface;
 
 pub use curve::{BCurve, Jet};
-pub use fit::{fit, fit_rows, fit_surface, fit_values, hermite, interpolate, interpolate_surface, quintic_places, skin, skin_fit, Section};
+pub use fit::{fit, fit_all, fit_rows, fit_surface, fit_values, hermite, interpolate, interpolate_surface, quintic_places, skin, skin_fit, through, Section};
 pub use surface::{BSurface, Patch};
 
 pub type H = [Real; 4];

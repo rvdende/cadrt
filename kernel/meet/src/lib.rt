@@ -13,7 +13,7 @@ pub use conic::{flat, levels, planes};
 pub use field::Field;
 pub use hits::{hits, Hits};
 pub use graze::{contours, grazed, laid};
-pub use section::{parted, sections, slips, Arc, Sections, Tail};
+pub use section::{near_in, parted, sections, slips, Arc, Sections, Tail};
 pub use trace::Pair;
 
 use geom::V3;

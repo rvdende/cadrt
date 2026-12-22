@@ -11,6 +11,8 @@ mod engine;
 #[cfg(test)]
 mod make;
 #[cfg(test)]
+mod meet;
+#[cfg(test)]
 mod path;
 #[cfg(test)]
 mod shape;

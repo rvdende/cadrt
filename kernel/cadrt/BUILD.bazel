@@ -17,6 +17,7 @@ rattle_library(
         "//kernel/numeric",
         "//kernel/nurbs",
         "//kernel/shape",
+        "//kernel/sheet",
         "//kernel/skin",
         "//kernel/step",
         "@rattle//library/std",

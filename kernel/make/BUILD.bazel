@@ -11,6 +11,7 @@ rattle_library(
         "//kernel/nurbs",
         "//kernel/shape",
         "//kernel/brep",
+        "//kernel/meet",
         "@rattle//library/std",
     ],
 )
