@@ -514,6 +514,15 @@ impl Surface {
         })
     }
 
+    /// Whether the parameters of this surface reach every point of the other: those of a spline reach only its own sheet.
+    pub fn spans(&self, other: &Surface) -> bool {
+        match (self, other) {
+            (Surface::Spline(s), Surface::Spline(t)) => Arc::ptr_eq(s, t),
+            (Surface::Spline(_), _) => false,
+            _ => true,
+        }
+    }
+
     pub fn same(&self, other: &Surface, at: V3, size: Real, tol: Real) -> Option<bool> {
         let line = |f: &Frame, g: &Frame| {
             let d = at - g.o;
@@ -541,7 +550,7 @@ impl Surface {
                 let alike = (major - a).abs() <= tol && (minor - b).abs() <= tol && f.o.dist(g.o) <= tol;
                 if alike && f.z.cross(g.z).norm() * (major.abs() + minor) <= tol { Some(true) } else { None }
             }
-            (Surface::Spline(s), Surface::Spline(t)) if Arc::ptr_eq(s, t) => Some(true),
+            (Surface::Spline(s), Surface::Spline(t)) => if Arc::ptr_eq(s, t) { Some(true) } else { s.same(t, at, tol) },
             _ => None,
         }
     }

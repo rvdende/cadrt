@@ -152,7 +152,7 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
         all.edge(f.curve.clone(), f.range, if closed { [ends[0]; 2] } else { ends });
     }
     let tell = |k: usize, at: &Place| solid(&seen[k], at).or_else(|| known(&beyond[k], at));
-    engine::build(&Candidates::new(&all, &group), tol, &|p, n| {
+    let out = engine::build(&Candidates::new(&all, &group), tol, &|p, n| {
         let was = old.sides(p, n)?;
         let mut out = was;
         for k in 0..2 {
@@ -162,7 +162,19 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
             }
         }
         Some(out)
-    })
+    })?;
+    // A face that lies where one was faces the way that one did: else the change turned the body inside out there.
+    let size = within.diagonal();
+    let facing = |i: usize, t: &Surface, flip: bool| {
+        let f = &out.faces()[i];
+        let at = f.surface.point(out.region(i).inner());
+        f.surface.same(t, at, size, tol.merge).map(|along| along == (f.flip == flip))
+    };
+    let turned = (0..out.faces().len()).any(|i| active.iter().any(|&a| what[a].is_none() && facing(i, &body.faces()[a].surface, body.faces()[a].flip) == Some(false)));
+    if out.faces().is_empty() || turned {
+        return Err(Refusal::Invalid("a change that turns the body inside out".to_string()));
+    }
+    Ok(out)
 }
 
 /// A face as a part of a surface made of some that touch: it counts on its own side of the fences that part it from them.

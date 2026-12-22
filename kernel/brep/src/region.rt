@@ -578,8 +578,18 @@ impl Region {
     }
 
     /// Whether the region holds the pole that its chart's rings lie about.
+    /// Whether the rings lie about a pole the region holds, or that one of its loops passes through.
     pub fn centred(&self) -> bool {
-        self.chart.middle() && self.side(v2(0.0, 0.0)) != Side::Out
+        if !self.chart.middle() {
+            return false;
+        }
+        if self.side(v2(0.0, 0.0)) != Side::Out {
+            return true;
+        }
+        let pole = self.surface.point(self.chart.back(v2(0.0, 0.0)));
+        let around = self.around_edges();
+        let merge = numeric::Tol::of(around.diagonal(), around.reach()).merge;
+        self.nearest_edge(pole).is_some_and(|(d, ..)| d <= merge)
     }
 
     fn poles(&self) -> [bool; 2] {

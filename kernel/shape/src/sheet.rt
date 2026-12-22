@@ -20,10 +20,57 @@ pub struct Sheet {
 struct Cell {
     middle: V2,
     /// The piece, where the surface may fold in it.
-    folded: Option<BSurface>,
+    folded: Option<Fold>,
     bounds: Bounds,
     frame: Frame,
     within: Bounds,
+}
+
+/// A piece in which the surface may fold, with its boxes.
+#[derive(Drop)]
+struct Fold {
+    piece: BSurface,
+    middle: V2,
+    frame: Frame,
+    within: Bounds,
+    bounds: Bounds,
+    close: Real,
+    folds: bool,
+}
+
+impl Fold {
+    /// A piece no wider one way than points are told apart by is a curve that way, and does not fold across it.
+    fn new(piece: BSurface, close: Real) -> Fold {
+        let (middle, frame, within) = laid(&piece);
+        let bounds = piece.bounds(piece.range(0), piece.range(1));
+        let folds = [0, 1].iter().all(|&way| reach(&piece, way) > close) && folds(&piece, &frame);
+        Fold { piece, middle, frame, within, bounds, close, folds }
+    }
+
+    /// Its halves about its middle across the way its net turns most, as that is the way it folds; none where it cannot be
+    /// parted.
+    fn parts(&self) -> Vec<Fold> {
+        let (u, v) = (self.piece.range(0), self.piece.range(1));
+        let open = |r: [Real; 2], m: Real| r[0] < m && m < r[1];
+        let turn = [0, 1].map(|way| turning(&self.piece, way, self.close));
+        let way = match [open(u, self.middle.x), open(v, self.middle.y)] {
+            [true, true] => if turn[1] > turn[0] { 1 } else { 0 },
+            [true, false] => 0,
+            [false, true] => 1,
+            [false, false] => return Vec::new(),
+        };
+        let (r, m) = if way == 0 { (u, self.middle.x) } else { (v, self.middle.y) };
+        let half = |h: [Real; 2]| if way == 0 { self.piece.between(h, v) } else { self.piece.between(u, h) };
+        [[r[0], m], [m, r[1]]].iter().map(|&h| Fold::new(half(h), self.close)).collect()
+    }
+}
+
+/// How far the longest line of the net goes one way.
+fn reach(s: &BSurface, way: usize) -> Real {
+    let [n, m] = s.size;
+    let at = |i: usize, j: usize| nurbs::drop(if way == 0 { s.points[j * m + i] } else { s.points[i * m + j] });
+    let (lines, count) = if way == 0 { (m, n) } else { (n, m) };
+    (0..lines).map(|i| (1..count).map(|j| at(i, j).dist(at(i, j - 1))).fold(ZERO, |a, b| a + b)).fold(ZERO, |a, b| a.max(b))
 }
 
 impl Sheet {
@@ -237,12 +284,11 @@ impl Sheet {
     /// The nearest place of a piece in which the surface folds. A point near that has a foot on either side of it, and
     /// Newton's method goes to the right one from no farther than about as far as that is from the fold: quartered toward the
     /// fold, the piece has a part like that about each.
-    fn about_fold(&self, p: V3, piece: &BSurface, best: &mut (V2, Real)) {
-        let (u, v) = (piece.range(0), piece.range(1));
-        let (middle, frame, within) = laid(piece);
-        let flat = if within.is_empty() { ZERO } else { within.dist2(frame.local(p)) };
-        let least = flat.max(piece.bounds(u, v).dist2(p)).sqrt();
-        let here = piece.point(middle.x, middle.y).dist(p);
+    fn about_fold(&self, p: V3, piece: &Fold, best: &mut (V2, Real)) {
+        let middle = piece.middle;
+        let flat = if piece.within.is_empty() { ZERO } else { piece.within.dist2(piece.frame.local(p)) };
+        let least = flat.max(piece.bounds.dist2(p)).sqrt();
+        let here = piece.piece.point(middle.x, middle.y).dist(p);
         if here < best.1 {
             *best = (middle, here);
         }
@@ -250,26 +296,18 @@ impl Sheet {
             return;
         }
         // What is nearer by less than points are told apart by is as good. A piece closes in on its middle, so it comes to that.
-        let halves = |r: [Real; 2], m: Real| if r[0] < m && m < r[1] { vec![[r[0], m], [m, r[1]]] } else { vec![r] };
-        let (us, vs) = (halves(u, middle.x), halves(v, middle.y));
-        let ends = best.1 - least <= self.close || us.len() * vs.len() == 1;
-        if ends || !folds(piece, &frame) {
+        let parts = if best.1 - least <= self.close || !piece.folds { Vec::new() } else { piece.parts() };
+        if parts.is_empty() {
             let found = self.foot(p, middle);
             if found.1 < best.1 {
                 *best = found;
             }
             return;
         }
-        let mut parts = Vec::with_capacity(4);
-        for &a in &us {
-            for &b in &vs {
-                let part = piece.between(a, b);
-                parts.push((part.bounds(a, b).dist2(p), part));
-            }
-        }
-        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, part) in parts {
-            self.about_fold(p, &part, best);
+        let mut order: Vec<(Real, usize)> = parts.iter().enumerate().map(|(i, f)| (f.bounds.dist2(p), i)).collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, i) in order {
+            self.about_fold(p, &parts[i], best);
         }
     }
 
@@ -283,6 +321,54 @@ impl Sheet {
             }
         }
         out
+    }
+
+    /// Whether the two are one surface where both are, and if so whether their normals agree. They are when a map of
+    /// their parameters, affine in each and found where both pass through `at`, makes their nets over what they share,
+    /// written on the same knots, lie within `tol` of each other: the surfaces then do too.
+    pub fn same(&self, other: &Sheet, at: V3, tol: Real) -> Option<bool> {
+        let (q, r) = (self.invert(at, None), other.invert(at, None));
+        if self.s.point(q.x, q.y).dist(other.s.point(r.x, r.y)) > tol {
+            return None;
+        }
+        let (j, k) = (self.s.patch(q.x, q.y, 1), other.s.patch(r.x, r.y, 1));
+        let (uu, uv, vv) = (k.u.dot(k.u), k.u.dot(k.v), k.v.dot(k.v));
+        let det = uu * vv - uv * uv;
+        let along = |d: V3| [(d.dot(k.u) * vv - d.dot(k.v) * uv) / det, (d.dot(k.v) * uu - d.dot(k.u) * uv) / det];
+        let (du, dv) = (along(j.u), along(j.v));
+        let swap = (du[1] * dv[0]).abs() > (du[0] * dv[1]).abs();
+        let (mut t, r, rate) = if swap { (other.s.swapped(), [r.y, r.x], [du[1], dv[0]]) } else { (other.s.clone(), [r.x, r.y], [du[0], dv[1]]) };
+        let mut shared = [[ZERO; 2]; 2];
+        for way in 0..2 {
+            let [lo, hi] = t.range(way);
+            let to = |y: Real| [q.x, q.y][way] + (y - r[way]) / rate[way];
+            let (a, b) = (to(lo).min(to(hi)), to(lo).max(to(hi)));
+            let turned = rate[way] < 0.0;
+            t = t.each(way, &|c| if turned { c.reversed().over(a, b) } else { c.over(a, b) });
+            let mine = self.s.range(way);
+            shared[way] = [mine[0].max(a), mine[1].min(b)];
+            if shared[way][0] >= shared[way][1] {
+                return None;
+            }
+        }
+        let mut both = [self.s.between(shared[0], shared[1]), t.between(shared[0], shared[1])];
+        for way in 0..2 {
+            let first = |s: &BSurface| {
+                let s = if way == 0 { s.swapped() } else { s.clone() };
+                BCurve { degree: s.degree[1], knots: s.knots[1].clone(), points: s.points[..s.size[1]].to_vec() }
+            };
+            let [model, _] = first(&both[0]).alike(&first(&both[1]));
+            both = both.map(|s| s.each(way, &|c| c.clamp().over(ZERO, ONE).written(model.degree, &model.knots)));
+        }
+        let [a, b] = &both;
+        if a.size != b.size {
+            return None;
+        }
+        let (wa, wb) = (a.points[0][3], b.points[0][3]);
+        let one = a.points.iter().zip(b.points.iter()).all(|(x, y)| {
+            nurbs::drop(*x).dist(nurbs::drop(*y)) <= tol && numeric::negligible(x[3] * wb - y[3] * wa, (x[3] * wb).abs().max((y[3] * wa).abs()))
+        });
+        if one { Some(j.u.cross(j.v).dot(k.u.cross(k.v)) > 0.0) } else { None }
     }
 
     pub fn invert(&self, p: V3, guess: Option<V2>) -> V2 {
@@ -336,7 +422,7 @@ fn divide(s: &BSurface, smallest: Real, close: Real, out: &mut Vec<Cell>) {
         return;
     }
     let (middle, frame, within) = laid(s);
-    let folded = if folds(s, &frame) { Some(s.clone()) } else { None };
+    let folded = if folds(s, &frame) { Some(Fold::new(s.clone(), close)) } else { None };
     out.push(Cell { middle, folded, bounds, frame, within });
 }
 

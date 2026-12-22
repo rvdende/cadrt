@@ -167,6 +167,24 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing) -> Made<Vec<P
         let wanted = |f: usize| next.contains(&f) || ways.iter().any(|w| reaches(&near, f, &a.pieces[w.piece], r)) || !all && smooth(f).iter().any(|&g| kept[g]);
         let more: Vec<usize> = (0..kept.len()).filter(|&f| heeded[f] && !kept[f] && wanted(f)).collect();
         if more.is_empty() {
+            // At the middle of an edge the ball may touch a face beyond only an edge where the body turns the other way
+            // or not at all. Past one that turns as the blend does it would stand outside the body: it is too big there.
+            let beyond = |e: usize| {
+                let m = parts.edges[e].mid_point();
+                let foot = |w: &Way| {
+                    let piece = &a.pieces[w.piece];
+                    piece.curve.point(piece.curve.nearest(m, piece.range[0], piece.range[1]))
+                };
+                let Some(q) = ways.iter().filter(|w| at(w, e)).map(foot).min_by(|x, y| x.dist(m).total_cmp(&y.dist(m))) else { return false };
+                creases.near.users[e].iter().any(|&(f, _)| {
+                    let s = &parts.faces[f].surface;
+                    let x = s.point(s.invert(q, None));
+                    !over_hole(creases.near, f, x) && roll.passed(f, x).iter().any(|u| creases.bend[u.edge] * up > 0.0 && !creases.chosen[u.edge])
+                })
+            };
+            if chosen.iter().any(|&e| beyond(e)) {
+                return Err(Refusal::Invalid("a ball too big for the faces it blends".to_string()));
+            }
             return match brep::lost("the ball touches two faces", &a.lost) {
                 Some(why) => Err(why),
                 None => roll.patches(&a, &d, &ways, &chosen, out),
@@ -242,26 +260,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
 
     /// The edges of a face past which a point of its surface is.
     fn passed(&self, f: usize, x: V3) -> Vec<Use> {
-        let (near, merge) = (self.near, self.near.tol.merge);
-        let r = &near.regions[f];
-        if r.has(x) != Side::Out {
-            return Vec::new();
-        }
-        let uses = near.parts.faces[f].loops.iter().flatten().copied();
-        let Some((far, [i, j], t)) = r.nearest_edge(x) else { return Vec::new() };
-        if far <= merge {
-            return Vec::new();
-        }
-        let u = near.parts.faces[f].loops[i][j];
-        let edge = &near.parts.edges[u.edge];
-        let y = edge.curve.point(t);
-        let corner = edge.ends.iter().copied().find(|&v| near.parts.vertices[v].dist(y) <= merge);
-        let beyond = |o: &Use| {
-            let e = &near.parts.edges[o.edge];
-            let meets = o.edge == u.edge || corner.is_some_and(|v| e.ends.contains(&v));
-            meets && (x - y).dot(near.into(f, o.edge, o.along, e.curve.nearest(y, e.range[0], e.range[1]))) < -merge
-        };
-        uses.filter(beyond).collect()
+        passed(self.near, f, x)
     }
 
     /// Whether the ball about `q` that touches these may not cut into face `g`.
@@ -653,4 +652,35 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         }
         Some(Patch { region: region(&out.parts, ball), walls: self.walls(&touched) })
     }
+}
+
+/// The edges of a face past which a point of its surface is.
+pub(crate) fn passed(near: &Near, f: usize, x: V3) -> Vec<Use> {
+    let merge = near.tol.merge;
+    let r = &near.regions[f];
+    if r.has(x) != Side::Out {
+        return Vec::new();
+    }
+    let uses = near.parts.faces[f].loops.iter().flatten().copied();
+    let Some((far, [i, j], t)) = r.nearest_edge(x) else { return Vec::new() };
+    if far <= merge {
+        return Vec::new();
+    }
+    let u = near.parts.faces[f].loops[i][j];
+    let edge = &near.parts.edges[u.edge];
+    let y = edge.curve.point(t);
+    let corner = edge.ends.iter().copied().find(|&v| near.parts.vertices[v].dist(y) <= merge);
+    let beyond = |o: &Use| {
+        let e = &near.parts.edges[o.edge];
+        let meets = o.edge == u.edge || corner.is_some_and(|v| e.ends.contains(&v));
+        meets && (x - y).dot(near.into(f, o.edge, o.along, e.curve.nearest(y, e.range[0], e.range[1]))) < -merge
+    };
+    uses.filter(beyond).collect()
+}
+
+/// Whether a point of a face's surface is over a hole in the face: within the loop nearest it, which goes round it, so that
+/// the face lies on every side of it.
+pub(crate) fn over_hole(near: &Near, f: usize, x: V3) -> bool {
+    let r = &near.regions[f];
+    r.nearest_edge(x).is_some_and(|(_, [i, _], _)| r.around(i, x).is_some_and(|n| n != 0.0))
 }

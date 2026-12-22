@@ -303,6 +303,15 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
         if lost.get() {
             return Err(Refusal::Unsupported("a chamfer that is wider than a face it would meet".to_string()));
         }
+        let mid = HALF * (lo + hi);
+        let beyond = |k: usize| {
+            let on = &near.parts.faces[sides[k].0].surface;
+            let x = on.point(on.invert(foot(k, mid), None));
+            !crate::round::over_hole(near, sides[k].0, x) && crate::round::passed(near, sides[k].0, x).iter().any(|u| self.creases.bend[u.edge] * up > 0.0 && !self.all.iter().any(|o| o.edge == u.edge))
+        };
+        if beyond(0) || beyond(1) {
+            return Err(Refusal::Invalid("a chamfer wider than the faces it cuts".to_string()));
+        }
         let walls = sides.map(|s| self.wall(s.0, up));
         // Where the faces run on into each other at the edge there is nothing to bend.
         let bent = b.section != Section::Flat;

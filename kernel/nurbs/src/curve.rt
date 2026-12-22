@@ -155,10 +155,12 @@ impl BCurve {
         BCurve { degree: p, knots, points }
     }
 
-    /// The curve run on to `[a, b]`, past its own ends, as the polynomials of its first and last spans go on. Each control
-    /// point near an end is the span's blossom at `degree` knots that follow each other, and has those at the end moved one
-    /// by one.
+    /// The curve run on to `[a, b]` where that is past its own ends, as the polynomials of its first and last spans go on; an
+    /// end within them is kept. Each control point near an end is the span's blossom at `degree` knots that follow each
+    /// other, and has those at the end moved one by one.
     pub fn past(&self, a: Real, b: Real) -> BCurve {
+        let [start, end] = self.range();
+        let (a, b) = (a.min(start), b.max(end));
         let mut c = self.clamp();
         let (p, n) = (c.degree, c.points.len() - 1);
         for r in 1..p + 1 {

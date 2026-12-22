@@ -151,8 +151,9 @@ pub fn between(p: &Path, q: &Path, tol: Real) -> Surface {
     let (c, d) = (q.from(), q.to());
     match (&p.curve, &q.curve) {
         (Curve::Line { .. }, Curve::Line { .. }) => {
-            let n = (b - a).cross(c - a).unit();
-            if (d - a).dot(n).abs() <= tol {
+            let [m, k] = [c, d].map(|x| (b - a).cross(x - a));
+            let n = if m.norm2() >= k.norm2() { m } else { k }.unit();
+            if n.norm2() > 0.0 && [c, d].iter().all(|&x| (x - a).dot(n).abs() <= tol) {
                 return Surface::Plane(Frame::toward(a, n, b - a));
             }
         }

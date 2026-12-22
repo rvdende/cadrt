@@ -703,6 +703,7 @@ impl<'a, 'b> Side<'a, 'b> {
                 d.lies.push([e, i]);
                 d.lies.push([e, m]);
                 d.touch.push([i, m]);
+                d.sign(Origin::Face(f));
             }
         }
     }

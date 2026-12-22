@@ -57,7 +57,10 @@ pub fn mass(b: &Body) -> Mass {
 }
 
 pub fn area(r: &Region) -> Real {
-    face(r, r.bounds().diagonal(), &Rule::new())[0]
+    let m = Affine::shift(-r.bounds().middle());
+    let loops = r.loops.iter().map(|l| l.iter().map(|p| p.moved(&m)).collect()).collect();
+    let here = Region::new(&r.surface.moved(&m, [ZERO, ONE], [ZERO, ONE]), r.flip, loops);
+    face(&here, here.bounds().diagonal(), &Rule::new())[0]
 }
 
 fn add(a: &mut Sums, b: &Sums, w: Real) {

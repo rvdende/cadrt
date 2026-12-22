@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{HALF, INFINITY, ONE, Real, ZERO};
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO};
 use crate::{invalid, Made};
 use brep::{Path, Region, Side};
-use geom::{v2, Affine, Bounds, Frame, V2, V3};
+use geom::{v2, v3, Affine, Bounds, Frame, V2, V3};
 use meet::{hits, Field, Search};
 use nurbs::BCurve;
 use shape::{Curve, Surface, TURN};
@@ -44,6 +44,7 @@ pub fn rectangle(a: V2, b: V2) -> Vec<Path> {
     polygon(&[a, v2(b.x, a.y), b, v2(a.x, b.y)])
 }
 
+/// The curve as paths that turn no corner, split where it does. Of a polynomial curve of degree one, each is a line.
 pub fn spline(c: &BCurve) -> Vec<Path> {
     let [a, b] = c.range();
     let mut ends = vec![a];
@@ -51,7 +52,15 @@ pub fn spline(c: &BCurve) -> Vec<Path> {
         ends.push(k);
     }
     ends.push(b);
-    ends.windows(2).map(|w| Path { curve: Curve::spline(c.between(w[0], w[1])), range: [w[0], w[1]], along: true }).collect()
+    let piece = |w: &[Real]| {
+        let part = c.between(w[0], w[1]);
+        if part.degree == 1 && part.is_polynomial() {
+            let (curve, range) = Curve::segment(part.start(), part.end());
+            return Path { curve, range, along: true };
+        }
+        Path { curve: Curve::spline(part), range: [w[0], w[1]], along: true }
+    };
+    ends.windows(2).map(piece).collect()
 }
 
 impl Wire {
@@ -119,22 +128,23 @@ impl Wire {
         Ok(())
     }
 
-    /// Whether two of its curves meet anywhere but where one follows the other.
+    /// Whether two of its curves, or two pieces of one, meet anywhere but where one follows the other.
     fn crosses(&self) -> bool {
         let fine = self.tol();
         let search = Search::new(fine);
         let plane = Surface::Plane(self.frame);
-        let all: Vec<(usize, usize)> = (0..self.loops.len()).flat_map(|i| (0..self.loops[i].len()).map(move |j| (i, j))).collect();
+        let loops: Vec<Vec<Path>> = self.loops.iter().map(|l| l.iter().flat_map(|p| self.unturned(p, fine.merge)).collect()).collect();
+        let all: Vec<(usize, usize)> = (0..loops.len()).flat_map(|i| (0..loops[i].len()).map(move |j| (i, j))).collect();
         let joint = |a: (usize, usize), b: (usize, usize), x: V3| {
-            let n = self.loops[a.0].len();
-            let (p, q) = (&self.loops[a.0][a.1], &self.loops[b.0][b.1]);
+            let n = loops[a.0].len();
+            let (p, q) = (&loops[a.0][a.1], &loops[b.0][b.1]);
             a.0 == b.0
                 && (((a.1 + 1) % n == b.1 && x.dist(p.to()) <= fine.merge) || ((b.1 + 1) % n == a.1 && x.dist(p.from()) <= fine.merge))
                 && x.dist(q.to()).min(x.dist(q.from())) <= fine.merge
         };
         for (k, &a) in all.iter().enumerate() {
             for &b in &all[k + 1..] {
-                let (p, q) = (&self.loops[a.0][a.1], &self.loops[b.0][b.1]);
+                let (p, q) = (&loops[a.0][a.1], &loops[b.0][b.1]);
                 let within = p.bounds().grow(fine.merge);
                 if !within.meets(&q.bounds()) {
                     continue;
@@ -146,10 +156,11 @@ impl Wire {
                     let foot = q.curve.point(q.curve.nearest(x, q.range[0], q.range[1]));
                     (x.dist(foot) <= fine.merge).then_some(x)
                 };
-                let met = found.at.iter().filter_map(|&t| on_q(t)).any(|x| !joint(a, b, x));
+                let met = found.at.iter().filter_map(|&t| on_q(t)).any(|x| !joint(a, b, x) && Wire::crossing_at(&loops, &self.frame, x, fine.merge));
                 let along = found.along.iter().any(|r| {
-                    let at_joint = r.iter().any(|&t| joint(a, b, p.curve.point(t)));
-                    r[1] - r[0] > ZERO && !at_joint && on_q(HALF * (r[0] + r[1])).is_some()
+                    let [s, t] = [q.from(), q.to()].map(|y| p.curve.nearest(y, r[0], r[1]));
+                    let (lo, hi) = (s.min(t), s.max(t));
+                    p.curve.point(lo).dist(p.curve.point(hi)) > fine.merge && on_q(HALF * (lo + hi)).is_some()
                 });
                 if met || along {
                     return true;
@@ -157,6 +168,100 @@ impl Wire {
             }
         }
         false
+    }
+
+    /// The path cut where its tangent has turned by a quarter turn or more, so that no piece turns by a half turn and
+    /// none can cross itself. A spline's span turns no further than the edges of its control polygon do, and is halved
+    /// until they lie on one side of a line through the origin, or the span is no longer than `merge`.
+    fn unturned(&self, p: &Path, merge: Real) -> Vec<Path> {
+        let [a, b] = p.range;
+        let mut cuts = vec![a];
+        match &p.curve {
+            Curve::Line { .. } => {}
+            Curve::Circle { .. } | Curve::Ellipse { .. } => {
+                let n = ((b - a) / (TURN / 4.0)).ceil().max(1.0);
+                let mut k = ONE;
+                while k < n {
+                    cuts.push(a + (b - a) * k / n);
+                    k = k + ONE;
+                }
+            }
+            Curve::Spline(c) => {
+                let mut ends: Vec<Real> = c.breaks().into_iter().filter(|&k| k > a && k < b).collect();
+                ends.push(b);
+                let mut left: Vec<[Real; 2]> = Vec::new();
+                let mut from = a;
+                for &to in &ends {
+                    left.push([from, to]);
+                    from = to;
+                }
+                left.reverse();
+                while let Some([lo, hi]) = left.pop() {
+                    let part = c.between(lo, hi);
+                    let flat: Vec<V2> = part.points.iter().map(|h| self.frame.local(v3(h[0] / h[3], h[1] / h[3], h[2] / h[3]))).map(|q| v2(q.x, q.y)).collect();
+                    let edges: Vec<V2> = flat.windows(2).map(|w| w[1] - w[0]).filter(|e| e.norm() > merge).collect();
+                    let mean = edges.iter().fold(v2(0.0, 0.0), |m, e| m + *e / e.norm());
+                    let one_side = edges.iter().all(|e| e.dot(mean) > 0.0);
+                    if one_side || part.bounds(lo, hi).diagonal() <= merge {
+                        if lo > a {
+                            cuts.push(lo);
+                        }
+                        continue;
+                    }
+                    let mid = HALF * (lo + hi);
+                    left.push([mid, hi]);
+                    left.push([lo, mid]);
+                }
+            }
+        }
+        cuts.push(b);
+        let mut out: Vec<Path> = cuts.windows(2).map(|w| Path { curve: p.curve.clone(), range: [w[0], w[1]], along: p.along }).collect();
+        if !p.along {
+            out.reverse();
+        }
+        out
+    }
+
+    /// Whether two of the ways the loops pass through `x` cross there: the ways each comes in and goes out by alternate
+    /// round it with another's. Ways that leave alike are told apart as far off as it takes the one that bends most to leave
+    /// its tangent by `merge`.
+    fn crossing_at(loops: &[Vec<Path>], frame: &Frame, x: V3, merge: Real) -> bool {
+        let mut passes: Vec<[(&Path, Real, Real); 2]> = Vec::new();
+        for l in loops {
+            let n = l.len();
+            for (j, p) in l.iter().enumerate() {
+                let t = p.curve.nearest(x, p.range[0], p.range[1]);
+                if p.curve.point(t).dist(x) > merge || x.dist(p.from()) <= merge {
+                    continue;
+                }
+                let ahead = if p.along { ONE } else { -ONE };
+                if x.dist(p.to()) <= merge {
+                    let q = &l[(j + 1) % n];
+                    let (end, start) = (if p.along { p.range[1] } else { p.range[0] }, if q.along { q.range[0] } else { q.range[1] });
+                    passes.push([(p, end, -ahead), (q, start, if q.along { ONE } else { -ONE })]);
+                } else {
+                    passes.push([(p, t, -ahead), (p, t, ahead)]);
+                }
+            }
+        }
+        let bend = |&(p, t, _): &(&Path, Real, Real)| {
+            let [_, d, dd, _] = p.curve.jet(t, 2);
+            d.cross(dd).norm() / d.norm().powi(3)
+        };
+        let most = passes.iter().flatten().map(bend).fold(ZERO, Real::max);
+        let far = if most > 0.0 { (merge * 2.0 / most).sqrt() } else { merge };
+        let angle = |&(p, t, way): &(&Path, Real, Real)| {
+            let speed = p.curve.jet(t, 1)[1].norm();
+            let there = (t + way * far / speed).clamp(p.range[0], p.range[1]);
+            let d = frame.local(p.curve.point(there)) - frame.local(p.curve.point(t));
+            d.y.atan2(d.x)
+        };
+        let ways: Vec<[Real; 2]> = passes.iter().map(|w| [angle(&w[0]), angle(&w[1])]).collect();
+        let round = |a: Real, from: Real| shape::wrap(a - from, ZERO);
+        ways.iter().enumerate().any(|(i, a)| {
+            let span = round(a[1], a[0]);
+            ways[i + 1..].iter().any(|b| (round(b[0], a[0]) < span) != (round(b[1], a[0]) < span))
+        })
     }
 
     pub fn bounds(&self) -> Bounds {

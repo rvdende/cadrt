@@ -456,7 +456,7 @@ fn layout(w: &Wire, way: &[Step], law: &Law, mitred: bool) -> Made<Way> {
             return invalid("the section does not come back as it left");
         }
     }
-    let section = if goes[0].onward(w.frame.o).dot(w.frame.z) > 0.0 { w.clone() } else { w.turned() };
+    let section = if w.side(&|x| goes[0].onward(x).dot(w.frame.z), -tol.merge) == Some(false) { w.turned() } else { w.clone() };
     let corners = (0..n).filter(|&k| bent(k)).map(|k| (k, curves[k].to(), [heads[k][1], heads[(k + 1) % n][0]])).collect();
     Ok(Way { section, goes, places, corners, closed: closed && (mitred || !bent(n - 1)), tol })
 }

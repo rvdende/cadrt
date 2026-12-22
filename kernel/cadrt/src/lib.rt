@@ -66,16 +66,16 @@ fn spline(c: BCurve) -> Path {
     Path { curve: Curve::spline(c), range, along: true }
 }
 
-fn segment(s: &Segment) -> Result<Path, Refusal> {
+fn segment(s: &Segment) -> Result<Vec<Path>, Refusal> {
     Ok(match s {
-        Segment::Line(a, b) => make::line(point(*a), point(*b)),
-        Segment::Arc { center, radius, start, sweep } => make::arc(point(*center), r(*radius), r(*start), r(*sweep)),
+        Segment::Line(a, b) => vec![make::line(point(*a), point(*b))],
+        Segment::Arc { center, radius, start, sweep } => vec![make::arc(point(*center), r(*radius), r(*start), r(*sweep))],
         Segment::Conic { a, apex, b, w } => {
             let w = r(*w);
             let h = |p: P2, w: Real| lift(point(p).flat(), w);
             let knots = vec![r(0.0), r(0.0), r(0.0), ONE, ONE, ONE];
             match BCurve::new(2, knots, vec![h(*a, ONE), h(*apex, w), h(*b, ONE)]) {
-                Some(c) => spline(c),
+                Some(c) => vec![spline(c)],
                 None => return Err(refusal(Kind::Invalid, "a conic that is no curve")),
             }
         }
@@ -89,7 +89,7 @@ fn segment(s: &Segment) -> Result<Path, Refusal> {
                     let n = s.ctrl.len().saturating_sub(degree);
                     let (a, b) = (s.knots.get(degree), s.knots.get(n + degree));
                     let (Some(&a), Some(&b)) = (a, b) else { return Err(refusal(Kind::Invalid, "a spline's knots do not fit it")) };
-                    Path { curve: Curve::spline(c), range: [r(a), r(b)], along: true }
+                    make::spline(&c.between(r(a), r(b)))
                 }
                 None => return Err(refusal(Kind::Invalid, "a spline that is no curve")),
             }
@@ -102,7 +102,7 @@ fn wire(on: &Frame, profile: &[Vec<Segment>]) -> Result<Wire, Refusal> {
     for l in profile {
         let mut paths = Vec::new();
         for s in l {
-            paths.push(segment(s)?);
+            paths.extend(segment(s)?);
         }
         loops.push(paths);
     }
@@ -453,7 +453,13 @@ impl call::Kernel for Cadrt {
             }
             Edit::DeleteFaces { faces: points } => ours(edit::delete(s, &faces(s, points)?)),
             Edit::MoveFaces { faces: points, matrix } => ours(edit::move_faces(s, &faces(s, points)?, &motion(matrix))),
-            Edit::Shell { open, thickness } => ours(skin::shell(s, &faces(s, open)?, r(*thickness), false, true)),
+            Edit::Shell { open, thickness } => {
+                let out = ours(skin::shell(s, &faces(s, open)?, r(*thickness), false, true))?;
+                if !skin::hollows(s, &out) {
+                    return Err(refusal(Kind::Invalid, "a wall as thick as the part, which leaves no room inside"));
+                }
+                Ok(out)
+            }
             Edit::Draft { faces: points, origin, pull, angle } => {
                 ours(edit::draft(s, &faces(s, points)?, r(*angle), p3(*pull), p3(*origin)))
             }

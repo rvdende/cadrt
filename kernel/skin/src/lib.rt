@@ -8,7 +8,7 @@ mod solid;
 
 pub use draw::{between, draw, rail, Drawing, Origin, DEGREE};
 pub use near::Near;
-pub use solid::{grow, hollow, shell, shrink, thicken};
+pub use solid::{grow, hollow, hollows, shell, shrink, thicken};
 
 #[cfg(test)]
 mod tests;

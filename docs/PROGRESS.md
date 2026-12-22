@@ -1,13 +1,13 @@
 # Progress
 
-State on 2026-12-21. [DESIGN.md](DESIGN.md) says what the parts are for.
+State on 2026-12-22. [DESIGN.md](DESIGN.md) says what the parts are for.
 
 ## Suites
 
 | Suite | Passed | Note |
 |---|---|---|
-| brep-bench (624 cases) | 579 | By the bench's own harness: 579 pass, none is wrong, 1 is built without a settled number to hold it against, 31 are refused, 11 run out of time, 2 are missing. The eleven are bodies that tumble round a torus and bodies carried along a spline, which were refused before sheets that fold were cut where they fold |
-| brep-conformance 3.0.2 (5136 cases, without NIST's files) | 3574 | cadrt offers what 4041 of the cases call, and passes 88.4% of those. 153 fail, 8 crash (chamfers of spline walls at a sharp corner), 11 run out of time. Most failures are inputs the protocol says must be refused that cadrt builds: profiles that cross themselves, holes outside their profile, screws whose turns collide, fillets too big for their faces, faces pushed through the part. [The run](results/conformance.txt) |
+| brep-bench (624 cases) | 579 | By the bench's own harness: 579 pass, none is wrong, 1 is built without a settled number to hold it against, 31 are refused, 11 run out of time, 2 are missing. The eleven are bodies that tumble round a torus and bodies carried along a spline |
+| brep-conformance 3.0.2 (5136 cases, without NIST's files) | 4400 | cadrt offers what 4771 of the cases call, and passes 92.2% of those. 61 fail, none crash, 23 run out of time, 287 are refused. A third of the failures are one family, a fillet bigger than the rounds on its chain (below, Known faults). [The run](results/conformance.txt) |
 
 ## Parts
 
@@ -18,10 +18,10 @@ State on 2026-12-21. [DESIGN.md](DESIGN.md) says what the parts are for.
 | `meet` | Written: curve with surface, surface with surface |
 | `engine` | Written: booleans of any number of bodies, coincident and touching faces included |
 | `make` | Primitives, extrusion, revolution, screws, ruled lofts, pyramids, and sheets of curves extruded or turned. Sweeps along paths and smooth lofts are missing |
-| `measure` | Volume, area, moments. Distance, sections, meshes and the rest are missing |
+| `measure` | Volume, area, moments, and section areas, each integrated about the region's own middle. Distance, meshes and the rest are missing |
 | `swept` | What a body passes through as it slides, turns or screws, one motion after another |
 | `edit` | Faces moved, replaced, drafted, pushed and deleted. Free-form faces cannot be pushed yet |
-| `step` | Files written, AP214. Reading is missing |
+| `step` | Files written, AP214. Read: AP203, AP214 and AP242, faceted and tessellated faces, every kind of spline and conic, voids, and assemblies with their placements; loose faces are sewn by `engine::stitch` and mended within the file's own uncertainty |
 | `trial` | Tests that need several crates, each against a volume in closed form, on frames that are aslant |
 | `skin` | Solids grown and shrunk, shells, sheets thickened; corners rounded or sharp. An offset that folds over itself is refused |
 | `call` | The protocol of brep-conformance (1.1.0): every request, its refusals and its replies, read from and written to JSON lines, and `call`, the one function through which every request reaches a kernel. Proved |
@@ -90,7 +90,9 @@ has been fixed and what is open.
 
 ## Next
 
-1. The inputs that cadrt builds and must refuse, then the 8 crashes, then the functions of the protocol not offered yet.
+1. The 287 refusals of what cadrt should build, most of them fillets along chains of earlier rounds; the fillet bigger than
+   the rounds on its chain; then the functions of the protocol not offered yet (`distance`, `interference`, the fillets of
+   several or varying radii).
 2. The kernel's own obligations in `call::Kernel`'s contracts, and the crates under `cadrt` proved safe from `numeric` up,
    so that the adapter's binary carries a verdict down to the x86 model.
 3. Contracts: interval arithmetic encloses the real result, then the boundary's invariant and the engine's rule. Open goals of
@@ -105,4 +107,12 @@ has been fixed and what is open.
 - Swept bodies: turns of a screw that overlap those before them are refused, as a wall that crosses itself is not cut there. So
   are some rings that fold over themselves as they go (`swept/ring-pushed-in-*`); tori that tumble and rings carried along a
   spline run out of time.
-- `measure` and the methods that halve until they fit give up without a word at their least step.
+- `measure` and the methods that halve until they fit give up without a word at their least step. A fit of something that
+  jumps is the worst of it: it crowds its knots at the jump, and every later search on the surface works through them.
+- Unproved plain Rattle checks no index and no overflow at run time (`checked_operations` is off outside the Rust dialect), so
+  an index past the end reads whatever lies there. A crash of the adapter is most likely that.
+- A fillet whose radius is above that of a convex round on its chain (`fillets/top-loop-bigger-than-corner-rounds`) rounds
+  the whole upright corner: the ball cannot touch the round, and the open corner between the pivoting ball and the round
+  has no rule yet for how it closes.
+- `distance` and `interference` are not offered: the gap between two solids needs closest points between any two faces,
+  edges and corners.
