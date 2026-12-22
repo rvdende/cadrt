@@ -1,13 +1,13 @@
 # Progress
 
-State on 2026-12-22. [DESIGN.md](DESIGN.md) says what the parts are for.
+State on 2026-12-23. [DESIGN.md](DESIGN.md) says what the parts are for.
 
 ## Suites
 
 | Suite | Passed | Note |
 |---|---|---|
-| brep-bench (624 cases) | 579 | By the bench's own harness: 579 pass, none is wrong, 1 is built without a settled number to hold it against, 31 are refused, 11 run out of time, 2 are missing. The eleven are bodies that tumble round a torus and bodies carried along a spline |
-| brep-conformance 3.0.2 (5136 cases, without NIST's files) | 4400 | cadrt offers what 4771 of the cases call, and passes 92.2% of those. 61 fail, none crash, 23 run out of time, 287 are refused. A third of the failures are one family, a fillet bigger than the rounds on its chain (below, Known faults). [The run](results/conformance.txt) |
+| brep-bench (624 cases) | 579 | By the bench's own harness: 579 pass, none is wrong, 1 is built without a settled number to hold it against, 30 are refused, 12 run out of time, 2 are missing. The twelve are bodies that tumble round a torus, bodies carried along a spline, and the five-axis dome, which is now built right but in 180 s |
+| brep-conformance 3.0.2 (5136 cases, without NIST's files) | 4516 | cadrt offers what 4770 of the cases call, and passes 94.7% of those. 28 fail, none crash, 17 run out of time, 209 are refused. [The run](results/conformance.txt) |
 
 ## Parts
 
@@ -26,7 +26,7 @@ State on 2026-12-22. [DESIGN.md](DESIGN.md) says what the parts are for.
 | `skin` | Solids grown and shrunk, shells, sheets thickened; corners rounded or sharp. An offset that folds over itself is refused |
 | `call` | The protocol of brep-conformance (1.1.0): every request, its refusals and its replies, read from and written to JSON lines, and `call`, the one function through which every request reaches a kernel. Proved |
 | `cadrt` | `call`'s kernel trait, carried out by cadrt's crates; `cadrt/serve` is the adapter, a program that answers standard input with `call::serve` |
-| `blend` | Fillets by a rolling ball and chamfers, mitred or closed flat, along any edges. A fillet's radius is the same all along; a chamfer's widths may change. At an inside corner where edges that stand out meet one that does not the ball rolls about what is there, as the spec of a rolling ball has it |
+| `blend` | Fillets by a rolling ball and chamfers, mitred or closed flat, along any edges. A fillet's radius is the same all along; a chamfer's widths may change. At an inside corner where edges that stand out meet one that does not the ball rolls about what is there, as the spec of a rolling ball has it. Runs that meet at a corner where every other edge bends as they do are rounded apart and cross there; about a turn tighter than itself the ball pivots, and covers what lies between its runs up to the plane through its centre |
 
 ## Speed
 
@@ -90,8 +90,8 @@ has been fixed and what is open.
 
 ## Next
 
-1. The 287 refusals of what cadrt should build, most of them fillets along chains of earlier rounds; the fillet bigger than
-   the rounds on its chain; then the functions of the protocol not offered yet (`distance`, `interference`, the fillets of
+1. The 209 refusals of what cadrt should build, most of them fillets along chains of earlier rounds and rims; then the
+   functions of the protocol not offered yet (`distance`, `interference`, the fillets of
    several or varying radii).
 2. The kernel's own obligations in `call::Kernel`'s contracts, and the crates under `cadrt` proved safe from `numeric` up,
    so that the adapter's binary carries a verdict down to the x86 model.
@@ -111,8 +111,5 @@ has been fixed and what is open.
   jumps is the worst of it: it crowds its knots at the jump, and every later search on the surface works through them.
 - Unproved plain Rattle checks no index and no overflow at run time (`checked_operations` is off outside the Rust dialect), so
   an index past the end reads whatever lies there. A crash of the adapter is most likely that.
-- A fillet whose radius is above that of a convex round on its chain (`fillets/top-loop-bigger-than-corner-rounds`) rounds
-  the whole upright corner: the ball cannot touch the round, and the open corner between the pivoting ball and the round
-  has no rule yet for how it closes.
 - `distance` and `interference` are not offered: the gap between two solids needs closest points between any two faces,
   edges and corners.

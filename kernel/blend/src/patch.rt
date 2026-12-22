@@ -51,8 +51,21 @@ impl Patch {
         let mut out = beyond(height, m, n, merge);
         // Where a surface ends its nearest place may be on its rim, and `p` beside it.
         let beside = (p - x - m * height).norm() > merge;
-        if beside || out == [false, false] || self.region.has(x) == Side::Out && !self.region.nearest_edge(x).is_some_and(|e| e.0 <= merge) {
+        let rim = self.region.nearest_edge(x).filter(|e| e.0 <= merge);
+        if beside || out == [false, false] || self.region.has(x) == Side::Out && rim.is_none() {
             return [false, false];
+        }
+        // In front of its rim the patch ends where the normals along the rim go: `p` is there, and in on the side that
+        // looks into the region.
+        if let Some((_, [i, j], t)) = rim {
+            if height > merge {
+                let path = &self.region.loops[i][j];
+                let inward = m.cross(path.curve.tangent(t) * if path.along { ONE } else { -ONE });
+                let k = n.dot(inward);
+                if k != 0.0 {
+                    out = both(out, [k > 0.0, k < 0.0]);
+                }
+            }
         }
         for w in &self.walls {
             out = both(out, w.sides(p, n, merge));

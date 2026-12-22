@@ -29,10 +29,72 @@ pub fn fillet(body: &Body, edges: &[usize], r: Real) -> Made<Body> {
         let edges: Vec<usize> = (0..filled.edges().len()).filter(|&e| left(&filled.edges()[e])).collect();
         return if edges.is_empty() { Ok(filled) } else { fillet(&filled, &edges, r) };
     }
+    let up = if outer.is_empty() { -ONE } else { ONE };
+    let runs = runs(&creases, if outer.is_empty() { &inner } else { &outer }, up);
+    if runs.len() > 1 {
+        let made = runs.iter().map(|run| fillet(body, run, r)).collect::<Made<Vec<Body>>>()?;
+        let all: Vec<&Body> = made.iter().collect();
+        return if up > 0.0 { engine::common(&all) } else { engine::join(&all) };
+    }
     let mut out = Drawing::new(parts.clone());
     let cuts = rolled(&creases, ONE, r, &mut out)?;
     let fills = rolled(&creases, -ONE, r, &mut out)?;
     blended(body, &out, &cuts, &fills, whole.tol)
+}
+
+/// The edges by the runs that are rounded apart. Two runs that meet at a corner where every other edge bends as theirs do
+/// each go on to the face across them, and their rounds cross there: the result is what each leaves of the body, together.
+/// Runs that cross nowhere are rounded together.
+fn runs(creases: &Creases, chosen: &[usize], up: Real) -> Vec<Vec<usize>> {
+    let near = creases.near;
+    let mut lead: Vec<usize> = (0..chosen.len()).collect();
+    let mut crossings: Vec<usize> = Vec::new();
+    fn top(lead: &mut Vec<usize>, i: usize) -> usize {
+        let mut i = i;
+        while lead[i] != i {
+            lead[i] = lead[lead[i]];
+            i = lead[i];
+        }
+        i
+    }
+    for v in 0..near.parts.vertices.len() {
+        let here: Vec<usize> = (0..chosen.len()).filter(|&i| near.parts.edges[chosen[i]].ends.contains(&v)).collect();
+        if here.len() < 2 {
+            continue;
+        }
+        let others: Vec<usize> = near.meeting[v].iter().copied().filter(|e| !chosen.contains(e)).collect();
+        let [a, b] = [here[0], here[here.len() - 1]].map(|i| chosen[i]);
+        let smooth = (0..2).any(|k| near.parts.edges[a].ends[k] == v && crate::crease::onward(near, &creases.bend, a, k).contains(&b));
+        let cross = here.len() == 2 && !smooth && !others.is_empty() && others.iter().all(|&e| creases.bend[e] * up > 0.0);
+        if cross {
+            crossings.push(v);
+        } else {
+            for &i in &here[1..] {
+                let (x, y) = (top(&mut lead, here[0]), top(&mut lead, i));
+                lead[x] = y;
+            }
+        }
+    }
+    let mut parts: Vec<Vec<usize>> = Vec::new();
+    let mut at: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    for i in 0..chosen.len() {
+        let t = top(&mut lead, i);
+        let k = *at.entry(t).or_insert_with(|| {
+            parts.push(Vec::new());
+            parts.len() - 1
+        });
+        parts[k].push(chosen[i]);
+    }
+    let corners = |run: &[usize]| -> Vec<usize> { crossings.iter().copied().filter(|v| run.iter().any(|&e| near.parts.edges[e].ends.contains(v))).collect() };
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    for part in parts {
+        let mine = corners(&part);
+        match out.iter_mut().find(|run| !corners(run).iter().any(|v| mine.contains(v))) {
+            Some(run) => run.extend(part),
+            None => out.push(part),
+        }
+    }
+    out
 }
 
 #[derive(Drop)]
@@ -151,6 +213,8 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing) -> Made<Vec<P
         let (ways, astray): (Vec<_>, Vec<_>) = ways.into_iter().partition(|w| onto(w).is_empty());
         // The ball goes where it can from the edges: ways that it cannot come to from there are others'.
         let (mut ways, mut rest): (Vec<_>, Vec<_>) = ways.into_iter().partition(|w| !all || chosen.iter().any(|&e| at(w, e)));
+        let beside: Vec<usize> = ways.iter().filter(|w| chosen.iter().any(|&e| at(w, e))).map(|w| w.piece).collect();
+        let first = if beside.is_empty() { ways.iter().map(|w| w.piece).collect() } else { beside };
         loop {
             let ends: std::collections::BTreeSet<usize> = ways.iter().flat_map(|w| a.pieces[w.piece].ends).collect();
             let (on, off): (Vec<_>, Vec<_>) = rest.into_iter().partition(|w: &Way| a.pieces[w.piece].ends.iter().any(|v| ends.contains(v)));
@@ -159,6 +223,19 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing) -> Made<Vec<P
                 break;
             }
             ways.extend(on);
+        }
+        // A way that the ball comes to from beside the edges leads from one of theirs to another: one that ends where no other goes on
+        // is a branch the ball does not take, as about a turn tighter than itself it pivots.
+        loop {
+            let mut count: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+            for v in ways.iter().flat_map(|w| a.pieces[w.piece].ends) {
+                *count.entry(v).or_default() += 1;
+            }
+            let before = ways.len();
+            ways.retain(|w| first.contains(&w.piece) || a.pieces[w.piece].ends.iter().all(|v| count[v] > 1));
+            if ways.len() == before {
+                break;
+            }
         }
         ways.sort_by_key(|w| w.piece);
         let ends: std::collections::BTreeSet<usize> = ways.iter().flat_map(|w| a.pieces[w.piece].ends).collect();
@@ -309,17 +386,38 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             .collect();
         round.sort_by(|a, b| a.0.total_cmp(&b.0));
         let small = self.near.tol.merge / self.r;
+        // Faces the ball touches the same way, as two of one plane, are one contact, which the ball leaves for the next
+        // round it by each that meets that one.
+        let mut groups: Vec<(Real, Vec<Origin>)> = Vec::new();
+        for (a, o) in round {
+            match groups.last_mut() {
+                Some(g) if a - g.0 <= small => g.1.push(o),
+                _ => groups.push((a, vec![o])),
+            }
+        }
+        if groups.len() > 1 && groups[0].0 + TURN - groups[groups.len() - 1].0 <= small {
+            if let Some(last) = groups.pop() {
+                groups[0].1.extend(last.1);
+            }
+        }
+        let meet = |a: Origin, b: Origin| {
+            let (Origin::Face(f), Origin::Face(g)) = (a, b) else { return false };
+            self.near.parts.faces[f].loops.iter().flatten().any(|u| self.near.other(u.edge, f) == Some(g))
+        };
         let mut out = Vec::new();
-        for k in 0..round.len() {
-            let (from, to) = (round[k], round[(k + 1) % round.len()]);
-            let turn = to.0 - from.0 + if k + 1 == round.len() { TURN } else { ZERO };
+        for k in 0..groups.len() {
+            let (from, to) = (&groups[k], &groups[(k + 1) % groups.len()]);
+            let turn = to.0 - from.0 + if k + 1 == groups.len() { TURN } else { ZERO };
             let (sin, cos) = (from.0 + HALF * turn).sin_cos();
             let middle = q + (x * cos + y * sin) * self.r;
             // A ball that fits a face all the way from one contact to the other rolls along it and blends nothing.
             let fits = |f: usize| self.girdle(f, q).is_some() && self.near.parts.faces[f].surface.off(middle, None) <= self.near.tol.merge && self.touches_at(f, middle, q, touched);
-            if turn > small && turn < PI - small && !self.sharp(from.1, to.1, q) && !(0..self.near.kept.len()).any(|f| self.near.kept[f] && fits(f)) {
-                out.push([from.1, to.1]);
+            if !(turn > small && turn < PI - small) || (0..self.near.kept.len()).any(|f| self.near.kept[f] && fits(f)) {
+                continue;
             }
+            let all: Vec<[Origin; 2]> = from.1.iter().flat_map(|&a| to.1.iter().map(move |&b| [a, b])).filter(|&[a, b]| !self.sharp(a, b, q)).collect();
+            let met: Vec<[Origin; 2]> = all.iter().copied().filter(|&[a, b]| meet(a, b)).collect();
+            out.extend(if met.is_empty() { all.into_iter().take(1).collect() } else { met });
         }
         out
     }
@@ -614,19 +712,50 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         }
         let mut left: Vec<Arc> = here.iter().copied().filter(|a| here.iter().filter(|b| b.edge == a.edge).count() == 1).collect();
         let mut loops = Vec::new();
+        let mut shelves = Vec::new();
         while let Some(first) = left.pop() {
             let mut run = vec![first];
-            while run[run.len() - 1].to != first.from {
+            let mut uses: Vec<Use> = Vec::new();
+            loop {
                 let end = run[run.len() - 1].to;
-                let k = left.iter().position(|a| a.from == end)?;
-                run.push(left.remove(k));
+                if end == run[0].from {
+                    break;
+                }
+                match left.iter().position(|a| a.from == end) {
+                    Some(k) => run.push(left.remove(k)),
+                    None if left.iter().any(|a| a.to == run[0].from) => {
+                        while let Some(k) = left.iter().position(|a| a.to == run[0].from) {
+                            run.insert(0, left.remove(k));
+                        }
+                    }
+                    None => {
+                        // Where the ball pivots its runs leave it on either side: it covers what lies between them, up to
+                        // the plane through its centre and the two.
+                        let start = run[0].from;
+                        let [x, y] = [end, start].map(|v| out.parts.vertices[v] - q);
+                        let turn = x.cross(y).norm().atan2(x.dot(y));
+                        let small = self.near.tol.merge / self.r;
+                        if run.len() < 2 || !(turn > small && turn < PI - small) {
+                            return None;
+                        }
+                        let f = Frame::toward(q, x.cross(y).unit(), x);
+                        uses.push(edge(self.near, Curve::Circle { f, r: self.r }, [ZERO, turn], [end, start], out));
+                        shelves.push(Surface::Plane(f));
+                        break;
+                    }
+                }
             }
-            loops.push(run.iter().map(|a| Use { edge: a.edge, along: a.along }).collect());
+            let mut all: Vec<Use> = run.iter().map(|a| Use { edge: a.edge, along: a.along }).collect();
+            all.extend(uses);
+            loops.push(all);
         }
         if loops.is_empty() {
             return None;
         }
         let ball = out.face(Surface::Sphere { f: Frame::WORLD.at(q), r: self.r }, false, loops);
+        for s in &shelves {
+            out.cover(s, self.near);
+        }
         for a in &here {
             out.touch.push([ball, a.face]);
         }

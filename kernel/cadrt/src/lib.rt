@@ -107,7 +107,7 @@ fn wire(on: &Frame, profile: &[Vec<Segment>]) -> Result<Wire, Refusal> {
         loops.push(paths);
     }
     let w = ours(Wire::on(on, loops))?;
-    if w.outer.iter().any(|&o| o != 0) {
+    if w.outer.iter().any(|&o| Some(&o) != w.outer.first()) {
         return Err(refusal(Kind::Invalid, "a hole of the profile is not inside its outer loop"));
     }
     Ok(w)

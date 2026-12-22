@@ -448,12 +448,13 @@ impl Region {
                 return found.into_iter().map(|f| f.1).collect();
             }
         }
-        // All of it is thinner than the rows are apart. Beside an edge there is some of it, however near the next one is.
-        self.lines.iter().filter(|s| s.path.is_some()).find_map(|s| self.flank(*s, &|x, _| self.side(x) == Side::In)).map_or(Vec::new(), |x| {
+        // All of it is thinner than the rows are apart. Beside an edge there is some of it, however near the next one is, and
+        // most where it is widest.
+        let beside = self.lines.iter().filter(|s| s.path.is_some()).filter_map(|s| self.flank(*s, &|x, _| self.side(x) == Side::In)).map(|x| {
             let q = self.params(x);
-            let d = self.nearest_edge(self.surface.point(q)).map_or(INFINITY, |e| e.0);
-            vec![self.deeper((d, q)).1]
-        })
+            (self.nearest_edge(self.surface.point(q)).map_or(INFINITY, |e| e.0), q)
+        });
+        beside.fold(None, |a: Option<(Real, V2)>, b| if a.is_some_and(|a| a.0 >= b.0) { a } else { Some(b) }).map_or(Vec::new(), |b| vec![self.deeper(b).1])
     }
 
     /// A point of the region as far again from its nearest edge, and so on while that is farther from every edge and nearer
