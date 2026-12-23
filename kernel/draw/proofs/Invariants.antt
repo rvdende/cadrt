@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.draw.crate.given use mesh-impl-Mesh-new-given, mesh-sides-given, mesh-turned-given
+from Rattle.draw.specs use Side, sides, turned
+from RattleGenerated.Prelude use List, None, Option, Some, [], length, ℕ, ◌+◌, ◌++◌, ◌<◌, ◌≡◌, ◌≢◌
+from native.List use get_elem?
+from std.List use Mem, map
+
+abbrev pub mesh-sides {𝓁} : mesh-sides-given {𝓁, _}
+mesh-sides = record {
+  loop-t = λ now. now.out ++ sides now.t-iterator ≡ sides now.triangles.now;
+}
+
+abbrev pub mesh-turned {𝓁} : mesh-turned-given {𝓁, _}
+mesh-turned = record {
+  loop-s = λ now. now.out ++ map turned now.s-iterator ≡ map turned now.sides.now;
+}
+
+abbrev pub mesh-impl-Mesh-new {𝓁} : mesh-impl-Mesh-new-given {𝓁, _}
+mesh-impl-Mesh-new = record {
+  loop-s = λ now.
+      (front : List Side) × (front ++ now.s-iterator ≡ now.ahead)
+      × ((s : Side) → Mem s front → s.0 < length now.places);
+  loop-i = λ now.
+      (length now.back ≡ length now.ahead)
+      × ((j : ℕ) → j < now.i → get_elem? now.ahead j ≡ get_elem? now.back j)
+      × ((j : ℕ) (s : Side) → j + 1 < now.i → get_elem? now.ahead j ≡ Some s → get_elem? now.ahead (j + 1) ≢ Some s);
+}

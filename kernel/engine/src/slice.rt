@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use crate::arrange::{arrange, Candidates};
 use crate::ask::fair;
 use crate::split::{paths, split};
@@ -25,7 +28,7 @@ pub fn slice(body: &Body, plane: &Frame) -> Made<Slice> {
     let m = bounds.middle();
     let o = m - plane.z * (m - plane.o).dot(plane.z);
     let square = Frame { o, ..*plane };
-    let mut parts = Parts { vertices: body.vertices().to_vec(), edges: body.edges().to_vec(), faces: body.faces().to_vec() };
+    let mut parts = Parts::from(body);
     let corners: Vec<usize> = [(-reach, -reach), (reach, -reach), (reach, reach), (-reach, reach)].iter().map(|&(x, y)| parts.vertex(square.point(x, y, ZERO))).collect();
     let mut rim = Vec::with_capacity(4);
     for k in 0..4 {
@@ -45,7 +48,7 @@ pub fn slice(body: &Body, plane: &Frame) -> Made<Slice> {
     let i = a.faces.len() - 1;
     let f = &a.faces[i];
     let (mut regions, mut kept) = (Vec::new(), Vec::new());
-    for loops in split(f, &a.pieces, &a.points)? {
+    for loops in split(f, &a.pieces, &a.points, tol.merge)? {
         let region = Region::new(&f.region.surface, f.region.flip, paths(&loops, &a.pieces));
         let (q, p) = fair(&a, i, &region, tol.merge)?;
         let Some([front, back]) = solid.sides(p, region.surface.normal(q)) else {

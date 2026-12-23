@@ -1,0 +1,29 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+package(default_visibility = ["//visibility:public"])
+
+rattle_library(
+    name = "draw",
+    const_eval = True,
+    test_deps = [
+        "//kernel/make",
+        "//kernel/measure",
+        "//kernel/nurbs",
+    ],
+    deps = [
+        "//kernel/numeric",
+        "//kernel/geom",
+        "//kernel/shape",
+        "//kernel/brep",
+        "//kernel/meet",
+        "//kernel/engine",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "draw_test",
+    size = "medium",
+    crate = ":draw",
+    proved = False,
+)

@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+from Prim.Native.Nat use suc, zero
+from Rattle.brep.crate.proofs.Closing use times-append
+from Rattle.brep.specs use Closed, Each, Ends, HasEnds, Leads, Loop, Round, arrives, back, ends, joined, leaves, loops, times, turned
+from Rattle.brep.types use body-Edge as Edge, body-Face as Face, body-Use as Use
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, not, refl, true, ℕ, ◌+◌, ◌&&◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, get_or, length, length-map
+from std.List use append-nil, append_assoc, map, reverse, reverse-append, reverse-cons
+from std.Path use ap, subst, sym, ◌∙◌
+
+map-append : {A B : Type 0} (f : A → B) (one other : List A) → map f (one ++ other) ≡ map f one ++ map f other
+map-append f [] other = refl
+map-append f (x ∷ one) other = ap (λ rest. f x ∷ rest) (map-append f one other)
+
+pub back-cons : (u : Use) (rest : Loop) → back (u ∷ rest) ≡ back rest ++ [ turned u ]
+back-cons u rest = ap (map turned) (reverse-cons u rest) ∙ map-append turned (reverse rest) [ u ]
+
+pub back-last : (rest : Loop) (u : Use) → back (rest ++ [ u ]) ≡ turned u ∷ back rest
+back-last rest u = ap (map turned) (reverse-append rest [ u ])
+
+leads-append : (edges : List Ends) (here : ℕ) (one : Loop) (between : ℕ) (other : Loop) (there : ℕ)
+    → Leads edges here one between → Leads edges between other there → Leads edges here (one ++ other) there
+leads-append edges here [] between other there is more = rw is more
+leads-append edges here (u ∷ one) between other there (e, at, from, rest) more =
+    (e, at, from, leads-append edges (arrives e u.along) one between other there rest more)
+
+turns : (e : Ends) (along : Bool) → leaves e (not along) ≡ arrives e along
+turns e true = refl
+turns e false = refl
+
+turns_too : (e : Ends) (along : Bool) → arrives e (not along) ≡ leaves e along
+turns_too e true = refl
+turns_too e false = refl
+
+leads_back : (edges : List Ends) (here : ℕ) (uses : Loop) (there : ℕ)
+    → Leads edges here uses there → Leads edges there (back uses) here
+leads_back edges here [] there is = sym is
+leads_back edges here (u ∷ rest) there (e, at, from, more) =
+    rw (back-cons u rest)
+      (leads-append edges there (back rest) (arrives e u.along) [ turned u ] here
+        (leads_back edges (arrives e u.along) rest there more)
+        (e, at, turns e u.along, turns_too e u.along ∙ from))
+
+not_empty : (rest : Loop) (u : Use) → rest ++ [ u ] ≢ []
+not_empty [] u is = absurd cc
+not_empty (_ ∷ _) u is = absurd cc
+
+round_back : (edges : List Ends) (uses : Loop) → Round edges uses → Round edges (back uses)
+round_back edges [] (some, _, _) = absurd (some refl)
+round_back edges (u ∷ rest) (_, vertex, leads) =
+    ((λ none. not_empty (back rest) (turned u) (sym (back-cons u rest) ∙ none)), vertex, leads_back edges vertex (u ∷ rest) vertex leads)
+
+times_turned : (edge : ℕ) (along : Bool) (u : Use) → times edge along [ turned u ] ≡ times edge (not along) [ u ]
+times_turned edge true u = grind
+times_turned edge false u = grind
+
+times_back : (edge : ℕ) (along : Bool) (uses : Loop) → times edge along (back uses) ≡ times edge (not along) uses
+times_back edge along [] = refl
+times_back edge along (u ∷ rest) =
+    ap (times edge along) (back-cons u rest) ∙ times-append edge along (back rest) [ turned u ]
+      ∙ omega (times_back edge along rest, times_turned edge along u)
+
+joined-map : (faces : List (List Loop)) → joined (map (map back) faces) ≡ map back (joined faces)
+joined-map [] = refl
+joined-map (f ∷ faces) = ap (λ rest. map back f ++ rest) (joined-map faces) ∙ sym (map-append back f (joined faces))
+
+times_all_back : (edge : ℕ) (along : Bool) (all : List Loop)
+    → times edge along (joined (map back all)) ≡ times edge (not along) (joined all)
+times_all_back edge along [] = refl
+times_all_back edge along (l ∷ all) =
+    times-append edge along (back l) (joined (map back all))
+      ∙ omega (times_back edge along l, times_all_back edge along all, times-append edge (not along) l (joined all))
+
+all_round_back : (edges : List Ends) (all : List Loop) → Each (Round edges) all → Each (Round edges) (map back all)
+all_round_back edges [] _ = tt
+all_round_back edges (l ∷ all) (first, rest) = (round_back edges l first, all_round_back edges all rest)
+
+pub closed_back : (vertices : ℕ) (edges : List Ends) (faces : List (List Loop))
+    → Closed vertices edges faces → Closed vertices edges (map (map back) faces)
+closed_back vertices edges faces c = record {
+  has_ends = c.has_ends;
+  round = rw (joined-map faces) (all_round_back edges (joined faces) c.round);
+  once = λ edge lt along. ap (λ all. times edge along (joined all)) (joined-map faces)
+      ∙ times_all_back edge along (joined faces) ∙ c.once edge lt (not along);
+}
+
+pub loops_at : (faces : List Face) (i : ℕ) (f : Face) → get_elem? faces i ≡ Some f → get_elem? (loops faces) i ≡ Some f.loops
+loops_at [] i f is = absurd cc
+loops_at (x ∷ faces) zero f is = grind
+loops_at (x ∷ faces) (suc i) f is = loops_at faces i f is
+
+pub loops-append : (one other : List Face) → loops (one ++ other) ≡ loops one ++ loops other
+loops-append = map-append λ f. f.loops
+
+pub ends-append : (one other : List Edge) → ends (one ++ other) ≡ ends one ++ ends other
+ends-append = map-append λ e. e.ends
+
+pub length-loops : (faces : List Face) → length (loops faces) ≡ length faces
+length-loops faces = length-map faces λ f. f.loops

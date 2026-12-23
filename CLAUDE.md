@@ -37,6 +37,8 @@ never over fit to brep-bench or any other test: all kernel code is general purpo
 
 never special-case benchmark inputs (case names, specific dimensions, known answers).
 
+where suites, kernels or texts differ on a convention (how two crossing fillets meet, whether a shell keeps its corners rounded or sharp), offer each as an option of the operation, with the API's default, instead of choosing one.
+
 never add comments unless specifically requested. remove any comment that is not both accurate and critical to have.
 
 ## Compute

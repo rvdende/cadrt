@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use numeric::{EPSILON, Elementary, HALF, ONE, PART, Real, TWO, ZERO, real};
+#![dialect(Rust)]
+
+use numeric::{EPSILON, Elementary, HALF, ONE, PART, Real, TWO, ZERO, lerp, real};
 use crate::basis::{basis, clamped, greville, span, ANY, DEGREE};
 use crate::{mix, BCurve, BSurface, H};
 
@@ -80,7 +82,7 @@ pub fn fit(breaks: &[Real], tol: Real, f: &dyn Fn(Real) -> [H; 3]) -> BCurve {
     let close = |a: Real, ja: &[H; 3], b: Real, jb: &[H; 3]| {
         let c = hermite(&[a, b], &[*ja, *jb]);
         quintic_places().iter().all(|&t| {
-            let x = a + (b - a) * t;
+            let x = lerp(a, b, t);
             crate::drop(c.homogeneous(x, 0)[0]).dist(crate::drop(f(x)[0])) <= tol
         })
     };
@@ -91,7 +93,7 @@ pub fn fit(breaks: &[Real], tol: Real, f: &dyn Fn(Real) -> [H; 3]) -> BCurve {
 pub fn skin_fit(degree: usize, knots: &[Real], breaks: &[Real], tol: Real, f: &dyn Fn(Real) -> Section) -> BSurface {
     let close = |a: Real, ja: &Section, b: Real, jb: &Section| {
         quintic_places().iter().all(|&t| {
-            let x = a + (b - a) * t;
+            let x = lerp(a, b, t);
             let is = f(x);
             (0..is[0].len()).all(|k| {
                 let end = |j: &Section| [j[0][k], j[1][k], j[2][k]];
@@ -105,9 +107,7 @@ pub fn skin_fit(degree: usize, knots: &[Real], breaks: &[Real], tol: Real, f: &d
     skin(degree, knots, &at, &rows)
 }
 
-pub fn interpolate(degree: usize, knots: &[Real], f: &dyn Fn(Real) -> H) -> BCurve
-    requires { degree <= DEGREE && degree < knots.len() && degree + 1 < knots.len() - degree }
-{
+pub fn interpolate(degree: usize, knots: &[Real], f: &dyn Fn(Real) -> H) -> BCurve {
     let at = greville(knots, degree);
     let points = solve(degree, knots, &at, at.iter().map(|&x| f(x)).collect());
     BCurve { degree, knots: knots.to_vec(), points }
@@ -348,7 +348,7 @@ mod tests {
         // Past the ends the first and the last span's own polynomials go on.
         for (x, from, to) in [(Real::new(-0.1), ZERO, first), (Real::new(1.2), last, ONE)] {
             let piece = c.between(from, to);
-            let at: Vec<Real> = (0..c.degree + 1).map(|i| from + (to - from) * real(i) / real(c.degree)).collect();
+            let at: Vec<Real> = (0..c.degree + 1).map(|i| lerp(from, to, real(i) / real(c.degree))).collect();
             let mut p = [ZERO; 4];
             for i in 0..at.len() {
                 let k = (0..at.len()).filter(|&j| j != i).fold(ONE, |k, j| k * (x - at[j]) / (at[i] - at[j]));

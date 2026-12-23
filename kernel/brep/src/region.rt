@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::tol::noise;
-use numeric::{drawn_turn, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, ORDER, PART, PI, Real, TWO, ZERO, real, whole};
+use numeric::{lerp, drawn_turn, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, ORDER, PART, PI, Real, TWO, ZERO, real, whole};
 use crate::Chart;
 use geom::{v2, Affine, Bounds, Frame, V2, V3};
 use shape::{Curve, Surface};
@@ -28,6 +31,9 @@ pub struct Region {
     lines: Vec<Step>,
     /// How often the loops go round a point of the surface that is far from them: 1 for a ball's skin with a hole.
     base: Real,
+    merge: Real,
+    /// Where both of the surface's poles are one point, that and its two places in the chart.
+    twin: Option<(V3, [V2; 2])>,
 }
 
 #[derive(Clone, Copy)]
@@ -134,18 +140,22 @@ impl Region {
             Surface::Sphere { f, r } => chart(&Surface::Sphere { f: clear(f, *r, &loops), r: *r }, &chained),
             _ => chart(surface, &chained),
         };
-        let mut out = Region { surface: surface.clone(), flip, loops, chart, lines: Vec::new(), base: ZERO };
+        let across = if chart.surface.periods()[0].is_some() { 1 } else { 0 };
+        let twin = match chart.surface.poles().map(|x| x.map(|x| if across == 1 { v2(0.0, x) } else { v2(x, 0.0) })) {
+            [Some(a), Some(b)] if chart.surface.point(a).dist(chart.surface.point(b)) <= merge => Some((chart.surface.point(a), [a, b].map(|q| chart.of(q)))),
+            _ => None,
+        };
+        let mut out = Region { surface: surface.clone(), flip, loops, chart, lines: Vec::new(), base: ZERO, merge, twin };
         let mut lines = Vec::new();
         for (i, l) in drawn.iter().enumerate() {
             let first = lines.len();
+            let laid = l.iter().zip(&out.loops[i]).map(|(points, p)| {
+                let mid = HALF * (p.range[0] + p.range[1]);
+                out.laid(p, points, (mid, out.chart.surface.invert(p.curve.point(mid), None)), merge).0
+            });
+            let laid = out.joined(i, l, laid.collect(), merge);
             for (j, p) in l.iter().enumerate() {
-                let mut at: Vec<V2> = Vec::with_capacity(p.len());
-                let mut guess = None;
-                for &(t, x) in p {
-                    let q = out.limit(&out.loops[i][j], t, x, guess, merge);
-                    guess = Some(q);
-                    at.push(out.chart.of(q));
-                }
+                let at: Vec<V2> = laid[j].iter().map(|&q| out.chart.of(q)).collect();
                 for k in 1..p.len() {
                     out.draw(i, j, [p[k - 1].0, p[k].0], at[k - 1], at[k], &mut lines);
                 }
@@ -155,7 +165,7 @@ impl Region {
                 let next = if k + 1 == n { first } else { k + 1 };
                 let (a, b): (Step, Step) = (lines[k], lines[next]);
                 if a.b != b.a {
-                    out.jump(i, a.b, b.a, &mut lines);
+                    out.jump(&a, &b, &mut lines);
                 }
             }
         }
@@ -166,37 +176,98 @@ impl Region {
         out
     }
 
+    fn laid(&self, p: &Path, points: &[(Real, V3)], from: (Real, V2), merge: Real) -> (Vec<V2>, bool) {
+        let mut out = vec![from.1; points.len()];
+        let mut sure = true;
+        let first = points.partition_point(|x| if p.along { x.0 < from.0 } else { x.0 > from.0 });
+        for side in [(0..first).rev().collect::<Vec<usize>>(), (first..points.len()).collect()] {
+            let mut last = from;
+            for k in side {
+                let (t, x) = points[k];
+                let told = self.limit(p, t, x, last, merge);
+                sure = sure && told.is_some();
+                last = (t, told.unwrap_or_else(|| self.chart.surface.invert(x, Some(last.1))));
+                out[k] = last.1;
+            }
+        }
+        (out, sure)
+    }
+
+    fn joined(&self, ring: usize, points: &[Vec<(Real, V3)>], mut at: Vec<Vec<V2>>, merge: Real) -> Vec<Vec<V2>> {
+        let s = &self.chart.surface;
+        let Surface::Spline(sheet) = s else { return at };
+        let n = at.len();
+        let apart = |a: V2, b: V2| {
+            let b = self.turned(a, b);
+            let (p, q) = (s.point(a), s.point(b));
+            s.point(a.lerp(b, HALF)).dist(p) > p.dist(q) + sheet.close()
+        };
+        for start in 0..n {
+            for back in [false, true] {
+                let mut new = at.clone();
+                let mut next = start;
+                for _ in 0..n + 1 {
+                    let last = (next + n - 1) % n;
+                    let (a, b) = (new[last][new[last].len() - 1], new[next][0]);
+                    if !apart(a, b) {
+                        at = new;
+                        break;
+                    }
+                    let (k, end, q) = if back { (last, points[last].len() - 1, b) } else { (next, 0, a) };
+                    let (laid, sure) = self.laid(&self.loops[ring][k], &points[k], (points[k][end].0, q), merge);
+                    if !sure {
+                        break;
+                    }
+                    new[k] = laid;
+                    next = if back { last } else { (next + 1) % n };
+                }
+            }
+        }
+        at
+    }
+
     /// The parameters of a path's point. At a pole those are the limit along the path.
-    fn limit(&self, p: &Path, t: Real, x: V3, guess: Option<V2>, merge: Real) -> V2 {
+    fn limit(&self, p: &Path, t: Real, x: V3, from: (Real, V2), merge: Real) -> Option<V2> {
         let s = &self.chart.surface;
         if s.poles_at(x, merge).is_empty() {
-            return s.invert(x, guess);
+            return s.follow(&p.curve, from, t);
         }
         let mid = HALF * (p.range[0] + p.range[1]);
         let d = p.curve.tangent(t);
         let bend = p.curve.jet(t, 2)[2];
-        let beside = s.invert(p.curve.point(t + (mid - t) * PART), guess);
-        let Some(pole) = s.pole(x, merge, beside) else { return beside };
+        // Where the lines at a pole all leave one way they part with the square of how far, and rounding's part in their
+        // angle is then no more than its root.
+        let beside = s.invert(p.curve.point(lerp(t, mid, EPSILON.sqrt().sqrt())), Some(from.1));
+        let Some(pole) = s.pole(x, merge, beside) else { return Some(beside) };
         let (way, at, _) = pole;
         let turn = s.leaving(pole, if t < mid { d } else { -d }, bend - d * bend.dot(d), [beside.x, beside.y][1 - way]);
-        if way == 0 { v2(at, turn) } else { v2(turn, at) }
+        Some(if way == 0 { v2(at, turn) } else { v2(turn, at) })
     }
 
-    fn jump(&self, ring: usize, a: V2, b: V2, out: &mut Vec<Step>) {
-        let straight = |a: V2, b: V2| Step { ring, path: None, t: [ZERO; 2], a, b, stray: ZERO };
-        if !self.chart.closed() {
-            out.push(straight(a, b));
-            return;
-        }
-        let turn = a.cross(b).atan2(a.dot(b));
-        let n: usize = whole((turn.abs() / (drawn_turn())).ceil().max(1.0));
+    /// Goes on from a stretch to the next where they come to a pole by different lines of it. What a loop goes round is on its
+    /// left, and so it goes along a pole that is all round the chart, by corners outside of that.
+    fn jump(&self, from: &Step, to: &Step, out: &mut Vec<Step>) {
+        let (a, b) = (from.b, to.a);
         let mut last = a;
-        for i in 1..n + 1 {
-            let (s, c) = (turn * real(i) / real(n)).sin_cos();
-            let next = if i == n { b } else { v2(a.x * c - a.y * s, a.x * s + a.y * c) };
-            out.push(straight(last, next));
-            last = next;
+        let mut go = |x: V2| {
+            out.push(Step { ring: from.ring, path: None, t: [ZERO; 2], a: last, b: x, stray: ZERO });
+            last = x;
+        };
+        let s = &self.chart.surface;
+        let q = self.chart.back(a);
+        if self.chart.closed() && a.norm() > HALF && s.pole(s.point(q), self.merge, q).is_some() {
+            let left = if self.flip { -ONE } else { ONE };
+            let by = left * a.cross(b).atan2(a.dot(b));
+            let whole_turn = if by.abs() > PART { by < 0.0 } else { left * from.a.cross(to.b) < 0.0 };
+            let turn = if whole_turn { by + shape::TURN } else { by };
+            let n: usize = whole((turn / drawn_turn()).ceil().max(1.0));
+            let wide = ONE / (HALF * turn / real(n)).cos();
+            for i in 0..n + 1 {
+                let (s, c) = (left * turn * real(i) / real(n)).sin_cos();
+                go(v2(a.x * c - a.y * s, a.x * s + a.y * c) * wide);
+            }
         }
+        go(b);
     }
 
     fn draw(&self, ring: usize, path: usize, t: [Real; 2], a: V2, b: V2, out: &mut Vec<Step>) {
@@ -224,7 +295,7 @@ impl Region {
         let mut c = [v2(0.0, 0.0); TERMS];
         for i in 0..TERMS {
             let x = (PI * (real(i) + HALF) / real(TERMS)).cos();
-            let y = self.placed(curve.point(t[0] + (t[1] - t[0]) * (HALF + HALF * x)), a.lerp(b, HALF + HALF * x));
+            let y = self.chart.of(self.at(&straight, curve, lerp(t[0], t[1], HALF + HALF * x)));
             let mut now = [ONE, x];
             for k in 0..TERMS {
                 c[k] = c[k] + y * (now[0] * TWO / real(TERMS));
@@ -247,9 +318,31 @@ impl Region {
         self.chart.of(self.chart.surface.invert(p, None))
     }
 
-    /// The same, sought from near `guess` first: beside a fold a surface has other places about as near.
-    fn placed(&self, p: V3, guess: V2) -> V2 {
-        self.chart.of(self.chart.surface.invert(p, Some(self.chart.back(guess))))
+    fn at(&self, s: &Step, curve: &Curve, t: Real) -> V2 {
+        let on = &self.chart.surface;
+        let p = curve.point(t);
+        let guess = self.chart.back(s.a.lerp(s.b, (t - s.t[0]) / (s.t[1] - s.t[0])));
+        let Surface::Spline(sheet) = on else { return on.invert(p, Some(guess)) };
+        let along = || {
+            let ends = [(s.t[0], self.chart.back(s.a)), (s.t[1], self.chart.back(s.b))];
+            let [a, b] = ends.map(|(_, q)| {
+                let j = on.patch(q.x, q.y, 1);
+                j.u.cross(j.v).norm2()
+            });
+            on.follow(curve, ends[if a > b { 0 } else { 1 }], t)
+        };
+        sheet.next(p, guess).or_else(along).unwrap_or_else(|| on.invert(p, Some(guess)))
+    }
+
+    pub fn along(&self, ring: usize, path: usize, t: Real) -> V2 {
+        let p = &self.loops[ring][path];
+        let gone = |s: &Step| if p.along { s.t[1] < t } else { s.t[1] > t };
+        let before = |s: &Step| s.ring < ring || s.ring == ring && s.path.is_some_and(|k| k < path || k == path && gone(s));
+        let s = &self.lines[self.lines.partition_point(before)];
+        if t == s.t[0] || t == s.t[1] {
+            return self.chart.back(if t == s.t[0] { s.a } else { s.b });
+        }
+        self.at(s, &p.curve, t)
     }
 
     pub fn params(&self, x: V2) -> V2 {
@@ -301,7 +394,7 @@ impl Region {
         if !(apart > ZERO) || (s.t[1] - s.t[0]).abs() <= (range[1] - range[0]).abs() * PART || s.stray <= noise(s.a.norm() + s.b.norm()) {
             return None;
         }
-        let m = self.placed(curve.point(mid), s.a.lerp(s.b, HALF));
+        let m = self.chart.of(self.at(s, curve, mid));
         let path = s.path?;
         let [a, b] = [self.step(s.ring, path, [s.t[0], mid], s.a, m), self.step(s.ring, path, [mid, s.t[1]], m, s.b)];
         // Where a sheet has others of its places as near as it is told, what is known of the parameters ends. A stretch so
@@ -363,7 +456,23 @@ impl Region {
     }
 
     pub fn has(&self, p: V3) -> Side {
-        self.side(self.place(p))
+        self.known(p, self.place(p))
+    }
+
+    pub fn lies(&self, p: V3, merge: Real) -> Side {
+        let q = self.chart.surface.invert(p, None);
+        if self.chart.surface.point(q).dist(p) <= merge { self.known(p, self.chart.of(q)) } else { Side::Out }
+    }
+
+    /// How it has a point, by one of the places that has in the chart.
+    fn known(&self, p: V3, x: V2) -> Side {
+        let Some((_, at)) = self.twin.filter(|t| t.0.dist(p) <= self.merge) else { return self.side(x) };
+        let [a, b] = at.map(|x| self.side(x));
+        if a == Side::Out || b == Side::In { b } else { a }
+    }
+
+    pub fn touches(&self, p: V3, merge: Real) -> bool {
+        self.lies(p, merge) != Side::Out || self.nearest_edge(p).is_some_and(|e| e.0 <= merge)
     }
 
     pub fn base(&self) -> Real {
@@ -371,17 +480,13 @@ impl Region {
     }
 
     pub fn jumps(&self) -> Vec<[V2; 2]> {
-        let periods = self.chart.surface.periods();
-        let both = |s: &Step| {
-            let (a, mut b) = (self.chart.back(s.a), self.chart.back(s.b));
-            for ((x, y), p) in [(a.x, &mut b.x), (a.y, &mut b.y)].into_iter().zip(periods) {
-                if let Some(p) = p {
-                    *y -= ((*y - x) / p).round() * p;
-                }
-            }
-            [a, b]
-        };
-        self.lines.iter().filter(|s| s.path.is_none()).map(both).collect()
+        self.lines.iter().filter(|s| s.path.is_none()).map(|s| [self.chart.back(s.a), self.chart.back(s.b)]).collect()
+    }
+
+    pub fn turned(&self, a: V2, b: V2) -> V2 {
+        let [p, q] = self.chart.surface.periods();
+        let near = |x: Real, y: Real, period: Option<Real>| period.map_or(y, |p| y - ((y - x) / p).round() * p);
+        v2(near(a.x, b.x, p), near(a.y, b.y, q))
     }
 
     pub fn nearest_edge(&self, p: V3) -> Option<(Real, [usize; 2], Real)> {
@@ -421,7 +526,7 @@ impl Region {
         let mut found: Vec<(Real, V2)> = Vec::new();
         for rows in [ORDER, ORDER * ORDER] {
             for i in 0..rows {
-                let y = low + (high - low) * (real(i) + GOLDEN) / real(rows);
+                let y = lerp(low, high, (real(i) + GOLDEN) / real(rows));
                 let mut cuts: Vec<Real> = Vec::new();
                 for s in &self.lines {
                     if (s.a.y <= y) != (s.b.y <= y) {
@@ -434,7 +539,7 @@ impl Region {
                 }
                 cuts.sort_by(|a, b| a.total_cmp(b));
                 for w in cuts.windows(2) {
-                    let x = v2(w[0] + (w[1] - w[0]) * GOLDEN, y);
+                    let x = v2(lerp(w[0], w[1], GOLDEN), y);
                     if w[1] > w[0] && self.chart.holds(x) && self.side(x) == Side::In {
                         let q = self.params(x);
                         let d = self.nearest_edge(self.surface.point(q)).map_or(INFINITY, |e| e.0);
@@ -516,7 +621,13 @@ impl Region {
         let periods = self.surface.periods();
         let mut out = [[INFINITY, -INFINITY]; 2];
         let mut round = [false, false];
-        let inner = self.inner();
+        let inner = if matches!(self.surface, Surface::Sphere { .. }) {
+            self.inner()
+        } else {
+            let Some(r) = self.reach() else { return (all[0], all[1]) };
+            round = [0, 1].map(|k| periods[k].is_some_and(|p| r[k][1] - r[k][0] >= p * (ONE - PART)));
+            v2(HALF * (r[0][0] + r[0][1]), HALF * (r[1][0] + r[1][1]))
+        };
         let around = self.around_edges();
         let rule = numeric::cheb::Rule::new();
         let j = self.surface.patch(inner.x, inner.y, 1);
@@ -565,20 +676,16 @@ impl Region {
                 out[1][k] = x;
             }
         }
-        if matches!(self.surface, Surface::Torus { .. }) && ends == [None, None] {
-            if !round[0] || !round[1] {
-                for k in 0..2 {
-                    let x = [inner.x, inner.y][k];
-                    if !round[k] && !(x >= out[k][0] && x <= out[k][1]) {
-                        out[k] = [out[k][1], out[k][0] + shape::TURN];
-                    }
-                }
-            }
-        }
         (out[0], out[1])
     }
 
-    /// Whether the region holds the pole that its chart's rings lie about.
+    /// The chart's parameters that the region keeps to, or nothing where that is all of them.
+    fn reach(&self) -> Option<[[Real; 2]; 2]> {
+        let ways = (0..self.loops.len()).map(|i| self.lines.iter().filter(|s| s.ring == i).map(|s| (s.a, s.b, s.stray)).collect());
+        let held = |x: Real| self.side(v2(x, 0.0)) != Side::Out;
+        self.chart.reach(&ways.collect::<Vec<_>>(), [self.chart.middle() && held(ZERO), self.chart.rim().is_some_and(held)])
+    }
+
     /// Whether the rings lie about a pole the region holds, or that one of its loops passes through.
     pub fn centred(&self) -> bool {
         if !self.chart.middle() {
@@ -588,14 +695,12 @@ impl Region {
             return true;
         }
         let pole = self.surface.point(self.chart.back(v2(0.0, 0.0)));
-        let around = self.around_edges();
-        let merge = numeric::Tol::of(around.diagonal(), around.reach()).merge;
-        self.nearest_edge(pole).is_some_and(|(d, ..)| d <= merge)
+        self.nearest_edge(pole).is_some_and(|(d, ..)| d <= self.merge)
     }
 
     fn poles(&self) -> [bool; 2] {
-        let holds = |x: Real| self.has(self.surface.point(v2(0.0, x))) != Side::Out;
-        self.surface.poles().map(|p| p.is_some_and(holds))
+        let place = |q: V2| if matches!(self.surface, Surface::Sphere { .. }) { self.place(self.surface.point(q)) } else { self.chart.of(q) };
+        self.surface.poles().map(|p| p.is_some_and(|x| self.side(place(v2(0.0, x))) != Side::Out))
     }
 
     fn around_edges(&self) -> Bounds {
@@ -606,9 +711,29 @@ impl Region {
     /// pole, or where the normal is along one of the box's own directions.
     pub fn bounds(&self) -> Bounds {
         let mut out = self.around_edges();
-        if self.loops.is_empty() || matches!(self.surface, Surface::Spline(_)) {
+        if self.loops.is_empty() {
             let (u, v) = self.window();
             return out.join(&self.surface.bounds(u, v));
+        }
+        if let Surface::Spline(sheet) = &self.surface {
+            let reach = self.reach();
+            let parts = |k: usize| {
+                let [a, b] = sheet.range(k);
+                let [lo, hi] = reach.map_or([a, b], |r| r[k]);
+                let (long, start) = (b - a, lo - ((lo - a) / (b - a)).floor() * (b - a));
+                match (sheet.wraps[k], start + (hi - lo)) {
+                    _ if !(lo < hi && hi - lo < long) => vec![[a, b]],
+                    (false, _) => vec![[lo.max(a), hi.min(b)]],
+                    (true, end) if end > b => vec![[start, b], [a, end - long]],
+                    (true, end) => vec![[start, end]],
+                }
+            };
+            for u in parts(0) {
+                for v in parts(1) {
+                    out = out.join(&self.surface.bounds(u, v));
+                }
+            }
+            return out;
         }
         let mut turns: Vec<V3> = self.surface.poles().iter().flatten().map(|&v| self.surface.point(v2(0.0, v))).collect();
         for e in [V3::X, V3::Y, V3::Z] {
@@ -680,7 +805,7 @@ fn clear(f: &Frame, r: Real, loops: &[Vec<Path>]) -> Frame {
     }
 }
 
-fn off(x: V2, a: V2, b: V2) -> Real {
+pub(crate) fn off(x: V2, a: V2, b: V2) -> Real {
     let d = b - a;
     let l = d.dot(d);
     if l == 0.0 {
@@ -711,6 +836,26 @@ mod tests {
     }
 
     /// An edge that crosses its chord in the middle, and a point between the two.
+    /// A point past a sheet's border has its foot on the border, where what is in and what is out part.
+    #[test]
+    fn past_the_border_of_a_sheet() {
+        let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
+        let s = Surface::spline(Surface::cone(&f, 1.0, 3.0, 4.0).to_spline([ZERO, TURN], [2.5, 6.5]));
+        let Surface::Spline(sheet) = &s else { panic!("a cone fitted by a cone") };
+        let ends = sheet.range(1);
+        let rim = |v: Real, along: bool| {
+            let c = sheet.s.iso(0, v);
+            Path { range: c.range(), curve: Curve::spline(c), along }
+        };
+        let r = Region::new(&s, false, vec![vec![rim(ends[0], true)], vec![rim(ends[1], false)]]);
+        for i in 0..500 {
+            let u = lerp(sheet.range(0)[0], sheet.range(0)[1], (real(i) + GOLDEN) / 500.0);
+            let [a, m, b] = [ends[0], HALF * (ends[0] + ends[1]), ends[1]].map(|v| s.point(v2(u, v)));
+            assert!(r.lies(m, 1e-9) == Side::In);
+            assert!(r.lies(a + (a - b) * 0.1, 1e-9) == Side::Out && r.lies(b + (b - a) * 0.1, 1e-9) == Side::Out);
+        }
+    }
+
     #[test]
     fn beside_a_wave() {
         let up = Real::new(0.2);

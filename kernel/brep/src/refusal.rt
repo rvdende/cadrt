@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use crate::Fault;
 use geom::V3;
 use numeric::plain;

@@ -1,0 +1,25 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+from Prim.Native.Nat use suc, zero
+from native.List use get_elem?, get_or, length
+from RattleGenerated.Prelude use List, Option, Some, [], ℕ, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌
+from std.List use Mem, Nodup, Perm, map
+
+abbrev pub Side : Type 0
+Side = ℕ × ℕ
+
+abbrev pub sides : List (List ℕ) → List Side
+sides [] = []
+sides (t ∷ rest) =
+    (get_or t 0 0, get_or t 1 0) ∷ (get_or t 1 0, get_or t 2 0) ∷ (get_or t 2 0, get_or t 0 0) ∷ sides rest
+
+abbrev pub turned : Side → Side
+turned s = (s.1, s.0)
+
+pub record Closed (places : ℕ) (triangles : List (List ℕ)) : Type 0 where
+  pub in_range : (s : Side) → Mem s (sides triangles) → s.0 < places
+  pub once : Nodup (sides triangles)
+  pub paired : Perm (map turned (sides triangles)) (sides triangles)
+
+abbrev pub Apart : {A : Type 0} → List A → Type 0
+Apart {A} list = (i : ℕ) (x : A) → get_elem? list i ≡ Some x → get_elem? list (suc i) ≢ Some x

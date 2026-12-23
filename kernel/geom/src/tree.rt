@@ -1,82 +1,62 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! After cadrs's `bvh.rs` (MIT OR Apache-2.0).
 
-use numeric::{Elementary, Real};
-use crate::{v3, Bounds, V3};
+use numeric::{Elementary, Real, INFINITY};
+use std::marker::Unconditional;
+use crate::{Bounds, V3};
 
+/// Things in boxes, parted at the median along the longest way until each is alone.
 #[derive(Drop)]
 pub enum Tree<T> {
-    Empty,
-    Leaf(Bounds, T),
-    Fork(Bounds, Box<[Tree<T>; 2]>),
+    Nothing,
+    One(Bounds, T),
+    Two(Bounds, Box<[Tree<T>; 2]>),
 }
 
 impl<T: Copy> Tree<T> {
     pub fn new(mut items: Vec<(Bounds, T)>) -> Tree<T> {
-        let all = items.iter().fold(Bounds::EMPTY, |b, x| b.join(&x.0));
-        if items.len() <= 1 {
-            return match items.pop() {
-                Some((b, x)) => Tree::Leaf(b, x),
-                None => Tree::Empty,
-            };
+        let bounds = items.iter().fold(Bounds::EMPTY, |b, x| b.join(&x.0));
+        if items.len() > 1 {
+            let size = bounds.size();
+            let mut way = V3::X;
+            for d in [V3::Y, V3::Z] {
+                way = if size.dot(d) > size.dot(way) { d } else { way };
+            }
+            items.sort_by(|a, b| a.0.middle().dot(way).total_cmp(&b.0.middle().dot(way)));
+            let rest = items.split_off(items.len() / 2);
+            return Tree::Two(bounds, Box::new([Tree::new(items), Tree::new(rest)]));
         }
-        let long = all.size();
-        let way = if long.x >= long.y && long.x >= long.z {
-            v3(1.0, 0.0, 0.0)
-        } else if long.y >= long.z {
-            v3(0.0, 1.0, 0.0)
-        } else {
-            v3(0.0, 0.0, 1.0)
-        };
-        items.sort_by(|a, b| a.0.middle().dot(way).total_cmp(&b.0.middle().dot(way)));
-        let rest = items.split_off(items.len() / 2);
-        Tree::Fork(all, Box::new([Tree::new(items), Tree::new(rest)]))
+        items.pop().map_or(Tree::Nothing, |x| Tree::One(x.0, x.1))
     }
 
-    fn gap(&self, p: V3) -> Real {
+    fn away(&self, p: V3) -> Real {
         match self {
-            Tree::Empty => numeric::INFINITY,
-            Tree::Leaf(b, _) | Tree::Fork(b, _) => b.dist2(p),
+            Tree::Nothing => INFINITY,
+            Tree::One(b, _) | Tree::Two(b, _) => b.dist2(p),
         }
     }
 
-    pub fn near(&self, p: V3) -> Near<'_, T> {
-        Near { p, todo: vec![(self.gap(p), self)] }
-    }
-}
-
-#[derive(Drop)]
-pub struct Near<'a, T> {
-    p: V3,
-    todo: Vec<(Real, &'a Tree<T>)>,
-}
-
-impl<'a, T: Copy> Near<'a, T> {
-    pub fn next(&mut self, best: Real) -> Option<T> {
-        while let Some((gap, t)) = self.todo.pop() {
-            if !(gap < best) {
-                continue;
-            }
-            match t {
-                Tree::Empty => {}
-                Tree::Leaf(_, x) => return Some(*x),
-                Tree::Fork(_, halves) => {
-                    let [a, b] = &**halves;
-                    let (a, b) = ((a.gap(self.p), a), (b.gap(self.p), b));
-                    let (near, far) = if a.0 <= b.0 { (a, b) } else { (b, a) };
-                    self.todo.push(far);
-                    self.todo.push(near);
-                }
+    /// Shows what may be nearer to `p` than `far`, the square of a distance, the nearer half first. Each time `see` tells how
+    /// far to look from then on.
+    pub fn nearest<F: FnMut(T) -> Real + Unconditional>(&self, p: V3, far: Real, see: &mut F) -> Real {
+        match self {
+            Tree::Nothing => far,
+            Tree::One(_, x) => if self.away(p) < far { see(*x) } else { far },
+            Tree::Two(_, halves) => {
+                let [a, b] = &**halves;
+                let (first, last) = if a.away(p) <= b.away(p) { (a, b) } else { (b, a) };
+                let near = if first.away(p) < far { first.nearest(p, far, see) } else { far };
+                if last.away(p) < near { last.nearest(p, near, see) } else { near }
             }
         }
-        None
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #![dialect(Rust)]
     use super::*;
-    use numeric::{INFINITY, real};
+    use crate::v3;
+    use numeric::real;
 
     #[test]
     fn finds_the_nearest() {
@@ -90,14 +70,13 @@ mod tests {
             for k in 0..50 {
                 let p = at(3 * k + 1) * 0.9;
                 let least = points.iter().map(|q| p.dist2(*q)).fold(INFINITY, Real::min);
-                let mut looked = 0;
-                let mut found = INFINITY;
-                let mut near = tree.near(p);
-                while let Some(q) = near.next(found) {
+                let (mut looked, mut found) = (0, INFINITY);
+                let far = tree.nearest(p, INFINITY, &mut |q: V3| {
                     looked += 1;
                     found = found.min(p.dist2(q));
-                }
-                assert!(found == least, "{found:?} {least:?}");
+                    found
+                });
+                assert!(found == least && far == least, "{found:?} {least:?}");
                 assert!(n < 100 || looked < n / 2, "{looked}");
             }
         }

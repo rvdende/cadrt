@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::{drawn_turn, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, PI, Real, ZERO};
 use geom::{v2, Bounds, Frame, Tree, V2, V3};
 use nurbs::{BCurve, BSurface, Patch};
@@ -98,6 +101,10 @@ impl Sheet {
         self.close
     }
 
+    pub fn middles(&self) -> Vec<V2> {
+        self.cells.iter().map(|c| c.middle).collect()
+    }
+
     /// Its parameters where it is not, so far as its fit tells, one smooth surface: each is a knot.
     pub fn stretches(&self, way: usize) -> &[Real] {
         &self.stretches[way]
@@ -122,12 +129,16 @@ impl Sheet {
     pub fn into_range(&self, q: V2) -> V2 {
         let fix = |x: Real, way: usize| {
             let [a, b] = self.s.range(way);
-            if self.wraps[way] {
-                let y = x - ((x - a) / (b - a)).floor() * (b - a);
-                if y >= b { a } else { y }
-            } else {
-                x.max(a).min(b)
-            }
+            if self.wraps[way] && x >= b { a } else { x.max(a).min(b) }
+        };
+        let q = self.wrapped(q);
+        v2(fix(q.x, 0), fix(q.y, 1))
+    }
+
+    fn wrapped(&self, q: V2) -> V2 {
+        let fix = |x: Real, way: usize| {
+            let [a, b] = self.s.range(way);
+            if self.wraps[way] { x - ((x - a) / (b - a)).floor() * (b - a) } else { x }
         };
         v2(fix(q.x, 0), fix(q.y, 1))
     }
@@ -224,13 +235,10 @@ impl Sheet {
             let d = j.p - p;
             let (a, b, c) = (j.u.norm2() + d.dot(j.uu), j.u.dot(j.v) + d.dot(j.uv), j.v.norm2() + d.dot(j.vv));
             let [x, y] = numeric::solve::two(a, b, b, c, [d.dot(j.u), d.dot(j.v)])?;
-            q = v2(q.x - x, q.y - y);
-            for way in 0..2 {
+            q = self.wrapped(v2(q.x - x, q.y - y));
+            for (way, x) in [(0, q.x), (1, q.y)] {
                 let [lo, hi] = self.s.range(way);
-                let x = if way == 0 { &mut q.x } else { &mut q.y };
-                if self.wraps[way] {
-                    *x -= ((*x - lo) / (hi - lo)).floor() * (hi - lo);
-                } else if *x < lo - size[way] || *x > hi + size[way] {
+                if x < lo - size[way] || x > hi + size[way] {
                     return None;
                 }
             }
@@ -244,40 +252,79 @@ impl Sheet {
         }
     }
 
+    /// How far a point, whose nearest here is `q`, is past the border in each direction, or below nought before its start.
+    pub fn past(&self, p: V3, q: V2) -> [Real; 2] {
+        let j = self.s.patch(q.x, q.y, 1);
+        let d = p - j.p;
+        let of = |way: usize| {
+            let (x, out, along) = if way == 0 { (q.x, j.u, j.v.unit()) } else { (q.y, j.v, j.u.unit()) };
+            let ends = self.s.range(way);
+            let Some(end) = (0..2).find(|&end| x == ends[end] && !self.wraps[way]) else { return ZERO };
+            let sign = if end == 0 { -ONE } else { ONE };
+            let far = if self.poles[way][end].is_some() { d.norm() } else { sign * d.dot((out - along * out.dot(along)).unit()) };
+            if far > self.close { sign * far } else { ZERO }
+        };
+        [of(0), of(1)]
+    }
+
+    pub fn next(&self, p: V3, guess: V2) -> Option<V2> {
+        let size = [self.s.range(0), self.s.range(1)].map(|r| r[1] - r[0]);
+        let mut q = self.into_range(guess);
+        let mut here = self.s.patch(q.x, q.y, 1);
+        let mut slopes = here;
+        let mut last = INFINITY;
+        for taken in 0.. {
+            let d = p - here.p;
+            let step = |j: &Patch| {
+                let across = j.u.dot(j.v);
+                let [x, y] = numeric::solve::two(j.u.norm2(), across, across, j.v.norm2(), [d.dot(j.u), d.dot(j.v)])?;
+                Some((v2(x, y), (x / size[0]).abs().max((y / size[1]).abs())))
+            };
+            let told = step(&slopes)?.1;
+            if taken > 1 {
+                slopes = here;
+            }
+            let (by, moved) = step(&slopes)?;
+            if !(told.max(moved) <= HALF * last) {
+                if last <= EPSILON.sqrt() {
+                    break;
+                }
+                return None;
+            }
+            q = self.wrapped(q + by);
+            if moved <= EPSILON {
+                break;
+            }
+            last = moved;
+            here = self.s.patch(q.x, q.y, 1);
+        }
+        let q = self.into_range(q);
+        if self.s.point(q.x, q.y).dist(p) <= self.close { Some(q) } else { None }
+    }
+
     pub fn nearest(&self, p: V3) -> (V2, Real) {
         self.nearer(p, (v2(0.0, 0.0), INFINITY))
     }
 
     pub fn nearer(&self, p: V3, known: (V2, Real)) -> (V2, Real) {
         let mut best = known;
-        let mut near = self.tree.near(p);
-        while let Some(i) = near.next(best.1 * best.1) {
+        self.tree.nearest(p, best.1 * best.1, &mut |i: usize| {
             let c = &self.cells[i];
-            if c.within.dist2(c.frame.local(p)) >= best.1 * best.1 {
-                continue;
-            }
-            match &c.folded {
-                Some(s) => {
-                    let before = best.1;
+            if c.within.dist2(c.frame.local(p)) < best.1 * best.1 {
+                let before = best.1;
+                let guess = c.folded.as_ref().map_or(c.middle, |s| {
                     self.about_fold(p, s, &mut best);
-                    if best.1 < before {
-                        let found = self.foot(p, best.0);
-                        if found.1 < best.1 {
-                            best = found;
-                        }
-                    }
-                }
-                None => {
-                    let found = self.foot(p, c.middle);
+                    best.0
+                });
+                if c.folded.is_none() || best.1 < before {
+                    let found = self.foot(p, guess);
                     if found.1 < best.1 {
                         best = found;
                     }
                 }
             }
-            if numeric::negligible(best.1, p.largest()) {
-                break;
-            }
-        }
+            if numeric::negligible(best.1, p.largest()) { ZERO } else { best.1 * best.1 }
+        });
         best
     }
 
@@ -460,18 +507,23 @@ fn folds(s: &BSurface, f: &Frame) -> bool {
     legs[0].iter().any(|a| legs[1].iter().any(|b| !(a.cross(*b) >= least)))
 }
 
+/// How far the net's legs turn one way: those of each line that goes that way from its chord, and those from one such line to
+/// the next from their sum.
 fn turning(s: &BSurface, way: usize, close: Real) -> Real {
     let [n, m] = s.size;
     let at = |i: usize, j: usize| nurbs::drop(if way == 0 { s.points[j * m + i] } else { s.points[i * m + j] });
     let (lines, count) = if way == 0 { (m, n) } else { (n, m) };
     let mut widest: Real = ZERO;
+    let mut spread = |legs: Vec<V3>| {
+        let sum = legs.iter().fold(V3::ZERO, |a, b| a + *b);
+        for leg in legs.iter().filter(|l| l.norm() > close) {
+            widest = widest.max(if sum.norm() > close { leg.angle(sum) } else { PI });
+        }
+    };
     for i in 0..lines {
-        let chord = at(i, count - 1) - at(i, 0);
-        for j in 1..count {
-            let leg = at(i, j) - at(i, j - 1);
-            if leg.norm() > close {
-                widest = widest.max(if chord.norm() > close { leg.angle(chord) } else { PI });
-            }
+        spread((1..count).map(|j| at(i, j) - at(i, j - 1)).collect());
+        if i > 0 {
+            spread((0..count).map(|j| at(i, j) - at(i - 1, j)).collect());
         }
     }
     widest

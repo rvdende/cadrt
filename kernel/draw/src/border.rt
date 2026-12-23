@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::cloth::{Id, THIRDS};
+use brep::{Body, Region};
+use geom::{v2, V2, V3};
+use numeric::{drawn_turn, lerp, real, whole, Elementary, Real, DRAWN, HALF, INFINITY, ONE, PART, ZERO};
+use shape::{Curve, Surface};
+
+#[derive(Clone, Drop)]
+pub struct Thread {
+    pub at: Vec<Real>,
+    pub ids: Vec<usize>,
+}
+
+/// What to change of the drawn edges: where to draw one finer, or which two shared points are one, where edges touch.
+#[derive(Clone, Copy)]
+pub enum Change {
+    Cut(usize, Real),
+    Join([usize; 2]),
+}
+
+#[derive(Clone, Copy)]
+pub struct Stop {
+    pub id: Id,
+    pub at: V2,
+    pub on: Option<(usize, usize)>,
+}
+
+/// A side of the parameters that is one point, by the one that is fixed there and whether it is at its upper end.
+pub type Row = (usize, bool);
+
+#[derive(Drop)]
+struct Reach {
+    stops: Vec<Stop>,
+    rows: [Row; 2],
+    edges: [usize; 2],
+}
+
+/// The face's border with the face on its left in its parameters, and which rows it goes along: where edges come to a pole
+/// it goes on from there along the pole's row to where the next one leaves, of whichever loop.
+pub fn border(body: &Body, face: usize, r: &Region, threads: &[Thread], places: &[V3], merge: Real) -> (Vec<Vec<Stop>>, Vec<Row>) {
+    let s = &r.chart.surface;
+    let periods = s.periods();
+    let ranges = match s {
+        Surface::Spline(s) => [0, 1].map(|k| s.range(k)[1] - s.range(k)[0]),
+        _ => [ONE; 2],
+    };
+    let mut rings: Vec<Vec<Stop>> = Vec::new();
+    let mut open: Vec<Reach> = Vec::new();
+    for (i, l) in body.faces()[face].loops.iter().enumerate() {
+        let mut legs: Vec<(usize, Vec<Stop>, [Option<Row>; 2])> = Vec::new();
+        for j in (0..l.len()).map(|j| if r.flip { l.len() - 1 - j } else { j }) {
+            let (u, t) = (&l[j], &threads[l[j].edge]);
+            let (n, ahead) = (t.at.len(), u.along != r.flip);
+            let nth = |k: usize| if ahead { k } else { n - 1 - k };
+            // At a pole every parameter along its row is right. The one beside it keeps the border from crossing itself.
+            let pole = |k: usize, to: usize| {
+                let beside = r.along(i, j, HALF * (t.at[nth(k)] + t.at[nth(to)]));
+                let (way, x, high) = s.pole(places[t.ids[nth(k)]], merge, beside)?;
+                Some((if way == 0 { v2(x, beside.y) } else { v2(beside.x, x) }, (way, high)))
+            };
+            let stop = |k: usize, at: V2| Stop { id: Id::Shared(t.ids[nth(k)]), at, on: if k + 1 < n { Some((u.edge, nth(k).min(nth(k + 1)))) } else { None } };
+            let mut from = pole(0, 1);
+            let mut stops = Vec::new();
+            for k in 0..n {
+                if k > 0 {
+                    if let Some((at, row)) = pole(k, k - 1) {
+                        stops.push(stop(k, at));
+                        legs.push((u.edge, std::mem::take(&mut stops), [from.map(|f| f.1), Some(row)]));
+                        if k + 1 == n {
+                            break;
+                        }
+                        from = pole(k, k + 1);
+                    }
+                }
+                stops.push(stop(k, if stops.is_empty() { from.map(|f| f.0) } else { None }.unwrap_or_else(|| r.along(i, j, t.at[nth(k)]))));
+            }
+            if !stops.is_empty() {
+                legs.push((u.edge, stops, [from.map(|f| f.1), None]));
+            }
+        }
+        let n = legs.len();
+        let first = legs.iter().position(|l| l.2[0].is_some());
+        let mut run: Vec<Stop> = Vec::new();
+        let mut from = ((0, false), 0);
+        for m in (0..n).map(|k| (first.unwrap_or(0) + k) % n) {
+            let (edge, stops, rows) = &legs[m];
+            if let Some(row) = rows[0] {
+                from = (row, *edge);
+            } else {
+                let before = &legs[(m + n - 1) % n].1;
+                let a = before[before.len() - 1];
+                let to = r.turned(a.at, stops[0].at);
+                if ((to.x - a.at.x) / ranges[0]).abs().max(((to.y - a.at.y) / ranges[1]).abs()) > PART {
+                    run.push(Stop { on: None, ..a });
+                }
+            }
+            run.extend(stops[..stops.len() - 1].iter().copied());
+            if let Some(row) = rows[1] {
+                run.push(stops[stops.len() - 1]);
+                open.push(Reach { stops: std::mem::take(&mut run), rows: [from.0, row], edges: [from.1, *edge] });
+            }
+        }
+        if first.is_none() {
+            rings.push(run);
+        }
+    }
+    let passed = open.iter().map(|o| o.rows[0]).collect();
+    while let Some(Reach { stops: mut ring, rows, edges }) = open.pop() {
+        let (mut row, mut edge) = (rows[1], edges[1]);
+        let start = ring[0];
+        while let Some(a) = ring.pop() {
+            let (way, high) = row;
+            let of = |q: V2| [q.x, q.y][1 - way];
+            let sign = if (way == 1) != high { ONE } else { -ONE };
+            let far = |leaves: Row, along: usize, b: V2| {
+                let by = sign * (of(b) - of(a.at));
+                let by = periods[1 - way].map_or(by, |p| {
+                    let by = by - (by / p).floor() * p;
+                    if by > p * PART && by < p - p * PART { by } else if along == edge { p } else { ZERO }
+                });
+                if leaves == row && by >= 0.0 { by } else { INFINITY }
+            };
+            let mut next = (far(rows[0], edges[0], start.at), None);
+            for (k, o) in open.iter().enumerate() {
+                let by = far(o.rows[0], o.edges[0], o.stops[0].at);
+                next = if by < next.0 { (by, Some(k)) } else { next };
+            }
+            if !next.0.is_finite() {
+                break;
+            }
+            let n: usize = periods[1 - way].map_or(1, |p| whole((next.0 / p * real::<usize>(THIRDS)).ceil().max(1.0)));
+            for i in 0..n {
+                let t = of(a.at) + sign * next.0 * real::<usize>(i) / real::<usize>(n);
+                ring.push(Stop { at: if way == 1 { v2(t, a.at.y) } else { v2(a.at.x, t) }, ..a });
+            }
+            let Some(k) = next.1 else { break };
+            let on = open.swap_remove(k);
+            ring.extend(on.stops);
+            (row, edge) = (on.rows[1], on.edges[1]);
+        }
+        rings.push(ring);
+    }
+    (rings, passed)
+}
+
+pub fn half(body: &Body, threads: &[Thread], (edge, k): (usize, usize), merge: Real) -> Option<Change> {
+    let t = &threads[edge].at;
+    let mid = HALF * (t[k] + t[k + 1]);
+    let curve = &body.edges()[edge].curve;
+    let x = curve.point(mid);
+    let clear = x.dist(curve.point(t[k])).min(x.dist(curve.point(t[k + 1]))) > merge;
+    if clear { Some(Change::Cut(edge, mid)) } else { None }
+}
+
+pub fn halves(body: &Body, face: usize, threads: &[Thread], merge: Real) -> Vec<Change> {
+    let edges = body.faces()[face].loops.iter().flatten().map(|u| u.edge);
+    edges.flat_map(|e| (0..threads[e].at.len() - 1).filter_map(|k| half(body, threads, (e, k), merge)).collect::<Vec<Change>>()).collect()
+}
+
+/// What brings a stretch of an edge to points that are in its way.
+pub fn feet(body: &Body, threads: &[Thread], (edge, k): (usize, usize), of: &[(Id, V3)], merge: Real) -> Vec<Change> {
+    let (t, curve) = (&threads[edge], &body.edges()[edge].curve);
+    let foot = |&(id, p): &(Id, V3)| {
+        let x = curve.nearest(p, t.at[k], t.at[k + 1]);
+        let near = [k, k + 1].into_iter().find(|&k| curve.point(t.at[k]).dist(curve.point(x)) <= merge);
+        match (near, id) {
+            (None, _) => Some(Change::Cut(edge, x)),
+            (Some(k), Id::Shared(i)) if i != t.ids[k] && p.dist(curve.point(t.at[k])) <= merge => Some(Change::Join([i, t.ids[k]])),
+            _ => None,
+        }
+    };
+    of.iter().filter_map(foot).collect()
+}
+
+pub fn thread(at: Vec<Real>, ends: [usize; 2], curve: &Curve, places: &mut Vec<V3>) -> Thread {
+    let n = at.len();
+    let ids = (0..n).map(|k| {
+        if k == 0 || k == n - 1 {
+            return ends[if k == 0 { 0 } else { 1 }];
+        }
+        places.push(curve.point(at[k]));
+        places.len() - 1
+    });
+    Thread { ids: ids.collect(), at }
+}
+
+pub fn fine(body: &Body, edge: usize, sag: Real, merge: Real, tips: &[V3]) -> Vec<Real> {
+    let e = &body.edges()[edge];
+    let rise = HALF * (drawn_turn() / 4.0).tan();
+    let own = if let Curve::Circle { r, .. } = e.curve { r } else { e.bounds().diagonal() };
+    let mut out = vec![e.range[0]];
+    let mut todo: Vec<[Real; 2]> = e.curve.sample(e.range[0], e.range[1], sag.min(own * DRAWN)).windows(2).rev().map(|w| [w[0], w[1]]).collect();
+    while let Some([a, b]) = todo.pop() {
+        let (p, q, mid) = (e.curve.point(a), e.curve.point(b), HALF * (a + b));
+        let way = q - p;
+        let up = e.curve.point(mid) - p;
+        if way.norm() > sag && (up - way * (up.dot(way) / way.norm2())).norm() > way.norm() * rise * (ONE + PART) && a < mid && mid < b {
+            todo.extend([[mid, b], [a, mid]]);
+        } else {
+            out.push(b);
+        }
+    }
+    if e.ends[0] == e.ends[1] && out.len() <= THIRDS {
+        out = (0..THIRDS + 1).map(|k| lerp(e.range[0], e.range[1], real::<usize>(k) / real::<usize>(THIRDS))).collect();
+    }
+    for &tip in tips {
+        let t = e.curve.nearest(tip, e.range[0], e.range[1]);
+        let x = e.curve.point(t);
+        let near = |s: Real| e.curve.point(s).dist(x) <= merge;
+        if x.dist(tip) <= merge && !near(e.range[0]) && !near(e.range[1]) {
+            out.retain(|&s| !near(s));
+            out.insert(out.partition_point(|&s| s < t), t);
+        }
+    }
+    out
+}

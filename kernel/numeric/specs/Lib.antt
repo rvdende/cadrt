@@ -1,0 +1,18 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+from Rattle.core.specs.Traits.Cmp use float_cmp, is_le
+from RattleGenerated.Prelude use true, ◌≡◌, ◌⊎◌
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Float, binary64
+
+abbrev pub AtMost : Float → Float → Type 0
+AtMost x y = is_le (float_cmp x y) ≡ true
+
+abbrev pub IsBetween : (a b x : Float) → Type 0
+IsBetween a b x = (AtMost a x × AtMost x b) ⊎ (AtMost b x × AtMost x a)
+
+abbrev pub nought : Float
+nought = of_bits binary64 0
+
+abbrev pub one : Float
+one = of_bits binary64 4607182418800017408

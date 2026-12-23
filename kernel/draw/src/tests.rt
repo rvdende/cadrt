@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::{draw, Mesh};
+use brep::Body;
+use engine::{common, cut, join};
+use geom::{v2, v3, Affine, Frame, V3};
+use make::{ball, block, circle, cone, cylinder, polygon, revolve, screw, spline, torus, Wire};
+use numeric::{plain, real, Elementary, Real, FRAC_PI_2, HALF, ONE, PART, PI, TAU, ZERO};
+
+fn check(b: &Body, sag: f64) -> usize {
+    let sag = Real::new(sag);
+    let d = draw(b, sag).unwrap();
+    let mut count = 0;
+    for (f, s) in d.skins.iter().enumerate() {
+        let r = b.region(f);
+        let on = &r.chart.surface;
+        count += s.triangles.len();
+        for t in &s.triangles {
+            let [p, q, x] = t.map(|k| s.places[k]);
+            for m in [(p + q + x) / 3.0, (p + q) / 2.0, (q + x) / 2.0, (x + p) / 2.0] {
+                let far = on.point(on.invert(m, None)).dist(m);
+                assert!(far <= sag * (ONE + PART), "{} of {} at {m:?} on face {f}", plain(far), plain(sag));
+            }
+            let n = (q - p).cross(x - p);
+            let long = p.dist(q).max(q.dist(x)).max(x.dist(p));
+            let turned = t.iter().all(|&k| n.dot(s.normals[k]) > 0.0);
+            assert!(turned || n.norm() <= long * sag, "a triangle turned over at {p:?} on face {f}");
+        }
+    }
+    let m: Mesh = d.mesh().unwrap();
+    let whole = measure::mass(b);
+    let at = m.places();
+    let of = |t: &[usize; 3]| at[t[0]].dot(at[t[1]].cross(at[t[2]])) / 6.0;
+    let volume = m.triangles().iter().map(of).fold(ZERO, |a, b| a + b);
+    assert!((volume - whole.volume).abs() <= sag * whole.area, "{} for {}", plain(volume), plain(whole.volume));
+    count
+}
+
+const UPRIGHT: Frame = Frame { o: V3::ZERO, x: V3::X, y: V3::Z, z: v3(0.0, -1.0, 0.0) };
+
+fn tilted() -> Frame {
+    Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X)
+}
+
+#[test]
+fn tori_that_reach_their_axis() {
+    let f = tilted();
+    let half = block(&f.at(f.point(-9.0, 0.0, -9.0)), [18.0, 9.0, 18.0]).unwrap();
+    for major in [3.0, 1.5, 1.0, 0.5].map(Real::new) {
+        let t = torus(&f, major, 1.0).unwrap();
+        check(&t, 0.01);
+        check(&common(&[&t, &half]).unwrap(), 0.01);
+        if major >= 1.0 {
+            let w = Wire::on(&UPRIGHT, vec![circle(v2(major, 0.0), 1.0)]).unwrap();
+            check(&revolve(&w, &Frame::WORLD, 4.0).unwrap(), 0.01);
+        }
+    }
+}
+
+#[test]
+fn edges_through_poles_and_apexes() {
+    let f = tilted();
+    let b = ball(&f, 1.0).unwrap();
+    let quarter = block(&f.at(f.point(0.0, 0.0, -2.0)), [2.0, 2.0, 4.0]).unwrap();
+    check(&common(&[&b, &quarter]).unwrap(), 0.01);
+    check(&cut(&b, &[&quarter]).unwrap(), 0.01);
+    let c = cone(&f, 1.0, 0.0, 2.0).unwrap();
+    check(&common(&[&c, &quarter]).unwrap(), 0.01);
+    check(&cut(&c, &[&quarter]).unwrap(), 0.01);
+    let down = Frame { o: f.point(0.0, 0.0, 4.0), x: f.x, y: -f.y, z: -f.z };
+    check(&cut(&ball(&f.at(f.point(0.0, 0.0, 2.0)), 1.5).unwrap(), &[&c, &cone(&down, 0.8, 0.0, 2.0).unwrap()]).unwrap(), 0.01);
+}
+
+#[test]
+fn thin_ones() {
+    let f = tilted();
+    let beside = |d: f64| ball(&f.at(f.point(Real::new(d), 0.0, 0.0)), 1.0).unwrap();
+    for d in [1.0, 1.9, 1.999, 1.99999] {
+        check(&common(&[&beside(0.0), &beside(d)]).unwrap(), 0.01);
+    }
+    check(&cylinder(&f, 0.05, 100.0).unwrap(), 0.01);
+    check(&cylinder(&f, 0.005, 100.0).unwrap(), 0.01);
+    check(&cone(&f, 0.05, 0.0, 100.0).unwrap(), 0.01);
+    check(&cut(&cylinder(&f, 1.0, 1.0).unwrap(), &[&cylinder(&f.at(f.point(0.0005, 0.0, -1.0)), 0.999, 3.0).unwrap()]).unwrap(), 0.01);
+    check(&block(&f, [100.0, 0.001, 1.0]).unwrap(), 0.01);
+}
+
+#[test]
+fn turned_profiles_that_touch_their_axis() {
+    let at = [(0, 0), (0, -1), (1, -1), (2, -1), (2, 0), (2, 1), (1, 1), (0, 1), (0, 0)].map(|(x, y)| v3(real::<i64>(x) * 4.0, real::<i64>(y) * 9.0, 0.0));
+    let quarter = |k: usize| nurbs::BCurve::bezier(vec![nurbs::lift(at[k], 1.0), nurbs::lift(at[k + 1], HALF.sqrt()), nurbs::lift(at[k + 2], 1.0)]);
+    let whole = Wire::on(&UPRIGHT, vec![(0..4).flat_map(|k| spline(&quarter(2 * k))).collect()]).unwrap();
+    check(&revolve(&whole, &Frame::WORLD, FRAC_PI_2 * 3.0).unwrap(), 0.02);
+    let mut cap: Vec<_> = [2, 4].into_iter().flat_map(|k| spline(&quarter(k).moved(&Affine::shift(v3(-4.0, 0.0, 0.0))))).collect();
+    cap.push(make::line(v2(0.0, 9.0), v2(0.0, -9.0)));
+    let egg = revolve(&Wire::on(&UPRIGHT, vec![cap]).unwrap(), &Frame::WORLD, TAU).unwrap();
+    check(&egg, 0.02);
+    let top = |z: f64| block(&Frame::WORLD.at(v3(-9.0, -9.0, Real::new(z))), [18.0, 18.0, 9.0]).unwrap();
+    for z in [8.0, 8.99, 8.99999] {
+        check(&common(&[&egg, &top(z)]).unwrap(), 0.02);
+    }
+}
+
+#[test]
+fn twists_and_threads() {
+    let square = Wire::on(&Frame::WORLD, vec![polygon(&[v2(-0.5, -0.5), v2(1.0, -0.5), v2(1.0, 0.5), v2(-0.5, 0.5)])]).unwrap();
+    let round = Wire::on(&Frame::WORLD, vec![circle(v2(1.0, 0.0), 0.9)]).unwrap();
+    let (curve, range) = shape::Curve::segment(V3::ZERO, V3::Z * 4.0);
+    let up = [make::Step::Along(brep::Path { curve, range, along: true })];
+    for twist in [ONE, PI, TAU, Real::new(25.0)] {
+        for w in [&square, &round] {
+            check(&make::along(w, &up, &make::Law { twist, scale: ONE }).unwrap(), 0.02);
+        }
+    }
+    let tooth = Wire::on(&UPRIGHT, vec![polygon(&[v2(2.0, 0.0), v2(2.5, 0.2), v2(2.5, 0.3), v2(2.0, 0.5)])]).unwrap();
+    check(&screw(&tooth, &Frame::WORLD, 0.1, TAU * 3.0).unwrap(), 0.01);
+}
+
+#[test]
+fn faces_that_share_their_corners() {
+    let f = tilted();
+    let a = block(&f, [1.0, 1.0, 1.0]).unwrap();
+    let round = cylinder(&f.at(f.point(0.5, 0.5, 0.0)), 0.5, 1.0).unwrap();
+    assert!(check(&a, 0.01) == 12);
+    check(&cut(&a, &[&round]).unwrap(), 0.01);
+    check(&cut(&a, &[&cylinder(&f.at(f.point(0.5, 0.5, 0.0)), HALF.sqrt() - 1e-3, 1.0).unwrap()]).unwrap(), 0.01);
+    let wedge = |by: f64| block(&f.at(f.point(Real::new(by), 0.0, 0.0)), [1.0, 1.0, 1.0]).unwrap();
+    check(&join(&[&a, &wedge(1.0)]).unwrap(), 0.01);
+}
+
+#[test]
+fn borders_that_touch() {
+    let f = tilted();
+    let bored = |holes: &[(f64, f64, f64)]| {
+        let mut loops = vec![polygon(&[v2(0.0, 0.0), v2(8.0, 0.0), v2(8.0, 6.0), v2(0.0, 6.0)])];
+        loops.extend(holes.iter().map(|&(x, y, r)| circle(v2(Real::new(x), Real::new(y)), Real::new(r))));
+        make::extrude(&Wire::on(&f, loops).unwrap(), f.z * 5.0).unwrap()
+    };
+    for b in [bored(&[(2.0, 3.0, 2.0)]), bored(&[(2.0, 3.0, 1.0), (4.0, 3.0, 1.0)]), bored(&[(1.0, 1.0, 1.0), (7.0, 5.0, 1.0), (3.6, 3.2, 1.8)])] {
+        for sag in [2.0, 0.5, 0.2, 0.1, 0.05, 0.01] {
+            check(&b, sag);
+        }
+    }
+}

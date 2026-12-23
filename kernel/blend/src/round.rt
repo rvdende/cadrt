@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::{real, Elementary, HALF, ONE, PI, Real, ZERO};
 use crate::crease::{far, Creases};
 use crate::patch::{blended, contact, edge, region, Patch, Wall};
@@ -14,43 +17,62 @@ use skin::{draw, rail, Drawing, Near, Origin, DEGREE};
 /// edge that stands out, which takes away what the ball does not reach, and outside it at an inside corner, which is
 /// filled that far. An edge is rounded together with those that it runs on into smoothly. Inside corners are filled first,
 /// and the ball then rolls on round what fills them.
-pub fn fillet(body: &Body, edges: &[usize], r: Real) -> Made<Body> {
-    rounded(body, edges, r, true)
+pub fn fillet(body: &Body, edges: &[usize], r: Real, crossing: Crossing) -> Made<Body> {
+    rounded(body, edges, r, true, crossing, &[])
 }
 
-/// The round of `edges`, and where `follow` of the chains they lead on to.
-fn rounded(body: &Body, edges: &[usize], r: Real, follow: bool) -> Made<Body> {
+/// How two rounds meet where they cross, at a corner where every other edge bends as theirs do. Texts differ: either is
+/// the union of what each round takes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Crossing {
+    /// Each runs on past its edge's end and is cut by the face it runs into, that face's surface continued.
+    RunOn,
+    /// Each runs to its edge's end, cut there square to the edge.
+    ToEnd,
+}
+
+/// The round of `edges`, and where `follow` of the chains they lead on to, cut square to its edges at the corners `ends`.
+fn rounded(body: &Body, edges: &[usize], r: Real, follow: bool, crossing: Crossing, ends: &[usize]) -> Made<Body> {
     if !(r > 0.0) {
         return Err(Refusal::Invalid("a radius that is not above nought".to_string()));
     }
-    let parts = Parts { vertices: body.vertices().to_vec(), edges: body.edges().to_vec(), faces: body.faces().to_vec() };
+    let parts = Parts::from(body);
     let whole = Near::new(&parts, vec![true; parts.faces.len()], [r, r], false, false);
-    let creases = Creases::new(&whole, edges, follow)?;
+    let mut creases = Creases::new(&whole, edges, follow)?;
+    creases.ends = ends.to_vec();
     let bent = |up: Real| -> Vec<usize> { (0..parts.edges.len()).filter(|&e| creases.chosen[e] && creases.bend[e] * up > 0.0).collect() };
     let (outer, inner) = (bent(ONE), bent(-ONE));
     if !outer.is_empty() && !inner.is_empty() {
-        let filled = rounded(body, &inner, r, false)?;
+        let filled = rounded(body, &inner, r, false, crossing, &[])?;
         let left = |e: &Edge| outer.iter().any(|&o| far(&whole, o, e.mid_point()) <= whole.tol.merge);
         let edges: Vec<usize> = (0..filled.edges().len()).filter(|&e| left(&filled.edges()[e])).collect();
-        return if edges.is_empty() { Ok(filled) } else { rounded(&filled, &edges, r, follow) };
+        return if edges.is_empty() { Ok(filled) } else { rounded(&filled, &edges, r, follow, crossing, &[]) };
     }
     let up = if outer.is_empty() { -ONE } else { ONE };
-    let runs = runs(&creases, if outer.is_empty() { &inner } else { &outer }, up);
+    let (runs, crossings) = runs(&creases, if outer.is_empty() { &inner } else { &outer }, up);
     if runs.len() > 1 {
-        let made = runs.iter().map(|run| rounded(body, run, r, false)).collect::<Made<Vec<Body>>>()?;
+        let ends = if crossing == Crossing::ToEnd { crossings } else { Vec::new() };
+        let made = runs.iter().map(|run| rounded(body, run, r, false, crossing, &ends)).collect::<Made<Vec<Body>>>()?;
         let all: Vec<&Body> = made.iter().collect();
         return if up > 0.0 { engine::common(&all) } else { engine::join(&all) };
     }
     let mut out = Drawing::new(parts.clone());
+    for &v in ends {
+        for e in (0..parts.edges.len()).filter(|&e| creases.chosen[e]) {
+            for k in (0..2).filter(|&k| parts.edges[e].ends[k] == v) {
+                out.cover(&Surface::Plane(Frame::on(parts.vertices[v], crate::crease::away(&whole, e, k))), &whole);
+            }
+        }
+    }
     let cuts = rolled(&creases, ONE, r, &mut out)?;
     let fills = rolled(&creases, -ONE, r, &mut out)?;
     blended(body, &out, &cuts, &fills, whole.tol)
 }
 
-/// The edges by the runs that are rounded apart. Two runs that meet at a corner where every other edge bends as theirs do
-/// each go on to the face across them, and their rounds cross there: the result is what each leaves of the body, together.
-/// Runs that cross nowhere are rounded together.
-fn runs(creases: &Creases, chosen: &[usize], up: Real) -> Vec<Vec<usize>> {
+/// The edges by the runs that are rounded apart, and the corners where they cross. Two runs that meet at a corner where every
+/// other edge bends as theirs do are rounded each alone and cross there, as `Crossing` has it: the result is what each leaves
+/// of the body, together. Runs that cross nowhere are rounded together.
+fn runs(creases: &Creases, chosen: &[usize], up: Real) -> (Vec<Vec<usize>>, Vec<usize>) {
     let near = creases.near;
     let mut lead: Vec<usize> = (0..chosen.len()).collect();
     let mut crossings: Vec<usize> = Vec::new();
@@ -99,7 +121,7 @@ fn runs(creases: &Creases, chosen: &[usize], up: Real) -> Vec<Vec<usize>> {
             None => out.push(part),
         }
     }
-    out
+    (out, crossings)
 }
 
 #[derive(Drop)]

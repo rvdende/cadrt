@@ -2,7 +2,7 @@ load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
 rattle_library(
     name = "trial",
-    proved = False,
+    const_eval = True,
     deps = ["//kernel/" + c for c in [
         "numeric",
         "geom",
@@ -24,7 +24,7 @@ rattle_library(
 
 rattle_test(
     name = "trial_test",
-    size = "small",
+    size = "medium",
     crate = ":trial",
     proved = False,
 )

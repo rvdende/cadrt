@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{negligible, EPSILON, Elementary, INFINITY, ONE, Real, TWO, ZERO};
+
+#![dialect(Rust)]
+
+use numeric::{lerp, negligible, EPSILON, Elementary, INFINITY, ONE, Real, TWO, ZERO};
 use crate::basis::{basis, breaks, clamped, multiplicity, span, ANY, COMMON, DEGREE};
 use crate::{drop, lift, mix, H};
 use geom::{Affine, Bounds, V3};
@@ -106,9 +109,7 @@ impl BCurve {
 
     pub fn over(&self, lo: Real, hi: Real) -> BCurve {
         let [a, b] = self.range();
-        // Written so that the ends come out exact.
-        let to = |k: Real| if k == b { hi } else { lo + (k - a) / (b - a) * (hi - lo) };
-        BCurve { knots: self.knots.iter().map(|&k| to(k)).collect(), ..self.clone() }
+        BCurve { knots: self.knots.iter().map(|&k| lerp(lo, hi, (k - a) / (b - a))).collect(), ..self.clone() }
     }
 
     pub fn with_knot(&self, x: Real, copies: usize) -> BCurve {

@@ -1,0 +1,224 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Closing
+pub mod Reversing
+
+from RattleGenerated.Prelude use None, Option, Some, [], ⊤, false, inl, inr, true, ◌%◌, ◌+◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from Rattle.brep.specs use back, ends, joined, leaves, loops
+from Rattle.core.specs.Traits.Clone use all_equal, same
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, set, take, take_of_length-le
+from std.Path use ap, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from RattleLanguage.Target use address_space
+from Rattle.brep.crate.needs use
+    body-Body-impl-Clone-clone-invariant_of-result-goal, body-impl-Body-reshaped-invariant_of-result-goal,
+    body-impl-Body-reshaped-loop-i-preserved-goal, body-impl-Body-reversed-invariant_of-result-goal,
+    body-impl-Body-empty-invariant_of-result-goal, body-impl-Body-new-loop-edge-preserved-goal,
+    body-impl-Body-new-loop-f-init-goal, body-impl-Body-new-loop-u-init-goal,
+    body-impl-Body-new-loop-u-preserved-goal, body-impl-Body-new-returns-else-deref-goal,
+    body-impl-Body-new-returns-then-deref-goal,
+    body-follow-loop-u-init-goal, body-follow-loop-u-preserved-goal,
+    body-follow-returns-clause-round-goal, body-follow-returns-else-get-2-clause-open-goal,
+    body-follow-returns-else-get-clause-open-goal, body-follow-returns-then-at-start-clause-open-goal,
+    body-follow-returns-then-end-at-clause-open-goal
+from Rattle.brep.contracts use body-Edge-impl-Clone-members, body-Face-impl-Clone-members
+from Rattle.brep.crate.proofs.Closing use
+    begun, ends_at, enters, goes_nowhere, goes_on, sets_out, starts_nowhere, unused_ahead, unused_behind,
+    used_ahead, used_behind, uses_ahead, uses_behind, went_on
+
+from Rattle.brep.crate.proofs.Reversing use back-last, closed_back, ends-append, length-loops, loops-append, loops_at
+from Rattle.core.specs.Lemmas.Auto use auto
+from std.List use append-nil, append_assoc, map
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, back-last, ends-append, loops-append)
+
+pub body-follow-returns-else-get-clause-open {𝓁} : body-follow-returns-else-get-clause-open-goal {𝓁}
+body-follow-returns-else-get-clause-open known _ round =
+    starts_nowhere known.args.edges.now known.args.uses.now known.in-Some.field-0.now
+      (rw known.in-Some.is at known.first-first.ensures.value).1
+      (rw known.in-None-get.is at known.get-e.ensures.value) round
+
+pub body-follow-loop-u-init {𝓁} : body-follow-loop-u-init-goal {𝓁}
+body-follow-loop-u-init known =
+    let first = known.in-Some.field-0.now in
+    let e = known.in-Some-get.field-0.now in
+    let at : get_elem? (ends known.args.edges.now) first.edge ≡ Some e.ends =
+      ends_at known.args.edges.now first.edge e (rw known.in-Some-get.is at known.get-e.ensures.value).1 in
+    rw (known.end-start.ensures.value, known.into_iter.ensures.value)
+      (sets_out (ends known.args.edges.now) known.args.uses.now first e.ends
+        (rw known.in-Some.is at known.first-first.ensures.value).1 at)
+
+pub body-follow-returns-else-get-2-clause-open {𝓁} : body-follow-returns-else-get-2-clause-open-goal {𝓁}
+body-follow-returns-else-get-2-clause-open known _ round =
+    goes_nowhere known.args.edges.now known.loop-u.at known.in-Some-next.field-0.now known.borrow-next.new known.end-start.result
+      (rw known.in-None-get-2.is at known.get-e-2.ensures.value)
+      (rw (rw known.in-Some-next.is at known.next.ensures.value).lower at (known.loop-u.invariant.1 round))
+
+pub body-follow-loop-u-preserved {𝓁} : body-follow-loop-u-preserved-goal {𝓁}
+body-follow-loop-u-preserved known =
+    let u = known.in-Some-next.field-0.now in
+    let e = known.in-Some-get-2.field-0.now in
+    let edges = ends known.args.edges.now in
+    let there = known.end-start.result in
+    let at : get_elem? edges u.edge ≡ Some e.ends =
+      ends_at known.args.edges.now u.edge e (rw known.in-Some-get-2.is at known.get-e-2.ensures.value).1 in
+    let from : leaves e.ends u.along ≡ known.loop-u.at = sym known.end.ensures.value ∙ known.if-end-at.is in
+    let next = (rw known.in-Some-next.is at known.next.ensures.value).lower in
+    let kept = rw next at known.loop-u.invariant in
+    rw known.end-at.ensures.value (
+      (λ more. kept.0 (goes_on edges known.loop-u.at u known.borrow-next.new there e.ends at from more)),
+      (λ round. (went_on edges known.loop-u.at u known.borrow-next.new there e.ends at (kept.1 round)).1))
+
+pub body-follow-returns-then-end-at-clause-open {𝓁} : body-follow-returns-then-end-at-clause-open-goal {𝓁}
+body-follow-returns-then-end-at-clause-open known _ round =
+    let u = known.in-Some-next.field-0.now in
+    let e = known.in-Some-get-2.field-0.now in
+    let edges = ends known.args.edges.now in
+    let there = known.end-start.result in
+    let at : get_elem? edges u.edge ≡ Some e.ends =
+      ends_at known.args.edges.now u.edge e (rw known.in-Some-get-2.is at known.get-e-2.ensures.value).1 in
+    let next = (rw known.in-Some-next.is at known.next.ensures.value).lower in
+    let kept = rw next at known.loop-u.invariant in
+    known.if-end-at.is (known.end.ensures.value
+      ∙ (went_on edges known.loop-u.at u known.borrow-next.new there e.ends at (kept.1 round)).0)
+
+pub body-impl-Body-empty-invariant_of-result {𝓁} : body-impl-Body-empty-invariant_of-result-goal {𝓁}
+body-impl-Body-empty-invariant_of-result known =
+    rw (known.new.ensures.value, known.new-2.ensures.value, known.new-3.ensures.value)
+      (record { closed = record { has_ends = tt; round = tt; once = λ edge past _. absurd omega } })
+
+pub body-impl-Body-new-loop-f-init {𝓁} : body-impl-Body-new-loop-f-init-goal {𝓁}
+body-impl-Body-new-loop-f-init known =
+    let last = (rw known.in-None.is at known.next.ensures.value).lower.0 in
+    rw (known.vec!from_zero-ahead.ensures.elements, known.vec!from_zero-back.ensures.elements,
+        known.vec!len.ensures.value, known.vec!len-2.ensures.value, known.into_iter-2.ensures.value)
+      (begun (length known.args.vertices) known.args.edges known.args.faces
+          ((rw last at known.loop-e.invariant).0 tt), omega)
+
+pub body-impl-Body-new-loop-u-init {𝓁} : body-impl-Body-new-loop-u-init-goal {𝓁}
+body-impl-Body-new-loop-u-init known =
+    let l = known.in-Some-next-2.field-0.now in
+    let next = (rw known.in-Some-next-2.is at known.next-3.ensures.value).lower in
+    let kept = rw next at known.loop-l.invariant in
+    let round = rw (known.deref.ensures.value, known.deref-2.ensures.value) at
+          (known.follow.ensures.round known.in_ok-follow.is) in
+    rw known.into_iter-4.ensures.value
+      (enters (length known.args.vertices) known.args.edges known.args.faces known.loop-l.ahead known.loop-l.back l
+          (known.borrow-next-3.new ++ joined (loops known.borrow-next-2.new)) round kept.0, kept.1)
+
+pub body-impl-Body-new-returns-then-deref {𝓁} : body-impl-Body-new-returns-then-deref-goal {𝓁}
+body-impl-Body-new-returns-then-deref known closed =
+    let u = known.in-Some-next-3.field-0.now in
+    let next = (rw known.in-Some-next-3.is at known.next-4.ensures.value).lower in
+    let kept = rw next at known.loop-u.invariant in
+    let rest = known.borrow-next-3.new ++ joined (loops known.borrow-next-2.new) in
+    elim known.if-along.branch [
+      | inl way ↦
+          let taken : get_or known.loop-u.ahead u.edge false ≡ true = grind (get_elem?-eq-get_or) in
+          used_ahead (length known.args.vertices) known.args.edges known.args.faces known.loop-u.ahead known.loop-u.back u
+            known.borrow-next-4.new rest way.if-along.is taken kept.0 closed
+      | inr way ↦
+          let taken : get_or known.loop-u.back u.edge false ≡ true = grind (get_elem?-eq-get_or) in
+          used_behind (length known.args.vertices) known.args.edges known.args.faces known.loop-u.ahead known.loop-u.back u
+            known.borrow-next-4.new rest way.if-along.is taken kept.0 closed
+    ]
+
+pub body-impl-Body-new-loop-u-preserved {𝓁} : body-impl-Body-new-loop-u-preserved-goal {𝓁}
+body-impl-Body-new-loop-u-preserved known =
+    let u = known.in-Some-next-3.field-0.now in
+    let next = (rw known.in-Some-next-3.is at known.next-4.ensures.value).lower in
+    let kept = rw next at known.loop-u.invariant in
+    let rest = known.borrow-next-3.new ++ joined (loops known.borrow-next-2.new) in
+    elim known.if-along.branch [
+      | inl way ↦
+          let free : get_or known.loop-u.ahead u.edge false ≡ false = grind (get_elem?-eq-get_or) in
+          let put : known.if-along.ahead ≡ set known.loop-u.ahead u.edge true = grind in
+          rw (put, way.back-is)
+            (uses_ahead (length known.args.vertices) known.args.edges known.args.faces known.loop-u.ahead known.loop-u.back u
+              known.borrow-next-4.new rest way.if-along.is free kept.0, kept.1)
+      | inr way ↦
+          let free : get_or known.loop-u.back u.edge false ≡ false = grind (get_elem?-eq-get_or) in
+          let put : known.if-along.back ≡ set known.loop-u.back u.edge true = grind in
+          rw (put, way.ahead-is)
+            (uses_behind (length known.args.vertices) known.args.edges known.args.faces known.loop-u.ahead known.loop-u.back u
+              known.borrow-next-4.new rest way.if-along.is free kept.0, kept.1)
+    ]
+
+pub body-impl-Body-new-loop-edge-preserved {𝓁} : body-impl-Body-new-loop-edge-preserved-goal {𝓁}
+body-impl-Body-new-loop-edge-preserved known edge lt =
+    let at = known.loop-edge.edge in
+    let one : get_or known.loop-f.ahead at false ≡ true = grind (get_elem?-eq-get_or) in
+    let other : get_or known.loop-f.back at false ≡ true = grind (get_elem?-eq-get_or) in
+    let cases : (edge < at) ⊎ (edge ≡ at) = grind in
+    elim cases [
+      | inl before ↦ known.loop-edge.invariant edge before
+      | inr same ↦ rw same (one, other)
+    ]
+
+pub body-impl-Body-new-returns-else-deref {𝓁} : body-impl-Body-new-returns-else-deref-goal {𝓁}
+body-impl-Body-new-returns-else-deref known closed =
+    let last = (rw known.in-None-next-3.is at known.next-2.ensures.value).lower.0 in
+    let kept = (rw last at known.loop-f.invariant).0 in
+    let at = known.loop-edge.edge in
+    let lt : at < length known.args.edges = grind in
+    elim known.not-then-deref.branch [
+      | inl way ↦
+          let none : get_or known.loop-f.ahead at false ≡ false = grind (get_elem?-eq-get_or) in
+          unused_ahead (length known.args.vertices) known.args.edges known.args.faces known.loop-f.ahead known.loop-f.back kept at lt none closed
+      | inr way ↦
+          let none : get_or known.loop-f.back at false ≡ false = grind (get_elem?-eq-get_or) in
+          unused_behind (length known.args.vertices) known.args.edges known.args.faces known.loop-f.ahead known.loop-f.back kept at lt none closed
+    ]
+
+abbrev HasOne : {A : Type 0} → Option A → Type 0
+HasOne None = ⊥
+HasOne (Some _) = ⊤
+
+given_by : {A : Type 0} (one : Option A) → HasOne one → A
+given_by None never = absurd never
+given_by (Some x) _ = x
+
+pub body-Body-impl-Clone-clone-invariant_of-result {𝓁} : body-Body-impl-Clone-clone-invariant_of-result-goal {𝓁}
+body-Body-impl-Clone-clone-invariant_of-result known =
+    let one : known.clone.result ≡ known.args.self.now.vertices = all_equal same _ _ known.clone.ensures.value in
+    let two : known.clone-2.result ≡ known.args.self.now.edges = all_equal (given_by (body-Edge-impl-Clone-members {𝓁}).exact tt) _ _ known.clone-2.ensures.value in
+    let three : known.clone-3.result ≡ known.args.self.now.faces = all_equal (given_by (body-Face-impl-Clone-members {𝓁}).exact tt) _ _ known.clone-3.ensures.value in
+    rw (one, two, three) known.ranges.self-invariant
+
+pub body-impl-Body-reversed-invariant_of-result {𝓁} : body-impl-Body-reversed-invariant_of-result-goal {𝓁}
+body-impl-Body-reversed-invariant_of-result known =
+    let b = known.args.self.now in
+    let one : known.clone-2.result ≡ b.vertices = all_equal same _ _ known.clone-2.ensures.value in
+    let two : known.clone-3.result ≡ b.edges =
+      all_equal (given_by (body-Edge-impl-Clone-members {𝓁}).exact tt) _ _ known.clone-3.ensures.value in
+    let last = (rw known.in-None-next.is at known.next.ensures.value).lower.0 in
+    let three : loops known.loop-f.faces ≡ map (map back) (loops b.faces) =
+      sym (append-nil (loops known.loop-f.faces)) ∙ rw last at known.loop-f.invariant in
+    rw (one, two) record { closed = rw three (closed_back (length b.vertices) (ends b.edges) (loops b.faces) known.ranges.self-invariant.closed) }
+
+pub body-impl-Body-reshaped-loop-i-preserved {𝓁} : body-impl-Body-reshaped-loop-i-preserved-goal {𝓁}
+body-impl-Body-reshaped-loop-i-preserved known =
+    let faces = known.args.self.now.faces in
+    let i = known.loop-i.i in
+    let f = known.element-value.value in
+    let next : (i + 1) % address_space known.target ≡ i + 1 = grind in
+    let at : get_elem? (loops faces) i ≡ Some f.loops =
+      loops_at faces i f (rw known.deref.ensures.value at known.element-value.is) in
+    let copy : known.clone.result ≡ f.loops = all_equal (all_equal same) _ _ known.clone.ensures.value in
+    let all = loops faces in
+    let more : loops known.borrow-push-3.new ≡ loops known.loop-i.faces ++ [ known.clone.result ] =
+      ap loops known.push-3.ensures.value ∙ loops-append known.loop-i.faces _ in
+    rw next (more ∙ rw (known.loop-i.invariant.0, copy) (sym (take_next all i at)), grind)
+
+pub body-impl-Body-reshaped-invariant_of-result {𝓁} : body-impl-Body-reshaped-invariant_of-result-goal {𝓁}
+body-impl-Body-reshaped-invariant_of-result known =
+    let b = known.args.self.now in
+    let one : length known.loop-p.vertices ≡ length b.vertices = grind in
+    let last = (rw known.in-None-next.is at known.next-2.ensures.value).lower.0 in
+    let two : ends known.loop-e.edges ≡ ends b.edges =
+      sym (append-nil (ends known.loop-e.edges)) ∙ rw last at known.loop-e.invariant in
+    let three : loops known.loop-i.faces ≡ loops b.faces =
+      known.loop-i.invariant.0 ∙ take_of_length-le (loops b.faces) (rw (length-loops b.faces) grind) in
+    record { closed = rw (one, two, three) known.ranges.self-invariant.closed }

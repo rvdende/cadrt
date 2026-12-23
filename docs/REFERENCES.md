@@ -35,6 +35,6 @@ Before that rule, on 2026-12-19, these parts of it were opened. None is on that 
 
 | File | What came of it |
 |---|---|
-| `bvh.rs`, first 200 lines | `geom/tree.rt`: a tree of boxes, halved at the median |
+| `bvh.rs`, first 200 lines | Nothing any more: `geom/tree.rt` was written after it, and has been written anew since |
 | `blend.rs`, three excerpts about a round wider than its corner | Nothing in the kernel. The bench adapter's `nist_ctc_02`, written right after, turns a section cut off at the corner's axis, as leancad's does |
 | `sweep_contact.rs`, `sweep_cut.rs`, `ssi_numeric.rs`, first 30 lines each; the head of `lib.rs`; search results | Nothing |

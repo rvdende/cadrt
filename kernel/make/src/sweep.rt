@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::tol::noise;
-use numeric::{Elementary, ONE, Real, Tol, TWO, ZERO};
+use numeric::{Elementary, ONE, Real, Tol, TWO, ZERO, lerp};
 use crate::{along, invalid, tube::outward, tube::starts, Leg, Law, Made, Screw, Step, Tube, Wire};
 use brep::{Body, Parts, Path, Use};
 use geom::{Affine, Frame, V3};
@@ -279,7 +282,7 @@ pub fn meridian(p: &Path, f: &Frame, tol: Tol) -> Option<Path> {
         let q = f.local(p.curve.point(t));
         f.point(q.x.hypot(q.y), 0.0, q.z)
     };
-    let places: Vec<V3> = rule.nodes.iter().map(|&k| at(p.range[0] + (p.range[1] - p.range[0]) * k)).collect();
+    let places: Vec<V3> = rule.nodes.iter().map(|&k| at(lerp(p.range[0], p.range[1], k))).collect();
     let far = |d: &dyn Fn(V3) -> Real| places.iter().copied().max_by(|a, b| d(*a).total_cmp(&d(*b)));
     let keeps = |d: &dyn Fn(V3) -> Real| rule.within(p.range, [-tol.fit, tol.fit], tol.fit, &|t| d(at(t)));
     let a = places[0];

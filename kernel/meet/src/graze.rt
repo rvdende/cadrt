@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO};
-use crate::section::{cut, near_in, traced};
+
+#![dialect(Rust)]
+
+use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, lerp};
+use crate::section::{cut, traced};
 use crate::{hits, Field, Search, Sections};
 use brep::{Path, Region};
 use geom::{v2, v3, Frame, V2, V3};
@@ -67,7 +70,7 @@ impl Graze<'_> {
     fn beside(&self, k: usize, x: Real, t: Real) -> Real {
         let from = if k == 0 { ZERO } else { ONE };
         let rest = |y: Real| self.gap(x, y)[4] - self.held(x, y)[4];
-        let sum = self.rule.iter().map(|&(s, w)| w * (ONE - s) * rest(from + (t - from) * s)).fold(ZERO, |a, b| a + b);
+        let sum = self.rule.iter().map(|&(s, w)| w * (ONE - s) * rest(lerp(from, t, s))).fold(ZERO, |a, b| a + b);
         let other = t - (ONE - from);
         if self.held[1 - k] { sum / (other * other) } else { sum }
     }
@@ -160,7 +163,7 @@ pub fn grazed(a: &Region, b: &Region, rims: &[Path], points: &mut Vec<V3>, s: &S
         };
         let c = laid(&p, &at, s.tol.fit);
         for x in c.range().unwrap_or_default().map(|t| c.point(t)) {
-            if near_in(a, x, s) && near_in(b, x, s) && !points.iter().any(|&q| s.same(q, x)) {
+            if a.touches(x, s.tol.merge) && b.touches(x, s.tol.merge) && !points.iter().any(|&q| s.same(q, x)) {
                 points.push(x);
             }
         }

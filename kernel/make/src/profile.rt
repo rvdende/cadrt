@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO};
+
+#![dialect(Rust)]
+
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO, lerp};
 use crate::{invalid, Made};
 use brep::{Path, Region, Side};
 use geom::{v2, v3, Affine, Bounds, Frame, V2, V3};
@@ -182,7 +185,7 @@ impl Wire {
                 let n = ((b - a) / (TURN / 4.0)).ceil().max(1.0);
                 let mut k = ONE;
                 while k < n {
-                    cuts.push(a + (b - a) * k / n);
+                    cuts.push(lerp(a, b, k / n));
                     k = k + ONE;
                 }
             }

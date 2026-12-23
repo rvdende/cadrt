@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::{Elementary, CHAIN, HALF, INFINITY, ONE, Real, ZERO};
 use brep::{Made, Refusal};
 use crate::patch::Wall;
-use geom::V3;
+use geom::{Frame, V3};
+use shape::Surface;
 use meet::{hits, Field, Search};
 use skin::Near;
 
@@ -13,6 +17,8 @@ pub struct Creases<'a, 'b> {
     pub chosen: Vec<bool>,
     /// Above nought where an edge stands out, below where it is an inside corner, and nought where its faces run on.
     pub bend: Vec<Real>,
+    /// The corners at which the round ends square to its edges.
+    pub ends: Vec<usize>,
 }
 
 impl<'a, 'b> Creases<'a, 'b> {
@@ -31,7 +37,7 @@ impl<'a, 'b> Creases<'a, 'b> {
                 left.extend(chained(near, &bend, e, k));
             }
         }
-        Ok(Creases { near, chosen, bend })
+        Ok(Creases { near, chosen, bend, ends: Vec::new() })
     }
 
     pub fn faces_at(&self, v: usize) -> Vec<usize> {
@@ -48,6 +54,9 @@ impl<'a, 'b> Creases<'a, 'b> {
         let near = self.near;
         let v = near.parts.edges[e].ends[k];
         let p = near.parts.vertices[v];
+        if self.ends.contains(&v) {
+            return vec![(Wall::of(Surface::Plane(Frame::on(p, away(near, e, k))), ONE), usize::MAX, false)];
+        }
         let mut out = Vec::new();
         for c in self.faces_at(v) {
             let lean = away(near, e, k).dot(near.out(c, p));

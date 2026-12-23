@@ -4,12 +4,14 @@
 
 mod body;
 mod chart;
+mod look;
 mod parts;
 mod refusal;
 mod region;
 
-pub use body::{Body, Edge, Face, Fault, Feature, Use};
+pub use body::{Body, Edge, Face, Fault, Use};
 pub use chart::{winding, Chart};
+pub use look::Feature;
 pub use parts::Parts;
 pub use refusal::{lost, place, Made, Refusal};
 pub use region::{Path, Region, Side};

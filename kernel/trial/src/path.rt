@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use make::*;
 use brep::{Body, Made, Path};
 use geom::{v2, v3, Affine, Frame, V3};

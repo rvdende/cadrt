@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::Real;
 use crate::arrange::{arrange, Arrangement, Candidates, Run};
 use crate::sew::sew;
-use crate::split::{alike, paths, split};
+use crate::split::{paths, split};
 use brep::{Body, Made, Refusal, Region, Side};
 use geom::{Bounds, V2, V3};
 use meet::Search;
@@ -27,13 +30,7 @@ pub(crate) fn fair(a: &Arrangement, face: usize, r: &Region, merge: Real) -> Mad
     for q in r.inners() {
         let p = r.surface.point(q);
         let touching = (0..a.faces.len())
-            .filter(|&i| {
-                let o = &a.faces[i].region;
-                i != face
-                    && a.boxes[i].has(p)
-                    && o.surface.off(p, None) <= merge
-                    && (o.has(p) == Side::In || o.nearest_edge(p).is_some_and(|e| e.0 <= merge))
-            })
+            .filter(|&i| i != face && a.boxes[i].has(p) && a.faces[i].region.touches(p, merge))
             .count();
         match best {
             Some(b) if b.0 == touching => break,
@@ -51,7 +48,7 @@ pub fn regions(c: &Candidates, tol: Tol) -> Made<Vec<(usize, V3, V3)>> {
     let a = arranged(c, tol)?;
     let mut out = Vec::new();
     for (i, f) in a.faces.iter().enumerate() {
-        for loops in split(f, &a.pieces, &a.points)? {
+        for loops in split(f, &a.pieces, &a.points, tol.merge)? {
             let region = Region::new(&f.region.surface, f.region.flip, paths(&loops, &a.pieces));
             let (q, p) = fair(&a, i, &region, tol.merge)?;
             out.push((i, p, region.surface.normal(q)));
@@ -77,13 +74,13 @@ pub fn build(c: &Candidates, tol: Tol, oracle: &Oracle) -> Made<Body> {
     }
     let mut seen: HashMap<Vec<usize>, Vec<Region>> = HashMap::new();
     for (i, f) in a.faces.iter().enumerate() {
-        for loops in split(f, &a.pieces, &a.points)? {
+        for loops in split(f, &a.pieces, &a.points, tol.merge)? {
             let region = Region::new(&f.region.surface, f.region.flip, paths(&loops, &a.pieces));
             let (q, p) = fair(&a, i, &region, tol.merge)?;
             let mut key: Vec<usize> = loops.iter().flatten().map(|r| r.piece).collect();
             key.sort_unstable();
             let same = seen.entry(key).or_default();
-            if same.iter().any(|r| alike(&region, r, p, tol.merge)) {
+            if same.iter().any(|r| r.lies(p, tol.merge) == Side::In) {
                 continue;
             }
             let Some([front, back]) = oracle(p, region.surface.normal(q)) else {

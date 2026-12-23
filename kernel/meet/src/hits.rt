@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::{Elementary, HALF, ONE, Real, TWO, ZERO};
 use crate::{Field, Search};
 use geom::Bounds;
@@ -117,6 +120,30 @@ mod tests {
     use geom::{v3, Frame, V3};
     use numeric::Tol;
     use shape::{Surface, TURN};
+
+    #[test]
+    fn lines_through_narrow_sheets() {
+        let s = Search::new(Tol::of(10.0, 10.0));
+        let all = Bounds::of(&[v3(-9.0, -9.0, -9.0), v3(9.0, 9.0, 9.0)]);
+        let round = Surface::Cylinder { f: Frame::WORLD, r: ONE };
+        for k in 4..48 {
+            let wide = Real::new(2.0).powf(-numeric::real::<i32>(k) / 4.0);
+            let sheet = Surface::spline(round.to_spline([-wide, wide], [-ONE, ONE]));
+            for i in 1..20 {
+                let out = wide * numeric::real::<i32>(i) / 20.0;
+                for way in [v3(-0.6, 0.8, 0.0), v3(-0.96, 0.0, 0.28), v3(-0.36, -0.48, 0.8)] {
+                    let from = v3(ONE + out * 0.4, ZERO, ZERO);
+                    let (l, r) = Curve::segment(from, from + way * 8.0);
+                    let first = |on: &Surface| hits(&l, r, &Field::of(on), &all, &s).at.first().copied();
+                    let t = first(&round).expect("the whole ring is met");
+                    let x = l.point(t);
+                    if x.y.atan2(x.x).abs() < wide * 0.99 {
+                        assert!(first(&sheet).is_some_and(|u| (u - t).abs() <= s.tol.merge), "{k} {i} {way:?}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn lines_and_rings() {

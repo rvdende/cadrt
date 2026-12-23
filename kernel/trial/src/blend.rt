@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use crate::engine::{half, holds, made, on, skew};
-use ::blend::{bevel, fillet, Bevel, Width};
+use ::blend::{bevel, fillet, Bevel, Crossing, Width};
 use brep::Body;
-use engine::{cut, join};
-use geom::{v2, Frame, V3};
-use make::{block, cylinder, elliptic, extrude, polygon};
-use numeric::{Elementary, HALF, PI, Real, TWO, ZERO};
+use engine::{cut, join, Place, Solid};
+use geom::{v2, v3, Frame, V3};
+use make::{ball, block, cone, cylinder, elliptic, extrude, polygon};
+use numeric::{lerp, real, Elementary, HALF, PI, Real, TWO, ZERO};
 
 fn picked(b: &Body, good: &dyn Fn(V3) -> bool) -> Vec<usize> {
     (0..b.edges().len())
@@ -32,7 +35,7 @@ fn a_bent_bar_with_every_edge_that_stands_out() {
         let s = (a - r * 2.0) * (b - r * 2.0) + (c - r * 2.0) * (d - b) + (r * r) * (Real::new(1.0) - PI / 4.0);
         let l = (a + d - r * 4.0) * 2.0 - r * 2.0 + PI * r / 2.0;
         let ends = s * r + l * PI * r * r / 4.0 + PI * r.powi(3) * TWO / 3.0;
-        holds(fillet(&bar, &picked(&bar, &|p| !sharp(p)), r), (s + l * r + PI * r * r) * (h - r * 2.0) + ends * 2.0);
+        holds(fillet(&bar, &picked(&bar, &|p| !sharp(p)), r, Crossing::RunOn), (s + l * r + PI * r * r) * (h - r * 2.0) + ends * 2.0);
     }
 }
 
@@ -55,7 +58,7 @@ fn inside_corners_between_a_bar_and_an_eye() {
     let cut = tall * lean.tan();
     let fill = HALF * (far - cut) * r - HALF * r * r * lean - HALF * (eye * eye * ((tall / eye).acos() - lean) - tall * (x - cut));
     let plain = measure::mass(&both).volume;
-    holds(fillet(&both, &found, r), plain + fill * deep * 4.0);
+    holds(fillet(&both, &found, r, Crossing::RunOn), plain + fill * deep * 4.0);
 }
 
 /// The ball just fits the post, and comes to rest where it touches it all round.
@@ -68,7 +71,7 @@ fn ends_as_round_as_what_they_end() {
         move |p: V3| (f.local(p).z - h).abs() < 1e-6
     };
     let post = made(cylinder(&f, r, h));
-    holds(fillet(&post, &picked(&post, &top(&f, h)), r), PI * r * r * (h - r) + PI * r.powi(3) * TWO / 3.0);
+    holds(fillet(&post, &picked(&post, &top(&f, h)), r, Crossing::RunOn), PI * r * r * (h - r) + PI * r.powi(3) * TWO / 3.0);
     // A slot's floor rounded to half the slot's width, as a ball-ended cutter leaves it.
     let (long, deep) = (Real::new(6.0), Real::new(5.0));
     let plate = made(block(&f.at(f.point(-10.0, -10.0, -8.0)), [20.0, 20.0, 8.0]));
@@ -82,7 +85,7 @@ fn ends_as_round_as_what_they_end() {
     let slot = made(cut(&plate, &[&tool]));
     let floor = r * r * (Real::new(1.0) - PI / 4.0) * long * 4.0 + PI * r.powi(3) / 3.0;
     let plain = Real::new(3200.0) - (long * r * 4.0 + PI * r * r) * deep;
-    holds(fillet(&slot, &picked(&slot, &top(&f, -deep)), r), plain + floor);
+    holds(fillet(&slot, &picked(&slot, &top(&f, -deep)), r, Crossing::RunOn), plain + floor);
 }
 
 /// The first face is the one that has `first`, where there is a choice.
@@ -94,6 +97,47 @@ fn bevels(b: &Body, edges: &[usize], first: &dyn Fn(V3) -> bool, width: Width) -
         Bevel::flat(edge, face, [width; 2])
     };
     edges.iter().map(one).collect()
+}
+
+fn scattered(k: usize, n: f64) -> Real {
+    let x = Real::new(n).sqrt() * real(k);
+    x - x.floor()
+}
+
+/// What fills a crease takes nothing away, and reaches no farther than it is wide.
+#[test]
+fn points_about_a_filled_crease() {
+    let (r, h) = (Real::new(30.0), Real::new(50.0));
+    let mut seen = [0, 0];
+    for i in 1..7 {
+        let f = if i % 2 == 0 { skew() } else { Frame::WORLD };
+        let [up, sunk, wide] = [2.0, 3.0, 5.0].map(|n| scattered(i, n));
+        let (z, sunk, wide) = (lerp(8.0, 30.0, up), lerp(3.0, 5.0, sunk), lerp(0.25, 1.0, wide));
+        let o = f.point(r * (Real::new(1.0) - z / h), ZERO, z);
+        let (hill, stone) = (made(cone(&f, r, ZERO, h)), made(ball(&f.at(o), sunk)));
+        let both = made(join(&[&hill, &stone]));
+        let crease = picked(&both, &|p| (p.dist(o) - sunk).abs() < 1e-6);
+        let filled = made(bevel(&both, &bevels(&both, &crease, &|_| true, Width::Both(wide, wide)), false));
+        let (was, is) = (Solid::new(&both, both.tol()), Solid::new(&filled, filled.tol()));
+        for k in 1..600 {
+            let [a, b, c, t] = [2.0, 3.0, 5.0, 7.0].map(|n| scattered(k, n));
+            let rim = &both.edges()[crease[k % crease.len()]];
+            let p = rim.at(lerp(rim.range[0], rim.range[1], t)) + (v3(a, b, c) * TWO - v3(1.0, 1.0, 1.0)) * (wide * TWO);
+            let far = [&hill, &stone].iter().all(|s| s.nearest(p).is_some_and(|q| q.0.dist(p) > wide));
+            match was.place(p) {
+                Some(Place::In) => {
+                    seen[0] += 1;
+                    assert!(matches!(is.place(p), Some(Place::In)), "{i}: {p:?} was inside");
+                }
+                Some(Place::Out) if far => {
+                    seen[1] += 1;
+                    assert!(matches!(is.place(p), Some(Place::Out)), "{i}: {p:?} was outside");
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(seen[0] > 1000 && seen[1] > 100, "{seen:?}");
 }
 
 #[test]

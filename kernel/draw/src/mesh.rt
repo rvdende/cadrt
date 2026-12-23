@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use geom::V3;
+
+ghost { from std.List use map };
+
+#[derive(Clone, Drop)]
+pub struct Mesh {
+    places: Vec<V3>,
+    triangles: Vec<[usize; 3]>,
+    ghost closed: { specs.Closed (length places) triangles },
+}
+
+fn sides(triangles: &[[usize; 3]]) -> Vec<(usize, usize)>
+    ensures { result ≡ specs.sides triangles.now }
+{
+    let mut out = Vec::new();
+    for t in triangles {
+        out.push((t[0], t[1]));
+        out.push((t[1], t[2]));
+        out.push((t[2], t[0]));
+    }
+    out
+}
+
+fn turned(sides: &[(usize, usize)]) -> Vec<(usize, usize)>
+    ensures { result ≡ map specs.turned sides.now }
+{
+    let mut out = Vec::with_capacity(sides.len());
+    for s in sides {
+        out.push((s.1, s.0));
+    }
+    out
+}
+
+impl Mesh {
+    pub fn new(places: Vec<V3>, triangles: Vec<[usize; 3]>) -> Result<Mesh, (usize, usize)>
+        ensures {
+            elim result [
+              | Ok m ↦ (m.places ≡ places) × (m.triangles ≡ triangles)
+              | Err _ ↦ ¬ specs.Closed (length places) triangles
+            ]
+        }
+    {
+        let mut ahead = sides(&triangles);
+        for &s in &ahead {
+            if s.0 >= places.len() {
+                return Err(s);
+            }
+        }
+        let mut back = turned(&ahead);
+        ahead.sort();
+        back.sort();
+        prove! { specs.Closed (length places) triangles ↔ ((ahead ≡ back) × specs.Apart ahead) };
+        for i in 0..ahead.len() {
+            if ahead[i] != back[i] || i > 0 && ahead[i] == ahead[i - 1] {
+                return Err(ahead[i]);
+            }
+        }
+        Ok(Mesh { places, triangles })
+    }
+
+    pub fn places(&self) -> &[V3] {
+        &self.places
+    }
+
+    pub fn triangles(&self) -> &[[usize; 3]] {
+        &self.triangles
+    }
+}

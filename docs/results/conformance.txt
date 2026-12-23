@@ -20,7 +20,7 @@ booleans
   degenerate/torus-cut-across-its-seam                               5     5      0       0       0     0      0
   degenerate/torus-cut-along-its-seam                                5     5      0       0       0     0      0
   degenerate/torus-cut-parallel-to-its-axis                         12    10      0       2       0     0      0
-  lemon-and-apple                                                   16    15      0       1       0     0      0
+  lemon-and-apple                                                   16    16      0       0       0     0      0
   overlap/ball-and-rod-off-axis                                     10    10      0       0       0     0      0
   overlap/boxes                                                     60    60      0       0       0     0      0
   overlap/cone-and-box                                              30    30      0       0       0     0      0
@@ -82,9 +82,9 @@ booleans
   touching/sphere-in-a-cylinder                                     10    10      0       0       0     0      0
   touching/sphere-in-a-torus-hole                                    6     6      0       0       0     0      0
   touching/spheres-at-a-point                                       20    20      0       0       0     0      0
-  touching/torus-around-a-cylinder                                  14    12      0       0       0     2      0
+  touching/torus-around-a-cylinder                                  14    14      0       0       0     0      0
   touching/void-touching-the-skin                                    9     9      0       0       0     0      0
-  (booleans)                                                      1466  1444      0      20       0     2      0
+  (booleans)                                                      1466  1447      0      19       0     0      0
 constructions
   box                                                               12    12      0       0       0     0      0
   cone                                                              12    12      0       0       0     0      0
@@ -93,7 +93,7 @@ constructions
   extrude                                                           40    40      0       0       0     0      0
   height-field-slab                                                 40    40      0       0       0     0      0
   helical-sweep                                                     30    30      0       0       0     0      0
-  horn-torus-by-revolve                                              8     5      0       2       0     1      0
+  horn-torus-by-revolve                                              8     8      0       0       0     0      0
   loft-through-ellipses-and-rounded-rectangles                       8     8      0       0       0     0      0
   loft-through-sections-with-holes                                   8     8      0       0       0     0      0
   parabola-and-hyperbola-profiles                                   12    12      0       0       0     0      0
@@ -109,7 +109,7 @@ constructions
   rejects-size-of-zero                                              18    18      0       0       0     0      0
   rejects-torus-tube-across-its-axis                                 4     4      0       0       0     0      0
   revolve                                                           40    40      0       0       0     0      0
-  revolve-tangent-to-axis                                           20    15      0       0       0     5      0
+  revolve-tangent-to-axis                                           20    18      0       0       0     2      0
   ruled-loft                                                        30    30      0       0       0     0      0
   slab-height-at-its-limit                                          12    12      0       0       0     0      0
   smooth-loft-through-equal-sections                                12    12      0       0       0     0      0
@@ -122,7 +122,7 @@ constructions
   sweep-heavily-twisted                                              8     2      0       0       6     0      0
   sweep-round-a-bend-at-its-limit                                   10    10      0       0       0     0      0
   torus                                                             12    12      0       0       0     0      0
-  (constructions)                                                  589   570      0       3       6    10      0
+  (constructions)                                                  589   576      0       1       6     6      0
 fillets
   across-a-mirror-join                                              20    20      0       0       0     0      0
   across-a-repeated-knot                                             7     6      0       0       0     1      0
@@ -134,8 +134,8 @@ fillets
   concave-meets-convex-corner                                       20    20      0       0       0     0      0
   conic-section                                                     24    24      0       0       0     0      0
   convexity-flips-along-an-edge                                      4     0      4       0       0     0      0
-  corner-radius-equals-round                                        28    27      0       0       0     1      0
-  crossing-an-earlier-round                                          8     8      0       0       0     0      0
+  corner-radius-equals-round                                        28    28      0       0       0     0      0
+  crossing-an-earlier-round                                          8     0      0       0       0     8      0
   crowned-bar-on-a-hub                                              16     4      0       8       2     2      0
   curved-slab-top-with-boss-and-hole                                 4     4      0       0       0     0      0
   cylinder-and-cone-rims                                            30    30      0       0       0     0      0
@@ -167,19 +167,19 @@ fillets
   knife-edge                                                        11    11      0       0       0     0      0
   knife-edge-at-zero-degrees                                         4     4      0       0       0     0      0
   l-prism-convex-edges                                              20    20      0       0       0     0      0
-  leaning-cylinder-foot                                              6     5      0       0       0     1      0
+  leaning-cylinder-foot                                              6     6      0       0       0     0      0
   loft-and-sweep-caps                                                8     8      0       0       0     0      0
   nearly-flat-edge                                                  13    13      0       0       0     0      0
   onto-an-earlier-round/prism                                       44    30      5       6       0     3      0
   onto-an-earlier-round/turned                                      12     9      3       0       0     0      0
   pipe-tee-junction                                                 10    10      0       0       0     0      0
   plate-all-edges-at-half-thickness                                 40    27     13       0       0     0      0
-  pocket-floor-loop                                                 28    28      0       0       0     0      0
+  pocket-floor-loop                                                 28    20      0       0       0     8      0
   pocket-rim-over-corner-rounds                                      8     8      0       0       0     0      0
   post-hole-in-a-leaning-wall                                        3     2      1       0       0     0      0
   post-sunk-into-a-leaning-wall                                      3     0      0       3       0     0      0
-  posts-on-a-ball                                                   68    31     30       6       0     1      0
-  prism-all-edges                                                   24    23      0       0       0     1      0
+  posts-on-a-ball                                                   68    32     30       6       0     0      0
+  prism-all-edges                                                   24    24      0       0       0     0      0
   prism-side-edges                                                  30    30      0       0       0     0      0
   radius-of-zero                                                     1     1      0       0       0     0      0
   rejects-one-of-several-radii-too-big                               5     0      5       0       0     0      0
@@ -203,7 +203,7 @@ fillets
   set-back-corner                                                   20     0     20       0       0     0      0
   sharp-chain-mixed-corners                                         12    12      0       0       0     0      0
   slant-cut-cylinder-rim                                             4     4      0       0       0     0      0
-  slight-chain-kinks                                                36    13      0      17       6     0      0
+  slight-chain-kinks                                                36    14      0      22       0     0      0
   sloped-rims                                                       12    12      0       0       0     0      0
   spline-against-spline                                              6     3      0       3       0     0      0
   spline-walls-at-a-sharp-corner                                     8     8      0       0       0     0      0
@@ -213,16 +213,16 @@ fillets
   three-radii-at-a-corner                                           20     0     20       0       0     0      0
   tiny-rounds-beside-a-tiny-face                                    12     0     12       0       0     0      0
   top-loop-after-corner-fillets                                     20    20      0       0       0     0      0
-  top-loop-bigger-than-corner-rounds                                20    19      0       0       0     1      0
+  top-loop-bigger-than-corner-rounds                                20     1      0       0       0    19      0
   top-loop-of-a-rounded-prism                                       24    24      0       0       0     0      0
   turned-rim-on-a-sphere-spheroid-or-torus                          14    14      0       0       0     0      0
   turned-spline-rim                                                  6     0      0       6       0     0      0
-  two-calls-at-a-sharp-corner                                       12     9      0       3       0     0      0
+  two-calls-at-a-sharp-corner                                       12     7      0       3       0     2      0
   two-calls-same-as-one                                             20    20      0       0       0     0      0
   variable-radius                                                   20     0     20       0       0     0      0
   variable-radius-along-an-arc                                       8     0      8       0       0     0      0
   variable-radius-on-a-closed-chain                                 12     0     12       0       0     0      0
-  (fillets)                                                       1358   983    278      72       8    17      0
+  (fillets)                                                       1358   952    278      77       2    49      0
 chamfers
   across-a-repeated-knot                                             7     7      0       0       0     0      0
   analytic-pairs-off-axis                                           16    14      0       2       0     0      0
@@ -237,7 +237,7 @@ chamfers
   edge-ending-at-an-inner-corner                                     4     4      0       0       0     0      0
   edge-of-a-slab-top                                                 4     4      0       0       0     0      0
   edge-where-the-solid-touches-itself                                8     8      0       0       0     0      0
-  elliptic-and-spline-rims                                          21    12      0       6       3     0      0
+  elliptic-and-spline-rims                                          21    13      0       6       1     1      0
   end-of-a-threaded-rod                                              1     1      0       0       0     0      0
   ends-on-a-spline-face                                             14    14      0       0       0     0      0
   hole-rim                                                          10    10      0       0       0     0      0
@@ -262,7 +262,7 @@ chamfers
   turned-spline-rim                                                  8     7      0       1       0     0      0
   two-distance-cut-running-off-a-face                                5     5      0       0       0     0      0
   two-unequal-distances                                             30    30      0       0       0     0      0
-  (chamfers)                                                       410   382      0      25       3     0      0
+  (chamfers)                                                       410   383      0      25       1     1      0
 modify
   delete-faces                                                      24    24      0       0       0     0      0
   delete-faces-closing-past-their-edges                             18    15      0       3       0     0      0
@@ -312,7 +312,7 @@ modify
   transform-at-its-limit                                            16    16      0       0       0     0      0
   (modify)                                                         752   735      0      16       0     1      0
 queries
-  assembly-clash-detection                                          30     0     30       0       0     0      0
+  assembly-clash-detection                                          30    30      0       0       0     0      0
   bounding-box                                                      30    30      0       0       0     0      0
   classify-on-the-boundary                                          30    30      0       0       0     0      0
   closest-on-far-nappe-and-spindle-sheet                             4     4      0       0       0     0      0
@@ -324,19 +324,19 @@ queries
   curvature-on-cylinders                                             5     5      0       0       0     0      0
   curvature-on-spheres                                               5     5      0       0       0     0      0
   curvature-on-tori                                                  5     5      0       0       0     0      0
-  display-of-a-box                                                   4     0      4       0       0     0      0
-  display-of-a-cone                                                  4     0      4       0       0     0      0
-  display-of-a-cylinder                                              4     0      4       0       0     0      0
-  display-of-a-drilled-box                                           4     0      4       0       0     0      0
-  display-of-a-filleted-box                                          4     0      4       0       0     0      0
-  display-of-a-sphere                                                4     0      4       0       0     0      0
-  display-of-a-split-box                                             4     0      4       0       0     0      0
+  display-of-a-box                                                   4     4      0       0       0     0      0
+  display-of-a-cone                                                  4     4      0       0       0     0      0
+  display-of-a-cylinder                                              4     4      0       0       0     0      0
+  display-of-a-drilled-box                                           4     4      0       0       0     0      0
+  display-of-a-filleted-box                                          4     4      0       0       0     0      0
+  display-of-a-sphere                                                4     4      0       0       0     0      0
+  display-of-a-split-box                                             4     4      0       0       0     0      0
   distance-across-a-clearance-and-skew-rods                         12    12      0       0       0     0      0
-  hidden-lines-of-a-box                                              6     0      6       0       0     0      0
-  hidden-lines-of-a-box-behind-a-box                                 6     0      6       0       0     0      0
-  hidden-lines-of-a-cylinder                                         6     0      6       0       0     0      0
-  hidden-lines-of-a-drilled-box                                      6     0      6       0       0     0      0
-  hidden-lines-of-a-sphere                                           6     0      6       0       0     0      0
+  hidden-lines-of-a-box                                              6     6      0       0       0     0      0
+  hidden-lines-of-a-box-behind-a-box                                 6     6      0       0       0     0      0
+  hidden-lines-of-a-cylinder                                         6     6      0       0       0     0      0
+  hidden-lines-of-a-drilled-box                                      6     6      0       0       0     0      0
+  hidden-lines-of-a-sphere                                           6     6      0       0       0     0      0
   interference-inside-the-box-but-clear                             10    10      0       0       0     0      0
   normals-and-creases                                               40    40      0       0       0     0      0
   plane-section-curves                                              30    30      0       0       0     0      0
@@ -344,7 +344,7 @@ queries
   section-near-a-crest-or-touching                                   4     4      0       0       0     0      0
   section-through-a-cylinders-axis                                   3     3      0       0       0     0      0
   split-by-a-plane                                                  30    30      0       0       0     0      0
-  (queries)                                                        359   271     88       0       0     0      0
+  (queries)                                                        359   359      0       0       0     0      0
 step
   blend-a-read-solid                                                 2     2      0       0       0     0      0
   read-a-sphere-bounded-at-its-poles                                 1     1      0       0       0     0      0
@@ -408,29 +408,33 @@ parts
   structural/flanged-tube                                            1     1      0       0       0     0      0
   structural/i-beam                                                  1     1      0       0       0     0      0
   (parts)                                                           56    51      0       1       4     0      0
-all                                                               5136  4582    366     137      21    30      0
-offers what 4770 of 5136 cases call; passes 4582, 96.1% of those
+all                                                               5136  4649    278     139      13    57      0
+offers what 4858 of 5136 cases call; passes 4649, 95.7% of those
 
 clause    checks  failed
-B0          3673       4
-B1         14579       0
-B10         3451       2
-B11         5377       4
-B12         3495       4
-B14         2508      14
-B15         3592      18
-B16         2150       2
-B17         3115       2
-B18          241      37
-B2          2092       4
-B20         1844       0
-B21         1657       0
+B0          3673       2
+B1         14583       0
+B10         3451       0
+B11         5380       0
+B12         3499       0
+B13         6143       0
+B14         2509      12
+B15         3594      16
+B16         2150       0
+B17         3117       0
+B18          241      36
+B2          2094       0
+B20         1846       0
+B21         1659       0
 B22          250       0
+B23         1357       0
 B24           90       0
 B25          120       0
+B26         1139       0
+B27           80       0
 B28          108       0
 B29           32       0
-B3          1844       2
+B3          1845       0
 B30           40       0
 B31          323       1
 B32           90       0
@@ -439,126 +443,139 @@ B34           90       0
 B35          129       0
 B36           54       0
 B37           30       0
-B4          3686       2
+B38           60       0
+B4          3688       0
 B40           46       0
 B41         1037       1
+B42          112       0
 B43         1034       2
 B44         2153       1
 B45          128       0
-B5          1794       0
-B6          1784       4
-B7          2920       0
-B8          1659       0
-B9          1845       0
+B5          1795       0
+B6          1787       0
+B7          2921       0
+B8          1660       0
+B9          1847       0
 Q1           126       8
 Q10           66       0
+Q11           62      37
+Q13           20       0
 Q2           118       0
 Q4            66       0
-Q5            66       1
+Q5            66       0
 Q6            46       0
 Q7           141       0
 Q9            26       0
 
-time in units of the calibration workload (18.23 ms)
+time in units of the calibration workload (18.11 ms)
 operation                 calls   median      p95       max  slowest
-1 chamfer                   118      0.3     18.8     106.8  chamfer-loft-caps-0aff58ec316c59fc
-1 chamfer_two                39      5.2     40.3      58.8  chamfer-loft-caps-47cf70b3e7dd3cf8
-1 difference                 26      0.1      2.7       3.1  part-gear-internal-099ac1ea766459f2
-1 fillet                    644      0.2     36.8    3305.4  fillet-slight-kinks-between-arcs-447b412caa158a91
-1 fillet_conic                3      0.9      1.0       1.0  fillet-square-hole-rim-in-a-ball-9b232908f351bdc6
-1 offset                     40      0.2      0.8       0.9  chain-offset-after-cut-e096c406d4612295
-1 shell                       1      0.3      0.3       0.3  part-housings-enclosure-860a78053752c7da
-1 transform                  40      0.0      0.1       0.1  chain-across-a-mirror-join-494b4552b898d1bf
-1 union                      25      0.2   3292.4    3292.4  part-insert-m3-4bf5505465e5645e
-2 chamfer                    27      0.1      4.5       4.6  chamfer-cut-across-a-knot-then-blended-3b1a967f227a4316
-2 difference                 45      0.1      6.1       9.0  part-nut-m12-b84ca89894a9f887
-2 fillet                    206      0.1      2.6      88.1  fillet-eaves-under-a-rolled-rim-02d78bcf6cb9fb30
-2 offset                     20      0.4      0.7       0.7  chain-offset-twice-a2e44d1679faaeaf
-2 shell                      20      0.3      0.3       0.4  chain-shell-after-fillet-59207a82f22b5a67
-2 transform                  20      0.0      0.0       0.1  chain-move-and-back-64083d2a3514698f
-2 union                      15      0.2    165.1     174.7  part-socket-screw-m8x40-b35c64d23109c2f0
+1 chamfer                   118      0.3     14.5      86.6  chamfer-loft-caps-0aff58ec316c59fc
+1 chamfer_two                39      4.2     29.7      37.8  chamfer-loft-caps-47cf70b3e7dd3cf8
+1 difference                 26      0.2      2.9       3.3  part-shafts-turbine-disc-8c7fc4412a397a66
+1 fillet                    644      0.2     19.1    3087.5  fillet-post-feet-on-a-ball-8429e4e7409031c5
+1 fillet_conic                3      0.5      1.0       1.0  fillet-square-hole-rim-in-a-ball-9b232908f351bdc6
+1 offset                     40      0.2      0.8       1.3  chain-offset-after-cut-e096c406d4612295
+1 shell                       1      0.6      0.6       0.6  part-housings-enclosure-860a78053752c7da
+1 transform                  40      0.0      0.1       0.1  chain-across-a-mirror-join-24d47de38e5e7e7b
+1 union                      25      0.3   3312.5    3312.6  part-insert-m5-d20d5fb1a48ec60e
+2 chamfer                    27      0.1      3.6       3.7  chamfer-cut-across-a-knot-then-blended-3b1a967f227a4316
+2 difference                 45      0.2      9.6      30.2  part-nut-m12-b84ca89894a9f887
+2 fillet                    206      0.1      3.2     129.4  fillet-eaves-under-a-rolled-rim-02d78bcf6cb9fb30
+2 offset                     20      0.4      0.6       0.8  chain-offset-twice-04120361ec5e21d7
+2 shell                      20      0.3      0.4       0.6  chain-shell-after-fillet-833e0c5542430cb3
+2 transform                  20      0.0      0.0       0.0  chain-move-and-back-9244a2d7a5793a27
+2 union                      15      0.2   1013.7    1122.5  part-socket-screw-m12x60-d738b39ddee039c5
 2 write_step+read_step       20      0.0      0.1       0.1  chain-round-trip-after-chain-afb2be3845d80bf3
-3 chamfer                     1     29.1     29.1      29.1  chamfered-threaded-rod-e916d108e6b303bc
-3 difference                 24      0.3     18.3      18.5  part-socket-screw-m8x40-b35c64d23109c2f0
-3 fillet                     18      2.9   3293.4    3293.7  fillet-crowned-bar-on-a-hub-in-two-calls-2b9db86bf7fb1bc1
-3 union                       4      0.2      7.9       7.9  part-molded-bottle-cap-3bb997c3a66f791c
-4 difference                 12      3.8     18.3      18.6  part-socket-screw-m8x40-b35c64d23109c2f0
-4 union                       4     98.3    122.0     122.0  part-hex-screw-m6x16-d312aca274366de7
-5 difference                  4      6.0      8.4       8.4  part-nut-m12-b84ca89894a9f887
-5 union                       1     25.8     25.8      25.8  part-molded-bottle-cap-3bb997c3a66f791c
-a                          1841      0.1      3.7    3399.0  sweeps-twisted-a158abdd2ac83a75
-a ∖ a                        30      0.1      0.1       0.1  self-booleans-e786d1b7bc5fb630
-a ∖ b                      1811      0.4     21.2     964.4  helices-3527685d87b5520c
-a ∖ b through STEP          190      0.2      0.8       1.5  cones-touching-de2d3ffcfe28fec2
-a ∩ a                        30      0.1      0.3       0.4  self-booleans-e786d1b7bc5fb630
-a ∩ b                      1811      0.3     19.6    3415.5  sweeps-twisted-a158abdd2ac83a75
-a ∩ b again                1811      0.3     19.3    2363.5  sweeps-twisted-a158abdd2ac83a75
-a ∪ a                        30      0.1      0.3       0.4  self-booleans-e786d1b7bc5fb630
-a ∪ b                      1811      0.5     22.8     993.7  helices-3527685d87b5520c
-a ∪ b through STEP         1811      0.3     20.9     914.1  helices-497d00e416dcafe6
-a ∪ mirrored a               32      0.2      0.3       0.3  mirror-joins-801294b866aaef50
-affine                       30     49.6    190.6     225.1  stretches-b8a47ea2d0102f18
-all at once ×100              5     22.3     25.8      25.8  dense-holes-392a94baacd192c5
-all at once ×120              1     29.7     29.7      29.7  patterns-f36f6597b5a945ba
-all at once ×20               3      2.2      2.4       2.4  patterns-1de4293a88eb2073
-all at once ×24              15      3.2      5.1       6.7  dense-holes-8ae59a6a2eee1760
-all at once ×3                2      0.2      0.2       0.2  patterns-b10ae8c422ff8847
-all at once ×40               2      3.1      3.1       3.1  patterns-b7e795dd429a8ead
-all at once ×400              5     48.4     52.1      52.1  patterns-85a477b2e904c6e4
-all at once ×60               2      7.2      7.2       7.2  patterns-450882af6411773a
-all at once ×8                8      1.0      1.1       1.1  patterns-57fc2eb589c7de38
-all at once ×9               11      1.6      2.4       2.4  dense-holes-a62f7d2f43e0cb66
-b                          1811      0.1      0.8     133.0  thread-runout-m8-on-the-shank-a9477b02ed44f8b1
-b ∖ a                      1811      0.4     20.6    3056.1  sweeps-twisted-a158abdd2ac83a75
-b ∖ a through STEP            6      0.2      0.2       0.2  spheres-touching-6e6e93d001134e16
-b ∩ a                      1811      0.3     20.1    3044.1  sweeps-twisted-a158abdd2ac83a75
-base                        941      0.0      1.3       5.8  fillet-convexity-flips-along-an-edge-a8bd905a8871d324
+3 chamfer                     1    436.8    436.8     436.8  chamfered-threaded-rod-e916d108e6b303bc
+3 difference                 24      0.5    206.2     261.2  part-socket-screw-m8x40-b35c64d23109c2f0
+3 fillet                     18      3.3   3313.1    3313.1  fillet-crowned-bar-on-a-hub-in-two-calls-96132969f986cf37
+3 union                       4      0.3     19.9      19.9  part-molded-bottle-cap-3bb997c3a66f791c
+4 difference                 12      8.0    197.5     261.8  part-socket-screw-m8x40-b35c64d23109c2f0
+4 union                       4    465.1    474.5     474.5  part-hex-screw-m10x30-1bbb8a640f37f279
+5 difference                  4     12.8     18.7      18.7  part-nut-m12-b84ca89894a9f887
+5 union                       1     37.7     37.7      37.7  part-molded-bottle-cap-3bb997c3a66f791c
+a                          1841      0.1      3.6    4463.4  sweeps-twisted-a158abdd2ac83a75
+a ∖ a                        30      0.1      0.2       0.2  self-booleans-e786d1b7bc5fb630
+a ∖ b                      1811      0.4     19.0     966.5  helices-3527685d87b5520c
+a ∖ b through STEP          190      0.1      0.9       1.9  cones-touching-f5f797d7ba321cf7
+a ∩ a                        30      0.1      0.4       0.5  self-booleans-e786d1b7bc5fb630
+a ∩ b                      1811      0.4     17.3    2791.7  sweeps-twisted-a158abdd2ac83a75
+a ∩ b again                1811      0.3     17.2    2713.2  sweeps-twisted-a158abdd2ac83a75
+a ∪ a                        30      0.1      0.4       0.5  self-booleans-e786d1b7bc5fb630
+a ∪ b                      1811      0.5     21.8    1059.4  helices-3527685d87b5520c
+a ∪ b through STEP         1811      0.4     17.6    1163.4  helices-57e828e373d5f2c8
+a ∪ mirrored a               32      0.2      0.3       0.3  mirror-joins-bfceca573bb37c16
+affine                       30     36.0    166.0     216.8  stretches-b8a47ea2d0102f18
+all at once ×100              5     27.2     40.1      40.1  dense-holes-392a94baacd192c5
+all at once ×120              1     26.1     26.1      26.1  patterns-f36f6597b5a945ba
+all at once ×20               3      2.3      2.3       2.3  patterns-7a34640075392e5a
+all at once ×24              15      4.0      9.7      11.6  dense-holes-2555d340ed14d2ce
+all at once ×3                2      0.1      0.1       0.1  patterns-91dc72ec578958ca
+all at once ×40               2      3.9      3.9       3.9  patterns-b7e795dd429a8ead
+all at once ×400              5     47.5     69.0      69.0  patterns-c103cc81250c09fc
+all at once ×60               2      9.8      9.8       9.8  patterns-450882af6411773a
+all at once ×8                8      1.2      1.5       1.5  patterns-60e43fe72905f309
+all at once ×9               11      1.7      5.0       5.0  dense-holes-3fcc9567326b1fbb
+b                          1811      0.1      0.7     189.7  thread-runout-m12-on-the-cone-64f96d45ab98ef64
+b ∖ a                      1811      0.4     18.1    2252.0  sweeps-twisted-a158abdd2ac83a75
+b ∖ a through STEP            6      0.2      0.2       0.2  spheres-touching-e42bbea7c26e6c31
+b ∩ a                      1811      0.4     17.5    2720.2  sweeps-twisted-a158abdd2ac83a75
+base                        941      0.0      1.3       3.4  fillet-convexity-flips-along-an-edge-6d6fb1806718a996
 bounding_box                 30      0.0      0.0       0.0  bounding-boxes-77c154b721230fd2
-box                          52      0.2      0.2       0.2  lofts-equal-curved-sections-b00f0de0aeaf35eb
-box ∖ loft                   52     48.9     83.0     101.8  lofts-smooth-4777ee7929a413f9
-chamfer                     160      0.2     23.5    3292.1  chamfer-elliptic-rim-past-the-curvature-bbca019e4ce90c5b
-chamfer_distances            25      0.1      0.1       0.1  chamfer-uneven-corners-6f4a7347768f40c2
-chamfer_two                  63      0.2     88.9     129.3  chamfer-spline-prism-rim-7819969a09fcab3e
-classify                     30      0.0      0.1       0.1  boundary-points-0d64b8a7ee1d2822
-classify a ∩ b             1674      1.6    355.9    3332.3  sweeps-twisted-a158abdd2ac83a75
-closest                      46      0.0      0.1       0.1  nearest-points-a0d44b132b8f84b8
-curvature                    30      0.1      0.2       0.2  curvatures-58b891b6bd0b5c94
-delete_faces                 78      0.3      1.1       2.2  delete-closing-42838549ebad6f0c
-draft                        64      0.2      0.3       0.4  closing-drafts-97b8e8563d5f1d49
-fillet                      497      0.5      2.8     181.1  fillet-spline-prism-rim-326582ca117a231d
-fillet_conic                 24      9.0     18.2      25.6  fillet-conic-69a044dd54d84caa
-loft                         52    119.0    265.8     322.9  lofts-smooth-4777ee7929a413f9
-loft ∖ box                   52     89.9    222.3     314.0  lofts-smooth-4777ee7929a413f9
-loft ∩ box                   52     48.9     81.2     111.4  lofts-smooth-75488ff7092ca35e
-loft ∩ box again             52     51.0     83.2     111.5  lofts-smooth-75488ff7092ca35e
-loft ∪ box                   52     93.4    204.5     301.3  lofts-smooth-4777ee7929a413f9
-loft ∪ box through STEP      52     96.5    206.9     299.1  lofts-smooth-0cd65dda721caee2
-loft_through                 60      1.0     17.5      30.3  lofts-equal-curved-sections-bad6c3df1fbc7570
+box                          52      0.2      0.3       0.3  lofts-equal-holed-sections-72995359e2016b83
+box ∖ loft                   52     40.9     79.0      91.5  lofts-smooth-0cd65dda721caee2
+chamfer                     160      0.2     16.5    3312.4  chamfer-elliptic-rim-past-the-curvature-bbca019e4ce90c5b
+chamfer_distances            25      0.1      0.1       0.1  chamfer-uneven-corners-138ba9916633d7e3
+chamfer_two                  63      0.2     72.9     110.2  chamfer-spline-prism-rim-7819969a09fcab3e
+classify                     30      0.0      0.1       0.1  boundary-points-63bbc6221f2d1e6a
+classify a ∩ b             1674      2.0    124.1    3359.3  sweeps-twisted-a158abdd2ac83a75
+closest                      46      0.0      0.1       0.1  nearest-points-a530e3e47413cd98
+curvature                    30      0.0      0.2       0.3  curvatures-58b891b6bd0b5c94
+delete_faces                 78      0.4      1.4       2.2  delete-closing-42838549ebad6f0c
+display                      28      0.0      0.3       0.6  displays-7cabe616b1cf4f43
+distance a b               1806      0.0      1.7    2480.4  shaft-off-bore-6478ed7459204728
+distance b a               1806      0.0      1.5    2496.7  shaft-off-bore-6478ed7459204728
+distance moved a b         1806      0.0      2.6    1603.2  paraboloid-tips-44786d56e997a44c
+draft                        64      0.2      0.3       0.3  closing-drafts-b81699a7ce0fa9bd
+fillet                      497      0.6      5.4     132.2  fillet-spline-prism-rim-326582ca117a231d
+fillet_conic                 24      8.0     17.5      27.5  fillet-conic-69a044dd54d84caa
+interference a b             10      0.1      0.5       0.5  clear-inside-the-box-eadc16d7a17acb02
+interference ≈10 parts        4      0.7      0.8       0.8  assemblies-19ee16baadfdf457
+interference ≈100 parts      12      6.1      8.7       9.2  assemblies-73f7336c73ab3e01
+interference ≈30 parts       14      2.2      2.7       3.0  assemblies-ad3067cdcf74b3ce
+loft                         52     92.2    213.7     314.5  lofts-smooth-0cd65dda721caee2
+loft ∖ box                   52     71.4    177.8     297.5  lofts-smooth-0cd65dda721caee2
+loft ∩ box                   52     41.9     76.1      99.2  lofts-smooth-ee5b680b31559233
+loft ∩ box again             52     41.6     73.0      96.7  lofts-smooth-ee5b680b31559233
+loft ∪ box                   52     74.0    163.4     239.6  lofts-smooth-0cd65dda721caee2
+loft ∪ box through STEP      52     80.5    181.3     286.9  lofts-smooth-4777ee7929a413f9
+loft_through                 60      0.9     14.3      30.0  lofts-equal-curved-sections-bad6c3df1fbc7570
 make a                       86      0.0      0.0       0.2  invalid-constructions-854c61b645e36f52
-move_faces                   42      0.2      0.4       0.6  faces-past-closing-48c0efdc40080f97
-moved                      1114      0.5      5.9    3292.7  fillet-rim-takes-the-whole-end-3c01a965877b59c4
-moved a ∩ moved b          1811      0.4     25.0    3292.2  sweeps-twisted-8220128796324bd5
-moved loft ∩ moved box       52     55.7     84.3     113.5  lofts-smooth-4777ee7929a413f9
-normal                       40      0.1      0.5       0.5  normals-21b1a75e4d7847a8
-offset                      109      1.2      2.1       2.4  offset-past-holes-c08bf540ba6123f7
-offset_faces                 95      0.2      0.8       1.0  faces-past-closing-c5d4f257dd6cd490
-one at a time ×100            5     74.4     75.5      75.5  dense-holes-cc43b167dc02bec7
-one at a time ×120            1      5.6      5.6       5.6  patterns-f36f6597b5a945ba
-one at a time ×20             3      0.9      1.0       1.0  patterns-7a34640075392e5a
-one at a time ×24            15      5.3      6.8       6.9  dense-holes-8ae59a6a2eee1760
+move_faces                   42      0.2      0.5       0.7  faces-past-closing-ab46e00dc2b84658
+moved                      1114      0.5      5.1    3312.7  fillet-rim-takes-the-whole-end-3c01a965877b59c4
+moved a ∩ moved b          1811      0.4     24.4    3312.9  sweeps-twisted-8220128796324bd5
+moved loft ∩ moved box       52     43.4     70.8      87.5  lofts-smooth-4777ee7929a413f9
+normal                       40      0.1      0.5       0.8  normals-f107790ae4498dc8
+offset                      109      1.8      4.3       4.4  offset-l-prisms-f53824d83da70c59
+offset_faces                 95      0.2      0.8       1.4  faces-past-closing-c5d4f257dd6cd490
+one at a time ×100            5     86.2    102.9     102.9  dense-holes-392a94baacd192c5
+one at a time ×120            1      6.8      6.8       6.8  patterns-f36f6597b5a945ba
+one at a time ×20             3      0.8      1.0       1.0  patterns-1de4293a88eb2073
+one at a time ×24            15      5.8     10.9      11.7  dense-holes-d40db3f7ff6bfb52
 one at a time ×3              2      0.1      0.1       0.1  patterns-b10ae8c422ff8847
-one at a time ×40             2     12.1     12.1      12.1  patterns-b7e795dd429a8ead
-one at a time ×400            5    923.3    986.8     986.8  patterns-85a477b2e904c6e4
-one at a time ×60             2     24.0     24.0      24.0  patterns-e1db1a521cef84a2
-one at a time ×8              8      1.2      1.4       1.4  patterns-1c797014bfcab695
-one at a time ×9             11      1.5      1.7       1.7  dense-holes-ff3a0f0e7b470f08
-read_step                   126      0.0      0.0       0.1  fixture-assembly-82a4fab83ab2291b
-section                      43      0.0      0.0       0.0  sections-fc5eaa933d95765c
+one at a time ×40             2     15.4     15.4      15.4  patterns-30a8587ba18c026e
+one at a time ×400            5    925.7   1085.7    1085.7  patterns-c103cc81250c09fc
+one at a time ×60             2     27.8     27.8      27.8  patterns-e1db1a521cef84a2
+one at a time ×8              8      1.6      1.6       1.6  patterns-60e43fe72905f309
+one at a time ×9             11      1.4      4.0       4.0  dense-holes-eb45cd73fb829be6
+project                      30      0.2      0.6       0.6  projections-578aa4368d48c92d
+read_step                   126      0.0      0.0       0.1  step-corpus-0f052381d8e088c5
+section                      43      0.0      0.0       0.1  sections-7666c3bc115f5f32
 sew                          28      0.0      0.1       0.1  fixture-sew-cone-f5fc1b1a96ce1b55
-shell                       134      0.3      1.3       2.6  puck-shells-within-rounds-a62bdc0b9d916108
-split                        30      0.1      1.0       1.0  splits-14fc33ac1a137385
-thicken                      36      0.2      1.9       2.2  thicken-11b316535e0a72c3
-through STEP               1114      0.4      4.5     188.7  fillet-spline-prism-rim-326582ca117a231d
-transform                    56      0.5     66.0     103.7  transform-limits-f365c16e98e09cbc
+shell                       134      0.3      2.0       3.7  puck-shells-within-rounds-f69082ed16ed579a
+split                        30      0.1      0.9       1.1  splits-8597fd749782a39b
+thicken                      36      0.3      1.8       2.8  thicken-ea153a0c39946f4a
+through STEP               1114      0.4      5.4     127.0  fillet-spline-prism-rim-326582ca117a231d
+transform                    56      0.7     50.0      89.5  transform-limits-5c594999fd3e3539
 
-results: /home/casper/.cache/claude-tmp/claude-1000/s/114577412244/scratchpad/conf11.json
+results: out.json

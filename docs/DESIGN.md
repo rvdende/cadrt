@@ -35,7 +35,7 @@ Each is a Rattle crate under `kernel/`, and uses only those above it.
 
 | Crate | Contents |
 |---|---|
-| `numeric` | Tolerances, intervals with outward rounding, polynomials' roots, quadrature, linear systems |
+| `numeric` | Tolerances, functions as Chebyshev series, polynomials' roots, quadrature, linear systems |
 | `geom` | Points, vectors, frames, affine maps, boxes |
 | `nurbs` | Rational B-spline curves and surfaces: evaluation, splitting, fitting to a tolerance |
 | `shape` | The curves and surfaces of a boundary: their derivatives, inversion, implicit forms |
@@ -43,7 +43,8 @@ Each is a Rattle crate under `kernel/`, and uses only those above it.
 | `meet` | Where curves and surfaces meet |
 | `engine` | Arranging, asking and sewing |
 | `make` | Primitives, extrusion, revolution, sweeps, lofts |
-| `measure` | Volume, area, moments, distance, sections, meshes |
+| `measure` | Volume, area, moments |
+| `draw` | A solid as triangles and polylines: closed meshes, and drawings for a viewer |
 | `skin` | Offsets, shells, sheets thickened |
 | `blend` | Fillets and chamfers |
 | `swept` | What a body passes through as it moves. Its walls are what the curves sweep along which it neither goes ahead nor trails; two walls of one motion meet along whole ways of it, found by crossing plane curves |
@@ -92,8 +93,7 @@ The specification is over the reals, and the proofs are in AnTT. [PROGRESS.md](P
   crossings from infinity gives the oracle back: the kept boundary encloses the specified set and nothing else. Booleans,
   offsets and swept volumes are instances.
 - **The boundary's invariant** (`brep`), as a type invariant that every constructor has to prove.
-- **Arithmetic** (`numeric`). An interval operation's result holds every real result of its operands' members, so that a
-  box the kernel discards as empty of crossings is empty.
+- **The mesh** (`draw`), as a type invariant too: each side of a triangle is one other's, run the other way.
 - **Safety.** Every function: no undefined behaviour, whatever its input.
 
 What is trusted is listed in PROGRESS.md: chiefly that candidates cover the boundary to within the tolerance, which rests

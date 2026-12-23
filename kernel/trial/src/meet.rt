@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use brep::Path;
 use geom::{v3, Frame, V3};
-use meet::{grazed, hits, near_in, sections, Field, Search, Sections};
-use numeric::{real, Real, Tol, ONE, TWO, ZERO};
+use meet::{grazed, hits, sections, Field, Search, Sections};
+use numeric::{lerp, real, Real, Tol, ONE, TWO, ZERO};
 use nurbs::lift;
 use shape::{Curve, Surface};
 
@@ -14,7 +17,7 @@ fn run(a: &brep::Body, i: usize, b: &brep::Body, j: usize) -> (Sections, Vec<V3>
         for e in x.edges() {
             for t in hits(&e.curve, e.range, &Field::of(&y.surface), &y.bounds(), &s).at {
                 let x = e.at(t);
-                if near_in(y, x, &s) && !points.iter().any(|&p| s.same(p, x)) {
+                if y.touches(x, s.tol.merge) && !points.iter().any(|&p| s.same(p, x)) {
                     points.push(x);
                 }
             }
@@ -23,7 +26,7 @@ fn run(a: &brep::Body, i: usize, b: &brep::Body, j: usize) -> (Sections, Vec<V3>
     let out = sections(&p, &q, &mut points, &[], &s);
     for c in &out.arcs {
         for k in 0..33 {
-            let x = c.curve.point(c.range[0] + (c.range[1] - c.range[0]) * real(k) / 32.0);
+            let x = c.curve.point(lerp(c.range[0], c.range[1], real(k) / 32.0));
             for r in [&p, &q] {
                 assert!(r.surface.off(x, None) <= s.tol.fit, "{:?} {}", c.curve, r.surface.off(x, None));
             }
@@ -102,7 +105,7 @@ fn crosses_beside_where_it_touches() {
     let ends = arc.ends.map(|i| points[i]);
     assert!(ends.iter().any(|p| p.dist(V3::ZERO) < 1e-6) && ends.iter().any(|p| p.dist(v3(1.0, -1.0, 0.0)) < 1e-6));
     for k in 0..9 {
-        let x = arc.curve.point(arc.range[0] + (arc.range[1] - arc.range[0]) * real(k) / 8.0);
+        let x = arc.curve.point(lerp(arc.range[0], arc.range[1], real(k) / 8.0));
         assert!((x.x + x.y).abs() < 1e-6 && x.z.abs() < 1e-8);
     }
 }

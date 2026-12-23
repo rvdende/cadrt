@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use brep::{Body, Made, Refusal};
+use engine::Solid;
+use geom::{v2, v3, Affine, Bounds, Frame, Twist, V2, V3};
+use meet::{hits, slips, Field, Search};
+use numeric::cheb::{contacts, pieces, smooth};
+use numeric::{lerp, real, Elementary, Real, HALF, ONE, ORDER, ZERO};
+use shape::{Curve, Surface};
+
+#[derive(Drop)]
+pub struct View {
+    pub seen: Vec<Vec<V2>>,
+    pub hidden: Vec<Vec<V2>>,
+}
+
+#[derive(Drop)]
+struct Stroke {
+    space: Curve,
+    flat: Curve,
+    range: [Real; 2],
+    bounds: Bounds,
+}
+
+pub fn view(body: &Body, on: &Frame, sag: Real) -> Made<View> {
+    let tol = body.tol();
+    let s = Search::new(tol);
+    let solid = Solid::new(body, tol);
+    let strokes = strokes(body, on, &s)?;
+    let paper = Surface::Plane(Frame::WORLD);
+    let mut out = View { seen: Vec::new(), hidden: Vec::new() };
+    for (i, c) in strokes.iter().enumerate() {
+        let mut cuts = c.range.to_vec();
+        for (_, o) in strokes.iter().enumerate().filter(|(j, o)| *j != i && o.bounds.meets(&c.bounds)) {
+            let wall = Field::Wall { curve: &o.flat, range: o.range, on: &paper };
+            let h = hits(&c.flat, c.range, &wall, &o.bounds, &s);
+            cuts.extend(h.at.into_iter().chain(h.along.into_iter().flatten()));
+        }
+        cuts.sort_by(|a, b| a.total_cmp(b));
+        let mut runs: Vec<(bool, [Real; 2])> = Vec::new();
+        for t in cuts {
+            let from = runs.last().map_or(c.range[0], |r| r.1[1]);
+            if c.flat.length(from, t) <= tol.merge {
+                continue;
+            }
+            let at = |k: usize| c.space.point(lerp(from, t, if k == 0 { HALF } else { real::<usize>(k) / real::<usize>(ORDER) }));
+            let Some(hidden) = (0..ORDER).find_map(|k| solid.hides(at(k), on.z)) else {
+                return Err(Refusal::Failed(format!("what hides a line about {} cannot be told", brep::place(at(0)))));
+            };
+            match runs.last_mut() {
+                Some(r) if r.0 == hidden => r.1[1] = t,
+                _ => runs.push((hidden, [from, t])),
+            }
+        }
+        for (hidden, [a, b]) in runs {
+            let line = c.flat.sample(a, b, sag).into_iter().map(|t| c.flat.point(t)).map(|p| v2(p.x, p.y)).collect();
+            if hidden { out.hidden.push(line) } else { out.seen.push(line) }
+        }
+    }
+    Ok(out)
+}
+
+/// Parted so that the shadow of each goes one way across and one way up, and thus never crosses itself.
+fn strokes(body: &Body, on: &Frame, s: &Search) -> Made<Vec<Stroke>> {
+    let down = |v: V3| v3(v.x, v.y, ZERO);
+    let m = Affine::from(on);
+    let onto = Affine { x: down(m.x), y: down(m.y), z: down(m.z), t: down(m.t) };
+    let mut out = Vec::new();
+    for (curve, range) in lines(body, on.z, s)? {
+        let space = curve.to_spline(range[0], range[1]);
+        let flat = space.moved(&onto);
+        let [a, b] = flat.range();
+        let mut ends = vec![a, b];
+        for k in 0..2 {
+            let grows = |t: Real| smooth([V3::X, V3::Y][k].dot(flat.jet(t, 1)[1]) * (b - a));
+            let found = pieces(&s.rule, &flat.breaks(), s.tol.fit, &|_, _| false, &grows);
+            ends.extend(contacts(&found, s.tol.merge).iter().filter(|c| c.signs[0] * c.signs[1] < 0.0).map(|c| c.at));
+        }
+        ends.sort_by(|a, b| a.total_cmp(b));
+        let (space, flat) = (Curve::spline(space), Curve::spline(flat));
+        for w in ends.windows(2) {
+            let range = [w[0], w[1]];
+            if flat.length(range[0], range[1]) > s.tol.merge {
+                out.push(Stroke { space: space.clone(), flat: flat.clone(), range, bounds: flat.bounds(range[0], range[1]).grow(s.tol.merge) });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn lines(body: &Body, up: V3, s: &Search) -> Made<Vec<(Curve, [Real; 2])>> {
+    let (bounds, merge) = (body.bounds(), s.tol.merge);
+    let (way, rate) = (Twist { spin: V3::ZERO, go: up }, ONE / bounds.diagonal());
+    let mut cuts: Vec<Vec<Real>> = body.edges().iter().map(|e| e.range.to_vec()).collect();
+    let mut out = Vec::new();
+    for (f, face) in body.faces().iter().enumerate() {
+        let slip = Field::slip(&face.surface, way, rate);
+        let mut points: Vec<V3> = Vec::new();
+        for u in face.loops.iter().flatten() {
+            let e = &body.edges()[u.edge];
+            for t in hits(&e.curve, e.range, &slip, &bounds, s).at {
+                cuts[u.edge].push(t);
+                if !points.iter().any(|&p| s.same(p, e.at(t))) {
+                    points.push(e.at(t));
+                }
+            }
+        }
+        let found = slips(&body.region(f), &way, rate, &mut points, s);
+        if let Some(why) = brep::lost("a face is seen edge-on", &found.lost) {
+            return Err(why);
+        }
+        out.extend(found.arcs.into_iter().map(|a| (a.curve, a.range)));
+    }
+    let sides = body.sides();
+    for (i, e) in body.edges().iter().enumerate() {
+        cuts[i].sort_by(|a, b| a.total_cmp(b));
+        for w in cuts[i].windows(2) {
+            let mid = HALF * (w[0] + w[1]);
+            let p = e.at(mid);
+            let faces = sides[i].map(|f| {
+                let s = &body.faces()[f].surface;
+                let q = s.invert(p, None);
+                let n = s.normal(q);
+                (body.faces()[f].normal(p), s.bend(q, n.cross(e.curve.tangent(mid))).abs(), s.bend(q, up).abs())
+            });
+            let [(m, a, over), (n, b, under)] = faces;
+            // A face that is out of place by a length turns by that over the radius that it bends with.
+            let slack = merge * a.max(b).max(rate);
+            let sharp = m.cross(n).norm() > slack;
+            let outline = m.dot(up).abs().max(n.dot(up).abs()) <= slack && over.max(under) > merge * rate * rate;
+            if (sharp || outline) && w[0] < w[1] {
+                out.push((e.curve.clone(), [w[0], w[1]]));
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use make::{ball, block, cylinder};
+    use numeric::PI;
+
+    fn long(lines: &[Vec<V2>]) -> Real {
+        lines.iter().flat_map(|l| l.windows(2)).map(|w| w[0].dist(w[1])).fold(ZERO, |a, b| a + b)
+    }
+
+    fn is(body: &Body, on: &Frame, seen: Real, hidden: Real) {
+        let v = view(body, on, Real::new(1e-7)).unwrap();
+        let (a, b) = (long(&v.seen), long(&v.hidden));
+        assert!((a - seen).abs() < 1e-5 && (b - hidden).abs() < 1e-5, "{a} {b} for {seen} {hidden}");
+    }
+
+    #[test]
+    fn edges_and_outlines() {
+        let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
+        let up = f.vector(0.48, 0.6, 0.64);
+        let on = Frame::toward(V3::ZERO, up, f.x);
+        let size: [Real; 3] = [1.0, 2.0, 3.0];
+        let short = |k: usize| size[k] * (ONE - [f.x, f.y, f.z][k].dot(up).powi(2)).sqrt();
+        let all = short(0) + short(1) + short(2);
+        let a = block(&f, size).unwrap();
+        is(&a, &on, all * 3.0, all);
+        is(&a, &Frame::toward(V3::ZERO, f.z, f.x), 12.0, ZERO);
+        is(&ball(&f, 2.0).unwrap(), &on, PI * 4.0, ZERO);
+        let c = cylinder(&f, 1.0, 5.0).unwrap();
+        let v = view(&c, &on, Real::new(1e-7)).unwrap();
+        let sides = (ONE - Real::new(0.64).powi(2)).sqrt() * 10.0;
+        assert!((long(&v.seen) - long(&v.hidden) * 3.0 - sides).abs() < 1e-5);
+        is(&c, &Frame::toward(V3::ZERO, f.z, f.x), PI * 4.0, ZERO);
+        is(&c, &Frame::toward(V3::ZERO, f.x, f.y), 18.0, ZERO);
+        let holed = engine::cut(&block(&f.at(f.point(-2.0, -2.0, 0.0)), [4.0, 4.0, 2.0]).unwrap(), &[&cylinder(&f.at(f.point(0.0, 0.0, -1.0)), 1.0, 4.0).unwrap()]).unwrap();
+        is(&holed, &Frame::toward(V3::ZERO, f.z, f.x), PI * 4.0 + 32.0, ZERO);
+        is(&holed, &Frame::toward(V3::ZERO, f.x, f.y), 32.0, 4.0);
+    }
+}

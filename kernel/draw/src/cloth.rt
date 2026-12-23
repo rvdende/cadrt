@@ -1,0 +1,453 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::flat::{minus, plus, Flat, Spot, Worth, ROUND};
+use geom::{v2, V2, V3};
+use numeric::{real, whole, Elementary, Real, DRAWN, HALF, INFINITY, ONE, TWO, ZERO};
+use shape::Surface;
+use std::collections::HashSet;
+
+/// Of as many steps as this round something that closes, each still tells which way it goes.
+pub const THIRDS: usize = 3;
+
+/// What the cosine of `drawn_turn` is short of one.
+const TURNED: Real = DRAWN * 2.0 * (TWO - DRAWN);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Id {
+    Shared(usize),
+    Own(usize),
+}
+
+pub fn pair(a: usize, b: usize) -> [usize; 2] {
+    [a.min(b), a.max(b)]
+}
+
+#[derive(Clone, Copy)]
+pub struct Grid {
+    pub closes: [bool; 2],
+    from: [Real; 2],
+    per: [Real; 2],
+}
+
+impl Grid {
+    pub fn new(periods: [Option<Real>; 2], places: &[V2]) -> Grid {
+        let [u, v] = [0, 1].map(|k| {
+            let all: Vec<Real> = places.iter().map(|q| [q.x, q.y][k]).collect();
+            if let Some(p) = periods[k] {
+                return (thirds_clear_of(&all, p), p);
+            }
+            let (lo, hi) = all.iter().fold((INFINITY, -INFINITY), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+            if lo < hi { (lo, (hi - lo) * 2.0) } else { (if lo <= hi { lo } else { ZERO }, ONE) }
+        });
+        Grid { closes: periods.map(|p| p.is_some()), from: [u.0, v.0], per: [u.1, v.1] }
+    }
+
+    fn holds(&self, k: usize, x: Real) -> bool {
+        self.closes[k] || self.from[k] < x && x < self.from[k] + HALF * self.per[k]
+    }
+
+    pub fn spot(&self, q: V2) -> Spot {
+        [0, 1].map(|k| self.along(k, [q.x, q.y][k]))
+    }
+
+    fn along(&self, k: usize, x: Real) -> i64 {
+        let x = (x - self.from[k]) / self.per[k];
+        if self.closes[k] {
+            whole::<i64>(((x - x.floor()) * real::<i64>(ROUND)).round()) % ROUND
+        } else {
+            ROUND / 4 + whole::<i64>((x * real::<i64>(ROUND)).round())
+        }
+    }
+
+    pub fn param(&self, p: Spot) -> V2 {
+        let [x, y] = [0, 1].map(|k| {
+            let p = if self.closes[k] { p[k] & (ROUND - 1) } else { p[k] - ROUND / 4 };
+            self.from[k] + real::<i64>(p) / real::<i64>(ROUND) * self.per[k]
+        });
+        v2(x, y)
+    }
+}
+
+fn thirds_clear_of(places: &[Real], per: Real) -> Real {
+    let third = per / real::<usize>(THIRDS);
+    let mut all: Vec<Real> = places.iter().map(|x| x - (x / third).floor() * third).collect();
+    all.sort_by(|a, b| a.total_cmp(b));
+    let Some(&first) = all.first() else { return ZERO };
+    all.push(first + third);
+    let mut best = (ZERO, ZERO);
+    for w in all.windows(2) {
+        if w[1] - w[0] > best.0 {
+            best = (w[1] - w[0], HALF * (w[0] + w[1]));
+        }
+    }
+    best.1
+}
+
+#[derive(Clone, Copy)]
+pub struct Point {
+    pub id: Id,
+    pub at: V3,
+    pub normal: V3,
+    /// At a pole, the way in which it has every place.
+    pub free: Option<usize>,
+    /// How many sides as long as they may be a step in the parameters takes: the square each way, and what the two have in
+    /// common. Nothing where the surface has no curvature.
+    scale: [Real; 3],
+}
+
+#[derive(Drop)]
+pub struct Cloth<'a> {
+    pub surface: &'a Surface,
+    pub grid: Grid,
+    pub points: Vec<Point>,
+    sag: Real,
+    merge: Real,
+    size: Real,
+    own: usize,
+    tips: Vec<V3>,
+    pieces: [Vec<i64>; 2],
+    middles: Vec<Spot>,
+}
+
+/// A point of a surface and the normal there.
+type Stand = (V3, V3);
+
+impl<'a> Cloth<'a> {
+    pub fn new(surface: &'a Surface, grid: Grid, [sag, merge, size]: [Real; 3], own: usize) -> Cloth<'a> {
+        let (mut pieces, mut middles) = ([Vec::new(), Vec::new()], Vec::new());
+        if let Surface::Spline(s) = surface {
+            let of = |k: usize| s.s.breaks(k).windows(2).map(|w| HALF * (w[0] + w[1])).filter(|&x| grid.holds(k, x)).map(|x| grid.along(k, x)).collect();
+            pieces = [of(0), of(1)];
+            middles = s.middles().into_iter().filter(|q| grid.holds(0, q.x) && grid.holds(1, q.y)).map(|q| grid.spot(q)).collect();
+        }
+        Cloth { surface, grid, points: Vec::new(), sag, merge, size, own, tips: surface.tips(), pieces, middles }
+    }
+
+    fn stand(&self, p: Spot) -> Stand {
+        let (j, n) = self.surface.stand(self.grid.param(p));
+        (j.p, n)
+    }
+
+    pub fn know(&mut self, id: Id, at: Option<V3>, q: V2) {
+        let (j, normal) = self.surface.stand(q);
+        let at = at.unwrap_or(j.p);
+        let tip = self.tips.iter().any(|t| t.dist(at) <= self.merge);
+        let free = if tip { self.surface.pole(at, self.merge, q).map(|p| 1 - p.0) } else { None };
+        let c = self.surface.curvature(q);
+        let [a, b] = [c.most, c.least].map(|k| self.fine(k));
+        let (x, y) = (j.u.dot(c.along), j.v.dot(c.along));
+        let scale = [j.u.norm2() * b + (a - b) * x * x, j.u.dot(j.v) * b + (a - b) * x * y, j.v.norm2() * b + (a - b) * y * y];
+        self.points.push(Point { id, at, normal, free, scale: if scale.iter().all(|x| x.is_finite()) { scale } else { [ZERO; 3] } });
+    }
+
+    /// One by the square of how long a side may be where the surface has this curvature along it, or of how large the face is
+    /// where it may be longer than that.
+    fn fine(&self, bend: Real) -> Real {
+        let turn = (bend * bend / (TURNED * 2.0)).min(ONE / (self.sag * self.sag));
+        ONE / (self.size * self.size) + if bend.is_finite() { (bend.abs() / (self.sag * 8.0)).max(turn) } else { ZERO }
+    }
+
+    /// Whether a point is at this place of the parameters too, but for what the tolerance makes of it: a surface that comes back
+    /// to itself has it at others.
+    pub fn is_at(&self, v: usize, own: Spot, p: Spot) -> bool {
+        let half = |k: usize| own[k] + (if self.grid.closes[k] { (p[k] - own[k] + ROUND / 2 & (ROUND - 1)) - ROUND / 2 } else { p[k] - own[k] }) / 2;
+        own == p || self.points[v].free.is_none() && self.stand([half(0), half(1)]).0.dist(self.points[v].at) <= self.merge
+    }
+
+    pub fn new_point(&mut self, p: Spot) {
+        self.own += 1;
+        self.know(Id::Own(self.own - 1), None, self.grid.param(p));
+    }
+
+    pub fn keep(&mut self, put: Option<usize>) {
+        if put != Some(self.points.len() - 1) {
+            self.points.pop();
+        }
+    }
+
+    /// How far a point is over the surface about a spot, where chords this long are drawn. If the surface there does not come
+    /// under it, then how far it is from the spot, which is no less.
+    fn stray(&self, x: V3, spot: Spot, long: Real) -> Real {
+        if let Some(d) = self.surface.gap(x) {
+            return d;
+        }
+        let mut q = self.grid.param(spot);
+        let (mut first, mut last) = (INFINITY, INFINITY);
+        loop {
+            let (j, n) = self.surface.stand(q);
+            let d = x - j.p;
+            let up = d.dot(n);
+            let aside = (d - n * up).norm2();
+            first = first.min(d.norm());
+            // The height over the tangent plane is the distance but for the square of how far aside that touches.
+            if aside * 4.0 <= long * long * DRAWN {
+                return up;
+            }
+            let across = j.u.dot(j.v);
+            let step = numeric::solve::two(j.u.norm2(), across, across, j.v.norm2(), [d.dot(j.u), d.dot(j.v)]);
+            let Some([a, b]) = step.filter(|_| numeric::nears(aside, last)) else { return first };
+            q = q + v2(a, b);
+            last = aside;
+        }
+    }
+
+    pub fn bare(&self, corners: [usize; 3]) -> bool {
+        let [a, b, c] = corners.map(|c| self.points[c].id);
+        a == b || b == c || c == a
+    }
+
+    fn leans(&self, corners: [usize; 3]) -> Real {
+        let of = corners.map(|c| self.points[c]);
+        let n = (of[1].at - of[0].at).cross(of[2].at - of[0].at).unit();
+        of.iter().filter(|p| p.free.is_none()).map(|p| turns(n, p.normal)).fold(ZERO, Real::max)
+    }
+
+    fn mend(&mut self, flat: &mut Flat, t: usize) {
+        let (corners, spots, bends) = (flat.corners(t), flat.places(t), flat.bends(t));
+        let [a, b, c] = corners.map(|c| self.points[c]);
+        let ends = [(a, b), (b, c), (c, a)];
+        let long = ends.map(|(a, b)| a.at.dist(b.at));
+        let worst = |of: [Real; 3]| (0..3).filter(|&k| of[k] > 1.0 && !flat.walled(t, k)).max_by(|&a, &b| of[a].total_cmp(&of[b]));
+        let mut side = worst(bends.map(|x| x.abs() / self.sag));
+        if side.is_none() && !self.bare(corners) {
+            let parts = peak(bends);
+            let along = |i: usize| real::<i64>(spots[1][i] - spots[0][i]) * parts[1] + real::<i64>(spots[2][i] - spots[0][i]) * parts[2];
+            let p = [0, 1].map(|i| spots[0][i] + whole::<i64>(along(i).round()));
+            if self.stray(a.at * parts[0] + b.at * parts[1] + c.at * parts[2], p, long[0]).abs() > self.sag {
+                self.new_point(p);
+                return self.keep(flat.insert(p, &Level(self, true)));
+            }
+            // One narrower than what may be strayed has no direction of its own.
+            let wide = (b.at - a.at).cross(c.at - a.at).norm() > long[0].max(long[1]).max(long[2]) * self.sag;
+            if wide && self.leans(corners) > 1.0 {
+                side = worst([0, 1, 2].map(|k| {
+                    let (a, b) = ends[k];
+                    if long[k] > self.sag && a.free.is_none() && b.free.is_none() { turns(a.normal, b.normal) } else { ZERO }
+                }));
+            }
+        }
+        if let Some(k) = side {
+            self.halve(flat, t, k);
+        }
+    }
+
+    fn halve(&mut self, flat: &mut Flat, t: usize, k: usize) {
+        let spots = flat.places(t);
+        self.new_point(between(spots[k], spots[(k + 1) % 3]));
+        self.keep(flat.halve(t, k, &Level(self, true)));
+    }
+
+    fn turned(&self, [(p, l), (x, n), (q, r)]: [Stand; 3]) -> Real {
+        if (p - x).dot(q - x) > 0.0 && p.dist(x) > self.sag {
+            INFINITY
+        } else if p.dist(q) > self.sag {
+            turns(l, r).max(turns(l, n)).max(turns(n, r))
+        } else {
+            ZERO
+        }
+    }
+
+    pub fn winds(&self, from: Spot, way: Spot) -> bool {
+        let ends = [self.stand(from), self.stand(plus(from, way))];
+        let by = |part: Real| self.turned([ends[0], self.stand(plus(from, way.map(|w| whole::<i64>((real::<i64>(w) * part).round())))), ends[1]]);
+        let within = |k: usize| self.pieces[k].iter().filter_map(move |x| {
+            let far = (x - from[k]) * way[k].signum();
+            let far = if self.grid.closes[k] { far & (ROUND - 1) } else { far };
+            if 0 < far && far < way[k].abs() { Some(real::<i64>(far) / real::<i64>(way[k].abs())) } else { None }
+        });
+        by(HALF) > 1.0 || (0..2).any(|k| within(k).any(|part| by(part) > 1.0))
+    }
+
+    fn cells(&self) -> Vec<Spot> {
+        let cuts = self.grid.closes.map(|c| if c { vec![0, ROUND / 3, ROUND / 3 * 2, ROUND] } else { vec![ROUND / 4, ROUND / 4 * 3] });
+        let mut levels: Vec<Vec<Spot>> = vec![cuts[0].iter().flat_map(|&u| cuts[1].iter().map(move |&v| [u, v])).collect()];
+        let mut todo: Vec<(usize, Cell)> = Vec::new();
+        for u in cuts[0].windows(2) {
+            for v in cuts[1].windows(2) {
+                todo.push((1, self.cell([u[0], v[0]], [u[1], v[1]], None)));
+            }
+        }
+        while let Some((level, cell)) = todo.pop() {
+            let strays = |line: [[usize; 2]; 3]| {
+                let [(p, _), _, (q, _)] = line.map(|at| cell.known(at));
+                self.stray(p.lerp(q, HALF), cell.spot(line[1]), p.dist(q)).abs() / self.sag
+            };
+            let along = |k: usize, j: usize| [0, 1, 2].map(|i| if k == 0 { [i, j] } else { [j, i] });
+            let ways = [0, 1].map(|k| {
+                let of = |j: usize| {
+                    let turned = self.turned(along(k, j).map(|at| cell.known(at)));
+                    if turned > 1.0 { turned } else { strays(along(k, j)) }
+                };
+                of(0).max(of(1)).max(of(2))
+            });
+            let [lo, _, hi] = cell.ticks;
+            let winds = |k: usize| {
+                let along = |j: usize| along(k, j).map(|at| cell.spot(at));
+                self.pieces[k].iter().any(|&x| lo[k] < x && x < hi[k]) && (0..3).any(|j| self.winds(along(j)[0], minus(along(j)[2], along(j)[0])))
+            };
+            let mut k = if ways[0] >= ways[1] { 0 } else { 1 };
+            if ways[k] <= 1.0 && strays([[0, 0], [1, 1], [2, 2]]).max(strays([[2, 0], [1, 1], [0, 2]])) <= 1.0 {
+                let Some(way) = (0..2).find(|&k| winds(k)) else { continue };
+                k = way;
+            }
+            let long = hi[k] - lo[k];
+            if long <= 1 {
+                continue;
+            }
+            if levels.len() == level {
+                levels.push(Vec::new());
+            }
+            // How far a chord strays goes with the square of its length.
+            let parts = if ways[k] > 4.0 && ways[k] <= 9.0 && long > 2 { 3 } else { 2 };
+            let (mut a, mut b) = (lo, hi);
+            for n in 1..parts + 1 {
+                b[k] = if n == parts { hi[k] } else { lo[k] + long / parts * n };
+                todo.push((level + 1, self.cell(a, b, Some(&cell))));
+                a[k] = b[k];
+                if n < parts {
+                    levels[level].extend([a, b]);
+                }
+            }
+        }
+        levels.into_iter().flatten().collect()
+    }
+
+    fn cell(&self, a: Spot, b: Spot, of: Option<&Cell>) -> Cell {
+        let mut out = Cell { ticks: [a, between(a, b), b], stands: [(V3::ZERO, V3::ZERO); 9] };
+        for n in 0..9 {
+            let p = out.spot([n / 3, n % 3]);
+            let old = of.and_then(|c| (0..9).find(|&m| c.spot([m / 3, m % 3]) == p).map(|m| c.stands[m]));
+            out.stands[n] = old.unwrap_or_else(|| self.stand(p));
+        }
+        out
+    }
+
+    pub fn fill(&mut self, flat: &mut Flat, inside: &mut Vec<bool>, taken: &HashSet<[usize; 2]>) {
+        flat.settle_all(inside, &Level(&*self, false));
+        let seeds = if self.surface.is_plane() { Vec::new() } else { self.cells() };
+        for &p in &seeds {
+            let Some(t) = flat.find(p).filter(|&t| inside[t]) else { continue };
+            let v = flat.corners(t);
+            if v.iter().any(|&v| flat.spots[v] == p) {
+                continue;
+            }
+            self.new_point(p);
+            let new = self.points.len() - 1;
+            let good = (0..3).all(|k| !flat.walled(t, k) || self.leans([v[k], v[(k + 1) % 3], new]) <= 1.0);
+            let put = if good { flat.insert(p, &Level(&*self, false)) } else { None };
+            self.keep(put);
+            inside.resize(flat.len(), true);
+        }
+        flat.measure(inside, &Level(&*self, true));
+        flat.fresh = (0..flat.len()).filter(|&t| inside[t]).collect();
+        loop {
+            let mut fresh = std::mem::take(&mut flat.fresh);
+            fresh.sort();
+            fresh.dedup();
+            for &t in &fresh {
+                self.mend(flat, t);
+            }
+            inside.resize(flat.len(), true);
+            if !fresh.is_empty() {
+                continue;
+            }
+            for i in 0..self.middles.len() {
+                let p = self.middles[i];
+                let Some(t) = flat.find(p).filter(|&t| inside[t]) else { continue };
+                let areas = flat.seen(t, p).1.map(|a| real::<i128>(a));
+                let [a, b, c] = flat.corners(t).map(|v| self.points[v].at);
+                let x = (c * areas[0] + a * areas[1] + b * areas[2]) / (areas[0] + areas[1] + areas[2]);
+                if self.stray(x, p, a.dist(b)).abs() > self.sag {
+                    self.new_point(p);
+                    self.keep(flat.insert(p, &Level(&*self, true)));
+                    inside.resize(flat.len(), true);
+                }
+            }
+            for (t, k) in self.doubled(flat, inside, taken) {
+                self.halve(flat, t, k);
+                inside.resize(flat.len(), true);
+            }
+            if flat.fresh.is_empty() {
+                return;
+            }
+        }
+    }
+
+    fn doubled(&self, flat: &Flat, inside: &[bool], taken: &HashSet<[usize; 2]>) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut met = HashSet::new();
+        for t in (0..flat.len()).filter(|&t| inside[t] && !self.bare(flat.corners(t))) {
+            let of = flat.corners(t).map(|v| self.points[v]);
+            for k in (0..3).filter(|&k| !flat.walled(t, k)) {
+                let ends = [of[k], of[(k + 1) % 3]];
+                let ids = ends.map(|p| p.id);
+                let again = match ids {
+                    [Id::Shared(a), Id::Shared(b)] => taken.contains(&pair(a, b)) || !met.insert(ids),
+                    [Id::Own(_), Id::Own(_)] if ends.iter().all(|p| p.free.is_none()) => false,
+                    _ => !met.insert(ids),
+                };
+                if again {
+                    out.push((t, k));
+                }
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Cell {
+    ticks: [Spot; 3],
+    stands: [Stand; 9],
+}
+
+impl Cell {
+    fn spot(&self, [i, j]: [usize; 2]) -> Spot {
+        [self.ticks[i][0], self.ticks[j][1]]
+    }
+
+    fn known(&self, [i, j]: [usize; 2]) -> Stand {
+        self.stands[3 * i + j]
+    }
+}
+
+/// By the shapes that triangles have where a side as long as it may be, by the surface at their corners, is one. That does
+/// not change with what is put in beside them, so that putting in more ends. How far sides stray is told if asked for.
+pub struct Level<'a, 'b>(pub &'a Cloth<'b>, pub bool);
+
+impl Worth for Level<'_, '_> {
+    fn bend(&self, ends: [usize; 2], spots: [Spot; 2]) -> Real {
+        let [a, b] = ends.map(|v| self.0.points[v]);
+        if self.1 && a.id != b.id { self.0.stray(a.at.lerp(b.at, HALF), between(spots[0], spots[1]), a.at.dist(b.at)) } else { ZERO }
+    }
+
+    /// The square of the sine of the least angle.
+    fn worth(&self, corners: [usize; 3], spots: [Spot; 3]) -> Real {
+        let of = corners.map(|c| self.0.points[c].scale);
+        let [e, f, g] = [0, 1, 2].map(|i| of[0][i] + of[1][i] + of[2][i]);
+        let way = |a: usize, b: usize| [0, 1].map(|i| real::<i64>(spots[b][i] - spots[a][i]) * self.0.grid.per[i]);
+        let ([x, y], [z, w]) = (way(0, 1), way(0, 2));
+        let [a, b, c] = [[x, y], [z, w], way(1, 2)].map(|[x, y]| e * x * x + f * x * y * 2.0 + g * y * y);
+        let twice = x * w - y * z;
+        let area = (e * g - f * f) * twice * twice;
+        if area > 0.0 { area * a.min(b).min(c) / (a * b * c) } else { ZERO }
+    }
+}
+
+fn turns(m: V3, n: V3) -> Real {
+    (ONE - m.dot(n)) / TURNED
+}
+
+/// How much of each corner of a triangle the point has where a quadratic strays most over it whose corners are on it, by how
+/// far it does at the middles of the sides from each corner to the next.
+fn peak([ab, bc, ca]: [Real; 3]) -> [Real; 3] {
+    let parts = [bc * (ca + ab - bc), ca * (ab + bc - ca), ab * (bc + ca - ab)];
+    let sum = parts[0] + parts[1] + parts[2];
+    if parts.iter().all(|&p| p * sum > 0.0) { parts.map(|p| p / sum) } else { [ONE / 3.0; 3] }
+}
+
+fn between(a: Spot, b: Spot) -> Spot {
+    [0, 1].map(|i| a[i] + (b[i] - a[i]) / 2)
+}

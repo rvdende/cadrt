@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, Tol, TWO, ZERO};
+
+#![dialect(Rust)]
+
+use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, Tol, TWO, ZERO, lerp};
 use numeric::cheb::{self, smooth, Rule};
 use crate::folds::unfolded;
 use crate::walls::Walls;
@@ -264,8 +267,8 @@ impl Walls {
 
     /// A sheet through the places of a chart, unless it has none in some of them.
     fn fitted(&self, c: &Chart) -> Option<Sheet> {
-        let known = |a: Real| self.search.rule.nodes.iter().all(|&x| (c.at)(a, c.spell[0] + (c.spell[1] - c.spell[0]) * x).is_some());
-        if !self.search.rule.nodes.iter().all(|&x| known(c.across[0] + (c.across[1] - c.across[0]) * x)) {
+        let known = |a: Real| self.search.rule.nodes.iter().all(|&x| (c.at)(a, lerp(c.spell[0], c.spell[1], x)).is_some());
+        if !self.search.rule.nodes.iter().all(|&x| known(lerp(c.across[0], c.across[1], x))) {
             return None;
         }
         let knots = [clamped(&c.across, DEGREE, 1), clamped(&c.spell, DEGREE, 1)];

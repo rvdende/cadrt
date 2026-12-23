@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::cheb::Rule;
 use numeric::{Elementary, INFINITY, ONE, PART, Real, TWO, ZERO};
 use brep::Path;
@@ -150,7 +153,7 @@ impl Drive {
         let tol = Tol::of(b.diagonal(), b.reach());
         self.spells().iter().fold(Bounds::EMPTY, |all, w| {
             let corners = b.corners();
-            let extent = |p: V3, k: usize| rule.extent(*w, tol.fit, &|t| self.at(t)[0].point(p).at(k));
+            let extent = |p: V3, k: usize| rule.extent(*w, tol.fit, &|t| self.at(t)[0].point(p).array()[k]);
             corners.iter().fold(all, |all, &p| {
                 let [x, y, z] = [extent(p, 0), extent(p, 1), extent(p, 2)];
                 all.join(&Bounds { lo: geom::v3(x[0], y[0], z[0]), hi: geom::v3(x[1], y[1], z[1]) })

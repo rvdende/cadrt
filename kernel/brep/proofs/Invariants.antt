@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌<◌, ◌≤◌
+from Rattle.brep.crate.given use body-back-given, body-follow-given, body-impl-Body-new-given, body-impl-Body-reshaped-given, body-impl-Body-reversed-given
+from Rattle.brep.crate.proofs.Closing use Checked
+from Rattle.brep.specs use Each, HasEnds, Leads, Round, back, ends, joined, loops
+from RattleGenerated.Prelude use [], false, true, ℕ, ◌+◌, ◌++◌, ◌≡◌
+from native.List use drop, get_or, length, take
+from std.List use map, reverse
+
+abbrev pub body-follow {𝓁} : body-follow-given {𝓁, _}
+body-follow = record {
+  loop-u = λ now.
+    (Leads (ends now.edges.now) now.at now.u-iterator now.start → Round (ends now.edges.now) now.uses.now)
+    × (Round (ends now.edges.now) now.uses.now → Leads (ends now.edges.now) now.at now.u-iterator now.start);
+}
+
+abbrev pub body-impl-Body-new {𝓁} : body-impl-Body-new-given {𝓁, _}
+body-impl-Body-new = record {
+  loop-e = λ now.
+    (Each (HasEnds (length now.vertices)) (ends now.e-iterator) → Each (HasEnds (length now.vertices)) (ends now.edges))
+    × (Each (HasEnds (length now.vertices)) (ends now.edges) → Each (HasEnds (length now.vertices)) (ends now.e-iterator));
+  loop-f = λ now.
+    Checked (length now.vertices) now.edges now.faces now.ahead now.back [] (joined (loops now.f-iterator))
+    × (now.face + length now.f-iterator ≡ length now.faces);
+  loop-l = λ now.
+    Checked (length now.vertices) now.edges now.faces now.ahead now.back [] (now.l-iterator ++ joined (loops now.f-iterator))
+    × (now.face + length now.f-iterator + 1 ≡ length now.faces);
+  loop-u = λ now.
+    Checked (length now.vertices) now.edges now.faces now.ahead now.back now.u-iterator (now.l-iterator ++ joined (loops now.f-iterator))
+    × (now.face + length now.f-iterator + 1 ≡ length now.faces);
+  loop-edge = λ now. (edge : ℕ) → edge < now.edge → (get_or now.ahead edge false ≡ true) × (get_or now.back edge false ≡ true);
+}
+
+abbrev pub body-back {𝓁} : body-back-given {𝓁, _}
+body-back = record {
+  loop-u = λ now. now.out ++ back now.u-iterator ≡ back now.l.now;
+}
+
+abbrev pub body-impl-Body-reversed {𝓁} : body-impl-Body-reversed-given {𝓁, _}
+body-impl-Body-reversed = record {
+  loop-f = λ now. loops now.faces ++ map (map back) (loops now.f-iterator) ≡ map (map back) (loops now.self.now.faces);
+  loop-l = λ now. now.loops ++ map back now.l-iterator ≡ map back now.f.now.loops;
+}
+
+abbrev pub body-impl-Body-reshaped {𝓁} : body-impl-Body-reshaped-given {𝓁, _}
+body-impl-Body-reshaped = record {
+  loop-p = λ now. length now.vertices + length now.p-iterator ≡ length now.self.now.vertices;
+  loop-e = λ now. ends now.edges ++ ends now.e-iterator ≡ ends now.self.now.edges;
+  loop-i = λ now. (loops now.faces ≡ take now.i (loops now.self.now.faces)) × (now.i ≤ length now.self.now.faces);
+}

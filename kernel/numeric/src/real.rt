@@ -38,6 +38,20 @@ where
     x.cast()
 }
 
+pub fn lerp(a: Real, b: Real, t: Real) -> Real
+    ensures stays { specs.AtMost a a → specs.AtMost b b → specs.IsBetween a b result }
+    ensures ends { (specs.AtMost t specs.nought → result ≡ a) × (specs.AtMost specs.one t → result ≡ b) }
+{
+    let x = a + (b - a) * t;
+    if t <= ZERO {
+        a
+    } else if t < ONE && (a <= x && x <= b || b <= x && x <= a) {
+        x
+    } else {
+        b
+    }
+}
+
 pub trait Elementary: Copy {
     fn sin(self) -> Real;
     fn cos(self) -> Real;

@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::{Elementary, HALF, ONE, Real, TWO, ZERO};
 use crate::arrange::{Arrangement, Piece, Run};
 use crate::ask::Kept;
@@ -11,17 +14,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Body> {
     let faces = dissolve(a, kept, tol)?;
-    let mut users: BTreeMap<usize, Vec<([usize; 3], bool)>> = BTreeMap::new();
-    for (i, f) in faces.iter().enumerate() {
-        for (j, l) in f.loops.iter().enumerate() {
-            for (k, r) in l.iter().enumerate() {
-                users.entry(r.piece).or_default().push(([i, j, k], r.along));
-            }
-        }
-    }
     let mut parts = Parts { vertices: a.points.clone(), edges: Vec::new(), faces: Vec::new() };
     let mut edge: HashMap<[usize; 3], usize> = HashMap::new();
-    for (p, users) in users {
+    for (p, users) in users(&faces) {
         let piece = &a.pieces[p];
         let couples = couples(a, &faces, piece, users, tol)?;
         for pair in couples {
@@ -94,19 +89,25 @@ fn couples(a: &Arrangement, faces: &[Kept], p: &Piece, users: Vec<([usize; 3], b
     Ok(out)
 }
 
-fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
-    let mut users: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
-    for (i, k) in kept.iter().enumerate() {
-        for r in k.loops.iter().flatten() {
-            users.entry(r.piece).or_default().push((i, r.along));
+fn users(faces: &[Kept]) -> BTreeMap<usize, Vec<([usize; 3], bool)>> {
+    let mut out: BTreeMap<usize, Vec<([usize; 3], bool)>> = BTreeMap::new();
+    for (i, f) in faces.iter().enumerate() {
+        for (j, l) in f.loops.iter().enumerate() {
+            for (k, r) in l.iter().enumerate() {
+                out.entry(r.piece).or_default().push(([i, j, k], r.along));
+            }
         }
     }
+    out
+}
+
+fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
     let extent = |k: &Kept| k.loops.iter().flatten().fold(Bounds::EMPTY, |b, r| b.join(&a.pieces[r.piece].bounds())).diagonal();
     let sizes: Vec<Real> = kept.iter().map(extent).collect();
     let mut root: Vec<usize> = (0..kept.len()).collect();
     let mut gone: BTreeSet<usize> = BTreeSet::new();
-    for (&p, u) in &users {
-        let [(i, x), (j, y)] = u[..] else { continue };
+    for (p, u) in users(&kept) {
+        let [([i, ..], x), ([j, ..], y)] = u[..] else { continue };
         if x == y {
             continue;
         }
@@ -130,20 +131,18 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
     for set in sets.values() {
         let members: Vec<Kept> = set.iter().filter_map(|&i| old[i].take()).collect();
         let Some(first) = members.first() else { continue };
-        if !members.iter().flat_map(|k| k.loops.iter().flatten()).any(|r| gone.contains(&r.piece)) {
+        let all: Vec<Run> = members.iter().flat_map(|k| k.loops.iter().flatten()).copied().collect();
+        let mut runs: Vec<Run> = all.iter().filter(|r| !gone.contains(&r.piece)).copied().collect();
+        if runs.len() == all.len() {
             out.extend(members);
             continue;
-        }
-        let mut runs: Vec<Run> = Vec::new();
-        for r in members.iter().flat_map(|k| k.loops.iter().flatten()) {
-            if !gone.contains(&r.piece) {
-                runs.push(*r);
-            }
         }
         prune(&mut runs, &a.pieces);
         let surface = &a.faces[first.face].region.surface;
         let loops = trace(surface, first.flip, &runs, &a.pieces, &a.points)?;
-        if surface.periods().iter().all(|p| p.is_some()) && !loops.iter().any(|l| goes_round(surface, l, &a.pieces)) {
+        // What closes both ways is laid out from a loop that goes round it and bounds the face on one side only.
+        let rim = |l: &Vec<Run>| goes_round(surface, l, &a.pieces) && !l.iter().all(|r| runs.contains(&r.back()));
+        if surface.periods().iter().all(|p| p.is_some()) && !loops.iter().any(rim) {
             out.extend(members);
             continue;
         }

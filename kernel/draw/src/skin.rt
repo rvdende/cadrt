@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::border::{border, feet, half, halves, Change, Row, Stop, Thread};
+use crate::cloth::{pair, Cloth, Grid, Id, Level, THIRDS};
+use crate::flat::{minus, Clash, Flat, Spot, ROUND};
+use brep::{Body, Region, Side};
+use geom::{v2, V2, V3};
+use numeric::{real, Real, ONE, ZERO};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Drop)]
+pub struct Skin {
+    pub places: Vec<V3>,
+    pub normals: Vec<V3>,
+    pub ids: Vec<Id>,
+    pub triangles: Vec<[usize; 3]>,
+    /// The sides inside it that lead from one shared point to another.
+    pub inner: Vec<[usize; 2]>,
+}
+
+/// The triangles of a face between its edges as they are drawn, or what to change of those. No side inside it leads from
+/// one shared point to another that a side in `taken` leads to: were it to, more than two triangles would meet there.
+pub fn skin(body: &Body, face: usize, r: &Region, threads: &[Thread], places: &[V3], [sag, merge]: [Real; 2], taken: &HashSet<[usize; 2]>) -> Result<Skin, Vec<Change>> {
+    let s = &r.chart.surface;
+    let (mut rings, passed) = border(body, face, r, threads, places, merge);
+    let tips = ends(r, &passed);
+    rings.extend(tips.iter().map(|t| t.1.clone()));
+    let grid = Grid::new(s.periods(), &rings.iter().flatten().map(|s| s.at).collect::<Vec<V2>>());
+    let mut cloth = Cloth::new(s, grid, [sag, merge, r.bounds().diagonal()], tips.len());
+    let mut flat = Flat::new(grid.closes);
+    for k in 0..flat.spots.len() {
+        cloth.new_point(flat.spots[k]);
+    }
+    let (mut walls, mut cuts) = (Vec::new(), Vec::new());
+    let mut put: HashMap<Id, Vec<usize>> = HashMap::new();
+    for ring in &rings {
+        let mut points = Vec::new();
+        for stop in ring {
+            let spot = grid.spot(stop.at);
+            let own = put.entry(stop.id).or_default();
+            if let Some(&v) = own.iter().find(|&&v| cloth.is_at(v, flat.spots[v], spot)) {
+                points.push(v);
+                continue;
+            }
+            let at = match stop.id {
+                Id::Shared(i) => places[i],
+                Id::Own(i) => tips[i].0,
+            };
+            cloth.know(stop.id, Some(at), stop.at);
+            let new = flat.insert(spot, &Level(&cloth, false));
+            cloth.keep(new);
+            let Some(v) = new else { return Err(Vec::new()) };
+            if cloth.points[v].id != stop.id {
+                return Err(match (cloth.points[v].id, stop.id) {
+                    (Id::Shared(i), Id::Shared(j)) if places[i].dist(places[j]) <= merge => vec![Change::Join([i, j])],
+                    _ => Vec::new(),
+                });
+            }
+            own.push(v);
+            points.push(v);
+        }
+        for k in 0..ring.len() {
+            let [a, b] = [points[k], points[(k + 1) % ring.len()]];
+            if a == b {
+                continue;
+            }
+            let way = turn(minus(flat.spots[b], flat.spots[a]), grid.closes);
+            walls.push(([a, b], way, ring[k].on));
+            let free = [a, b].iter().any(|&v| cloth.points[v].free.is_some());
+            if let Some(on) = ring[k].on.filter(|_| !s.is_plane() && !free && cloth.winds(flat.spots[a], way)) {
+                cuts.extend(half(body, threads, on, merge));
+            }
+        }
+    }
+    if !cuts.is_empty() {
+        return Err(cuts);
+    }
+    let mut known: HashMap<[usize; 2], (usize, usize)> = HashMap::new();
+    for &([a, b], way, on) in &walls {
+        let other = match flat.wall(a, b, way) {
+            Ok(()) => {
+                if let Some(o) = on {
+                    known.insert(pair(a, b), o);
+                }
+                continue;
+            }
+            Err(Clash::Spot(v)) => vec![v],
+            Err(Clash::Wall([v, w])) => vec![v, w],
+        };
+        let met = if other.len() == 2 { known.get(&pair(other[0], other[1])).copied() } else { None };
+        let near = |on: Option<(usize, usize)>, of: &[usize]| on.map_or(Vec::new(), |o| feet(body, threads, o, &of.iter().map(|&v| (cloth.points[v].id, cloth.points[v].at)).collect::<Vec<(Id, V3)>>(), merge));
+        let mut new = near(on, &other);
+        new.extend(near(met, &[a, b]));
+        if new.is_empty() {
+            new.extend([on, met].into_iter().flatten().filter_map(|o| half(body, threads, o, merge)));
+        }
+        cuts.extend(new);
+    }
+    if !cuts.is_empty() {
+        return Err(cuts);
+    }
+    let Some(mut inside) = flat.inside() else { return Err(halves(body, face, threads, merge)) };
+    cloth.fill(&mut flat, &mut inside, taken);
+    let out = cut_out(r, &cloth, &flat, &inside);
+    if out.triangles.is_empty() { Err(halves(body, face, threads, merge)) } else { Ok(out) }
+}
+
+fn ends(r: &Region, passed: &[Row]) -> Vec<(V3, Vec<Stop>)> {
+    let s = &r.chart.surface;
+    let periods = s.periods();
+    let across = if periods[0].is_some() || periods[1].is_none() { 1 } else { 0 };
+    let mut out: Vec<(V3, Vec<Stop>)> = Vec::new();
+    for (end, x) in s.poles().into_iter().enumerate() {
+        let Some(x) = x else { continue };
+        let of = |t: Real| if across == 1 { v2(t, x) } else { v2(x, t) };
+        let tip = s.point(of(ZERO));
+        if !passed.contains(&(across, end == 1)) && r.side(r.chart.of(of(ZERO))) == Side::In {
+            let period = periods[1 - across].unwrap_or(ONE);
+            let ahead = (across == 1) == (end == 0);
+            let turn = |k: usize| period * real::<usize>(if ahead { k } else { THIRDS - k }) / real::<usize>(THIRDS);
+            let id = Id::Own(out.len());
+            out.push((tip, (0..THIRDS).map(|k| Stop { id, at: of(turn(k)), on: None }).collect()));
+        }
+    }
+    out
+}
+
+fn turn(way: Spot, closes: [bool; 2]) -> Spot {
+    [0, 1].map(|k| if closes[k] { (way[k] + ROUND / 2 & (ROUND - 1)) - ROUND / 2 } else { way[k] })
+}
+
+fn cut_out(r: &Region, cloth: &Cloth, flat: &Flat, inside: &[bool]) -> Skin {
+    let mut out = Skin { places: Vec::new(), normals: Vec::new(), ids: Vec::new(), triangles: Vec::new(), inner: Vec::new() };
+    let mut number: Vec<Option<usize>> = vec![None; cloth.points.len()];
+    for t in (0..flat.len()).filter(|&t| inside[t]) {
+        let v = flat.corners(t);
+        if cloth.bare(v) {
+            continue;
+        }
+        let spots = flat.places(t);
+        let mut corners = [0; 3];
+        for k in 0..3 {
+            let (p, next) = (cloth.points[v[k]], (k + 1) % 3);
+            if let (Id::Shared(a), Id::Shared(b), false) = (p.id, cloth.points[v[next]].id, flat.walled(t, k)) {
+                out.inner.push(pair(a, b));
+            }
+            if let (Some(n), None) = (number[v[k]], p.free) {
+                corners[k] = n;
+                continue;
+            }
+            let normal = p.free.map_or(p.normal, |i| {
+                let mut beside = spots[k];
+                let [a, b] = [spots[next][i], spots[(k + 2) % 3][i]];
+                beside[i] = a + (b - a) / 2;
+                r.chart.surface.normal(cloth.grid.param(beside))
+            });
+            corners[k] = out.places.len();
+            number[v[k]] = Some(corners[k]);
+            out.places.push(p.at);
+            out.normals.push(if r.flip { -normal } else { normal });
+            out.ids.push(p.id);
+        }
+        out.triangles.push(if r.flip { [corners[0], corners[2], corners[1]] } else { corners });
+    }
+    out
+}

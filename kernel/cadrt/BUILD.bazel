@@ -4,11 +4,12 @@ package(default_visibility = ["//visibility:public"])
 
 rattle_library(
     name = "cadrt",
-    proved = False,
+    const_eval = True,
     deps = [
         "//kernel/blend",
         "//kernel/brep",
         "//kernel/call",
+        "//kernel/draw",
         "//kernel/edit",
         "//kernel/engine",
         "//kernel/geom",

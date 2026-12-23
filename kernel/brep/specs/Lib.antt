@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+from Prim.Native.Nat use suc, zero
+from native.List use get_elem?, get_or, length
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, not, true, ℕ, ◌+◌, ◌-◌, ◌&&◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌
+from std.List use map, reverse
+from Rattle.brep.types use body-Edge as Edge, body-Face as Face, body-Use as Use
+
+abbrev pub Ends : Type 0
+Ends = List ℕ
+
+abbrev pub Loop : Type 0
+Loop = List Use
+
+abbrev pub ends : List Edge → List Ends
+ends = map λ e. e.ends
+
+abbrev pub loops : List Face → List (List Loop)
+loops = map λ f. f.loops
+
+abbrev pub end : Ends → Bool → ℕ → ℕ
+end e along which = cond along (get_or e which 0) (get_or e (1 - which) 0)
+
+abbrev pub leaves : Ends → Bool → ℕ
+leaves e along = end e along 0
+
+abbrev pub arrives : Ends → Bool → ℕ
+arrives e along = end e along 1
+
+abbrev pub Leads : List Ends → ℕ → Loop → ℕ → Type 0
+Leads _ here [] there = here ≡ there
+Leads edges here (u ∷ rest) there =
+    (e : Ends) × (get_elem? edges u.edge ≡ Some e) × (leaves e u.along ≡ here)
+    × Leads edges (arrives e u.along) rest there
+
+abbrev pub Round : List Ends → Loop → Type 0
+Round edges uses = (uses ≢ []) × (vertex : ℕ) × Leads edges vertex uses vertex
+
+abbrev pub times : ℕ → Bool → Loop → ℕ
+times _ _ [] = 0
+times edge along (u ∷ rest) = cond (eqb u.edge edge && cond along u.along (not u.along)) 1 0 + times edge along rest
+
+abbrev pub joined : {A : Type 0} → List (List A) → List A
+joined [] = []
+joined (x ∷ rest) = x ++ joined rest
+
+abbrev pub Each : {A : Type 0} → (A → Type 0) → List A → Type 0
+Each _ [] = Unit
+Each P (x ∷ rest) = P x × Each P rest
+
+abbrev pub HasEnds : ℕ → Ends → Type 0
+HasEnds vertices e = (get_or e 0 0 < vertices) × (get_or e 1 0 < vertices)
+
+pub record Closed (vertices : ℕ) (edges : List Ends) (faces : List (List Loop)) : Type 0 where
+  pub has_ends : Each (HasEnds vertices) edges
+  pub round : Each (Round edges) (joined faces)
+  pub once : (edge : ℕ) → edge < length edges → (along : Bool) → times edge along (joined (joined faces)) ≡ 1
+
+abbrev pub turned : Use → Use
+turned u = record u { along = not u.along }
+
+abbrev pub back : Loop → Loop
+back uses = map turned (reverse uses)

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::cheb::Rule;
-use numeric::{Elementary, INFINITY, ONE, Real, TWO, ZERO, real};
+use numeric::{Elementary, INFINITY, ONE, Real, TWO, ZERO, lerp, real};
 use crate::basis::{basis, breaks, span, ANY, COMMON, DEGREE};
 use crate::{drop, lift, BCurve, H};
 use geom::{v3, Affine, Bounds, V3};
@@ -261,7 +264,7 @@ impl BSurface {
             let sum = |i: usize| [0, 1, 2, 3].map(|d| (0..p + 1).map(|j| b[0][j] * self.points[i * m + s - p + j][d]).fold(ZERO, |a, b| a + b));
             (0..n).map(sum).collect()
         };
-        let inside = |w: &[Real], t: Real| w[0] + (w[1] - w[0]) * t;
+        let inside = |w: &[Real], t: Real| lerp(w[0], w[1], t);
         let held: Vec<Vec<(Real, Vec<H>)>> =
             all.windows(2).map(|w| rule.nodes.iter().map(|&t| (inside(w, t), row(inside(w, t)))).collect()).collect();
         let least = self.points.iter().fold(INFINITY, |a, h| a.min(h[3]));
@@ -337,7 +340,7 @@ impl BSurface {
         let [c, d] = self.range(1 - way);
         let n = self.size[1 - way];
         (0..n).all(|i| {
-            let t = c + (d - c) * (real(i) + 0.5) / real(n);
+            let t = lerp(c, d, (real(i) + 0.5) / real(n));
             let at = |x: Real| if way == 0 { self.patch(x, t, 1).u } else { self.patch(t, x, 1).v };
             let (p, q) = (at(a), at(b));
             let long = p.norm().max(q.norm()) * (b - a);

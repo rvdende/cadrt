@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use numeric::{EPSILON, Elementary, HALF, INFINITY, Real, ZERO, real};
+#![dialect(Rust)]
+
+use numeric::{EPSILON, Elementary, HALF, INFINITY, Real, ZERO, lerp, real};
 use geom::{Tree, V3};
 use nurbs::BCurve;
 use std::ops::Deref;
@@ -64,20 +66,19 @@ impl Strand {
             }
         };
         better(b, &mut best);
-        let mut near = self.tree.near(p);
-        while let Some([lo, hi]) = near.next(best.1) {
+        self.tree.nearest(p, best.1, &mut |[lo, hi]: [Real; 2]| {
             let (lo, hi) = (lo.max(a), hi.min(b));
-            if !(lo < hi) {
-                continue;
-            }
-            better(lo, &mut best);
-            for t in feet(&self.c.between(lo, hi), p) {
-                let t = foot(&self.c, p, lo + (hi - lo) * t);
-                if t >= a && t <= b {
-                    better(t, &mut best);
+            if lo < hi {
+                better(lo, &mut best);
+                for t in feet(&self.c.between(lo, hi), p) {
+                    let t = foot(&self.c, p, lerp(lo, hi, t));
+                    if t >= a && t <= b {
+                        better(t, &mut best);
+                    }
                 }
             }
-        }
+            best.1
+        });
         best.0
     }
 }
@@ -87,7 +88,7 @@ impl Strand {
 fn feet(c: &BCurve, p: V3) -> Vec<Real> {
     use numeric::roots::{bernstein, derivative, product};
     let w: Vec<Real> = c.points.iter().map(|h| h[3]).collect();
-    let sides = [0, 1, 2].map(|k| c.points.iter().map(|h| h[k] - p.at(k) * h[3]).collect::<Vec<Real>>());
+    let sides = [0, 1, 2].map(|k| c.points.iter().map(|h| h[k] - p.array()[k] * h[3]).collect::<Vec<Real>>());
     let sum = |f: &dyn Fn(&[Real]) -> Vec<Real>| {
         let mut out = f(&sides[0]);
         for s in &sides[1..] {
@@ -120,7 +121,7 @@ pub fn sample(c: &BCurve, a: Real, b: Real, sag: Real) -> Vec<Real> {
             let mid = HALF * (from + t);
             let m = c.point(mid);
             let flat = || c.between(from, t).points.iter().all(|&h| off(nurbs::drop(h), p, q) <= sag);
-            if t - from <= EPSILON.sqrt() * (b - a) || off(m, p, q) <= sag && flat() {
+            if !(mid > from && mid < t) || t - from <= EPSILON.sqrt() * (b - a) || off(m, p, q) <= sag && flat() {
                 out.push(t);
                 from = t;
                 p = q;
@@ -148,7 +149,7 @@ pub fn off(x: V3, p: V3, q: V3) -> Real {
 /// `size` is how large the terms that make up the integral are before any of them cancel. Rounding leaves half a unit of
 /// that for each point of the rule, and no halving mends it: the integral may be nought, so it is no measure itself.
 pub fn integral(rule: &[(Real, Real)], a: Real, b: Real, size: Real, f: &dyn Fn(Real) -> Real) -> Real {
-    let sum = |a: Real, b: Real| rule.iter().map(|&(x, w)| w * f(a + (b - a) * x)).fold(ZERO, |a, b| a + b) * (b - a);
+    let sum = |a: Real, b: Real| rule.iter().map(|&(x, w)| w * f(lerp(a, b, x))).fold(ZERO, |a, b| a + b) * (b - a);
     let fine = size * real(rule.len()) * HALF * EPSILON;
     let mut total = ZERO;
     let mut todo = vec![(a, b, sum(a, b))];

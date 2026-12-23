@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+#![dialect(Rust)]
+
 /// Whether a place is inside each of the surfaces, where that can be told.
 pub type Place = Vec<Option<bool>>;
 

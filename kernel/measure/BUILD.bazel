@@ -4,7 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 rattle_library(
     name = "measure",
-    proved = False,
+    const_eval = True,
     test_deps = [
         "//kernel/nurbs",
         "//kernel/make",

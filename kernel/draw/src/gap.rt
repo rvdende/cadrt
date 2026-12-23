@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::draw::draw;
+use crate::cloth::Id;
+use brep::{Body, Edge, Made, Refusal, Region};
+use engine::{Place, Solid};
+use geom::{v2, Bounds, Tree, V3};
+use meet::{sections, Search};
+use numeric::solve::dense;
+use numeric::{Elementary, Real, Tol, DRAWN, HALF, INFINITY, ZERO};
+use std::collections::HashSet;
+
+#[derive(Drop)]
+struct Triangle {
+    face: usize,
+    at: [V3; 3],
+    edges: Vec<usize>,
+    off: Real,
+}
+
+#[derive(Drop)]
+struct Drawn<'a> {
+    body: &'a Body,
+    regions: Vec<Region>,
+    triangles: Vec<Triangle>,
+}
+
+enum Part<'a> {
+    Face(&'a Region),
+    Edge(&'a Edge),
+}
+
+#[derive(Drop)]
+struct Jet {
+    x: [Real; 2],
+    p: V3,
+    ways: Vec<V3>,
+    bends: Vec<Vec<V3>>,
+}
+
+/// The least distance between two solids, nought where they share a point.
+///
+/// The triangles they are drawn with tell which faces and edges come nearest, as no point of either is farther from its
+/// triangles than those are fine. The places themselves are then found on those faces and edges.
+pub fn gap(a: &Body, b: &Body) -> Made<Real> {
+    if a.is_empty() || b.is_empty() {
+        return Err(Refusal::Invalid("no distance to a solid that is empty".to_string()));
+    }
+    let all = a.bounds().join(&b.bounds());
+    let tol = Tol::of(all.diagonal(), all.reach());
+    if holds(a, b, tol)? || holds(b, a, tol)? {
+        return Ok(ZERO);
+    }
+    let (a, b) = (Drawn::new(a)?, Drawn::new(b)?);
+    let (pairs, most) = near(&a, &b);
+    let mut best = INFINITY;
+    for &(low, i, j, q) in &pairs {
+        if low >= best || best <= tol.merge {
+            break;
+        }
+        for x in a.parts(i) {
+            for y in b.parts(j) {
+                best = best.min(settled(&x, &y, q, tol).unwrap_or(INFINITY));
+            }
+        }
+    }
+    if best <= tol.merge {
+        return Ok(ZERO);
+    }
+    // Where solids overlap by little, how deep they do is also a distance that no step from there makes less.
+    let search = Search::new(tol);
+    let mut asked = HashSet::new();
+    let close = pairs.iter().filter(|p| p.0 <= 0.0).map(|p| (a.triangles[p.1].face, b.triangles[p.2].face)).filter(|&x| asked.insert(x));
+    if close.into_iter().any(|(f, g)| !sections(&a.regions[f], &b.regions[g], &mut Vec::new(), &[], &search).arcs.is_empty()) {
+        return Ok(ZERO);
+    }
+    if best > most + tol.merge {
+        return Err(Refusal::Failed("the nearest places of two solids cannot be found".to_string()));
+    }
+    Ok(best)
+}
+
+fn holds(a: &Body, b: &Body, tol: Tol) -> Made<bool> {
+    let solid = Solid::new(a, tol);
+    for shell in b.shells() {
+        let r = b.region(shell[0]);
+        match solid.place(r.surface.point(r.inner())) {
+            Some(Place::Out) => {}
+            Some(_) => return Ok(true),
+            None => return Err(Refusal::Failed("a point that cannot be placed".to_string())),
+        }
+    }
+    Ok(false)
+}
+
+/// The pairs of triangles among which are those of the nearest places, with how near the bodies may come there and a place on
+/// the second, the nearest first, and a distance that the bodies are no farther apart than.
+fn near(a: &Drawn, b: &Drawn) -> (Vec<(Real, usize, usize, V3)>, Real) {
+    let tree = Tree::new(b.triangles.iter().enumerate().map(|(j, t)| (Bounds::of(&t.at), j)).collect());
+    let rough = b.triangles.iter().map(|t| t.off).fold(ZERO, Real::max);
+    let mut most = INFINITY;
+    let mut found = Vec::new();
+    for (i, t) in a.triangles.iter().enumerate() {
+        let own = Bounds::of(&t.at);
+        let far = |most: Real| {
+            let d = most + t.off + rough + HALF * own.diagonal();
+            d * d
+        };
+        tree.nearest(own.middle(), far(most), &mut |j: usize| {
+            let u = &b.triangles[j];
+            let (p, q) = closest(&t.at, &u.at);
+            let (d, off) = (p.dist(q), t.off + u.off);
+            most = most.min(d + off);
+            if d - off <= most {
+                found.push((d - off, i, j, q));
+            }
+            far(most)
+        });
+    }
+    found.retain(|x| x.0 <= most);
+    found.sort_by(|x, y| x.0.total_cmp(&y.0));
+    (found, most)
+}
+
+impl<'a> Drawn<'a> {
+    fn new(body: &'a Body) -> Made<Drawn<'a>> {
+        let sag = DRAWN * body.bounds().diagonal();
+        let d = draw(body, sag)?;
+        let mut on: Vec<Vec<usize>> = vec![Vec::new(); d.shared];
+        for (e, line) in d.lines.iter().enumerate() {
+            for &i in &line.ids {
+                on[i].push(e);
+            }
+        }
+        let mut triangles = Vec::new();
+        for (face, skin) in d.skins.iter().enumerate() {
+            let flat = body.faces()[face].surface.is_plane();
+            for t in &skin.triangles {
+                let mut edges: Vec<usize> = Vec::new();
+                for &k in t {
+                    if let Id::Shared(i) = skin.ids[k] {
+                        edges.extend(on[i].iter().copied());
+                    }
+                }
+                edges.sort_unstable();
+                edges.dedup();
+                let exact = flat && edges.iter().all(|&e| body.edges()[e].curve.is_line());
+                triangles.push(Triangle { face, at: t.map(|k| skin.places[k]), edges, off: if exact { ZERO } else { sag } });
+            }
+        }
+        Ok(Drawn { body, regions: (0..body.faces().len()).map(|f| body.region(f)).collect(), triangles })
+    }
+
+    fn parts(&self, triangle: usize) -> Vec<Part<'_>> {
+        let t = &self.triangles[triangle];
+        let mut out = vec![Part::Face(&self.regions[t.face])];
+        out.extend(t.edges.iter().map(|&e| Part::Edge(&self.body.edges()[e])));
+        out
+    }
+}
+
+impl Part<'_> {
+    fn foot(&self, p: V3) -> Jet {
+        self.jet(match self {
+            Part::Face(r) => {
+                let q = r.surface.invert(p, None);
+                [q.x, q.y]
+            }
+            Part::Edge(e) => [e.curve.nearest(p, e.range[0], e.range[1]), ZERO],
+        })
+    }
+
+    fn jet(&self, x: [Real; 2]) -> Jet {
+        match self {
+            Part::Face(r) => {
+                let j = r.surface.patch(x[0], x[1], 2);
+                Jet { x, p: j.p, ways: vec![j.u, j.v], bends: vec![vec![j.uu, j.uv], vec![j.uv, j.vv]] }
+            }
+            Part::Edge(e) => {
+                let t = x[0].max(e.range[0]).min(e.range[1]);
+                let j = e.curve.jet(t, 2);
+                Jet { x: [t, ZERO], p: j[0], ways: vec![j[1]], bends: vec![vec![j[2]]] }
+            }
+        }
+    }
+
+    fn has(&self, p: V3, tol: Tol) -> bool {
+        match self {
+            Part::Face(r) => r.touches(p, tol.merge),
+            Part::Edge(_) => true,
+        }
+    }
+}
+
+fn settled(a: &Part, b: &Part, from: V3, tol: Tol) -> Option<Real> {
+    let mut x = a.foot(from);
+    let mut y = b.foot(x.p);
+    loop {
+        let far = x.p.dist(y.p);
+        let mut next = {
+            let x = a.foot(y.p);
+            let y = b.foot(x.p);
+            (x, y)
+        };
+        if let Some((u, v)) = leap(a, b, &x, &y) {
+            if u.p.dist(v.p) < next.0.p.dist(next.1.p) {
+                next = (u, v);
+            }
+        }
+        if !(far - next.0.p.dist(next.1.p) > numeric::tol::noise(far.max(x.p.largest()))) {
+            break;
+        }
+        (x, y) = next;
+    }
+    if a.has(x.p, tol) && b.has(y.p, tol) { Some(x.p.dist(y.p)) } else { None }
+}
+
+fn leap(a: &Part, b: &Part, x: &Jet, y: &Jet) -> Option<(Jet, Jet)> {
+    let r = x.p - y.p;
+    let m = x.ways.len();
+    let ways: Vec<V3> = x.ways.iter().copied().chain(y.ways.iter().map(|w| -*w)).collect();
+    let n = ways.len();
+    let mut h = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            let bend = if i < m && j < m {
+                r.dot(x.bends[i][j])
+            } else if i >= m && j >= m {
+                -r.dot(y.bends[i - m][j - m])
+            } else {
+                ZERO
+            };
+            h.push(ways[i].dot(ways[j]) + bend);
+        }
+    }
+    let step = dense(h, ways.iter().map(|w| -w.dot(r)).collect(), n)?;
+    let by = |x: &Jet, k: usize, n: usize| [x.x[0] + step[k], if n > 1 { x.x[1] + step[k + 1] } else { ZERO }];
+    let (u, v) = (a.jet(by(x, 0, m)), b.jet(by(y, m, n - m)));
+    if u.p.is_finite() && v.p.is_finite() { Some((u, v)) } else { None }
+}
+
+fn closest(a: &[V3; 3], b: &[V3; 3]) -> (V3, V3) {
+    let mut best = (a[0], b[0]);
+    let mut see = |p: V3, q: V3| {
+        if p.dist2(q) < best.0.dist2(best.1) {
+            best = (p, q);
+        }
+    };
+    for i in 0..3 {
+        see(a[i], on_triangle(a[i], b));
+        see(on_triangle(b[i], a), b[i]);
+        for j in 0..3 {
+            let (p, q) = between([a[i], a[(i + 1) % 3]], [b[j], b[(j + 1) % 3]]);
+            see(p, q);
+        }
+        for (on, line) in [(b, [a[i], a[(i + 1) % 3]]), (a, [b[i], b[(i + 1) % 3]])] {
+            if let Some(p) = through(line, on) {
+                see(p, p);
+            }
+        }
+    }
+    best
+}
+
+fn on_line(p: V3, [a, b]: [V3; 2]) -> V3 {
+    let d = b - a;
+    let long = d.norm2();
+    if long > 0.0 { a + d * ((p - a).dot(d) / long).max(ZERO).min(1.0) } else { a }
+}
+
+fn on_triangle(p: V3, t: &[V3; 3]) -> V3 {
+    let n = (t[1] - t[0]).cross(t[2] - t[0]);
+    let sides = [0, 1, 2].map(|k| [t[k], t[(k + 1) % 3]]);
+    if n.norm2() > 0.0 && sides.iter().all(|[a, b]| (*b - *a).cross(p - *a).dot(n) >= 0.0) {
+        return p - n * ((p - t[0]).dot(n) / n.norm2());
+    }
+    let feet = sides.map(|s| on_line(p, s));
+    let mut best = feet[0];
+    for q in feet {
+        best = if q.dist2(p) < best.dist2(p) { q } else { best };
+    }
+    best
+}
+
+/// The nearest points of two lines where neither is an end, and otherwise two points of theirs.
+fn between(a: [V3; 2], b: [V3; 2]) -> (V3, V3) {
+    let (d, e) = (a[1] - a[0], b[1] - b[0]);
+    let n = d.cross(e);
+    if n.norm2() > 0.0 {
+        let t = (b[0] - a[0]).cross(e).dot(n) / n.norm2();
+        if t >= 0.0 && t <= 1.0 {
+            let p = a[0] + d * t;
+            return (p, on_line(p, b));
+        }
+    }
+    (a[0], on_line(a[0], b))
+}
+
+fn through([a, b]: [V3; 2], t: &[V3; 3]) -> Option<V3> {
+    let n = (t[1] - t[0]).cross(t[2] - t[0]);
+    let (h, k) = ((a - t[0]).dot(n), (b - t[0]).dot(n));
+    if h * k > 0.0 || h == k {
+        return None;
+    }
+    let p = a + (b - a) * (h / (h - k));
+    let inside = (0..3).all(|k| (t[(k + 1) % 3] - t[k]).cross(p - t[k]).dot(n) >= 0.0);
+    if inside { Some(p) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use geom::{v3, Frame};
+    use make::{ball, block, cylinder, torus};
+    use numeric::ONE;
+
+    fn is(a: &Body, b: &Body, want: Real) {
+        for (x, y) in [(a, b), (b, a)] {
+            let got = gap(x, y).unwrap();
+            assert!((got - want).abs() <= (ONE + want) * 1e-9, "{got} for {want}");
+        }
+    }
+
+    #[test]
+    fn apart_and_together() {
+        let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
+        let at = |x: f64, y: f64, z: f64| f.at(f.point(Real::new(x), Real::new(y), Real::new(z)));
+        let a = block(&f, [1.0, 2.0, 3.0]).unwrap();
+        is(&a, &ball(&at(3.0, 1.0, 1.5), 0.5).unwrap(), Real::new(1.5));
+        is(&a, &ball(&at(2.0, 3.0, 1.5), 0.5).unwrap(), Real::new(2.0).sqrt() - 0.5);
+        is(&a, &ball(&at(2.0, 3.0, 4.0), 0.5).unwrap(), Real::new(3.0).sqrt() - 0.5);
+        is(&a, &ball(&at(0.5, 1.0, 1.5), 0.1).unwrap(), ZERO);
+        is(&a, &block(&at(1.0 + 1e-6, 0.5, 0.5), [1.0, 1.0, 1.0]).unwrap(), Real::new(1e-6));
+        is(&a, &block(&at(1.0, 0.5, 0.5), [1.0, 1.0, 1.0]).unwrap(), ZERO);
+        is(&a, &block(&at(0.5, 1.5, 2.5), [2.0, 2.0, 2.0]).unwrap(), ZERO);
+        let t = torus(&f, 3.0, 0.5).unwrap();
+        is(&t, &cylinder(&at(0.0, 0.0, -2.0), 1.0, 4.0).unwrap(), Real::new(1.5));
+        is(&t, &ball(&f, 1.0).unwrap(), Real::new(1.5));
+        is(&t, &ball(&at(3.0, 0.0, 2.0), 1.0).unwrap(), Real::new(0.5));
+        let near = |g: f64| ball(&at(-1.5 - g, 1.0, 1.5), 1.5).unwrap();
+        for g in [1e-3, 1e-5, 1e-7] {
+            is(&a, &near(g), Real::new(g));
+        }
+        for deep in [1e-3, 1e-5, 1e-7] {
+            is(&a, &near(-deep), ZERO);
+            is(&ball(&f, 1.0).unwrap(), &ball(&at(2.5 - deep, 0.0, 0.0), 1.5).unwrap(), ZERO);
+            is(&a, &block(&at(1.0 - deep, 0.5, 0.5), [1.0, 1.0, 1.0]).unwrap(), ZERO);
+        }
+        let across = Frame { o: f.point(-3.0, 0.0, 2.0), x: f.y, y: f.z, z: f.x };
+        is(&cylinder(&at(0.0, 0.0, -3.0), 0.5, 6.0).unwrap(), &cylinder(&across, 0.25, 6.0).unwrap(), ZERO);
+        let beside = Frame { o: f.point(-3.0, 1.0, 2.0), ..across };
+        is(&cylinder(&at(0.0, 0.0, -3.0), 0.5, 6.0).unwrap(), &cylinder(&beside, 0.25, 6.0).unwrap(), Real::new(0.25));
+    }
+}

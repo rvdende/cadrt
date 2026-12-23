@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::{Elementary, FRAC_PI_2, PI, Real, TWO, ZERO};
 use crate::{arc, circle, extrude, invalid, line, polygon, rectangle, revolve, Made, Wire};
 use brep::Body;

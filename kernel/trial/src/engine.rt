@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use brep::{Body, Made, Path, Refusal};
 use engine::{common, cut, join};
 use geom::{v2, v3, Affine, Frame, V3};
@@ -14,19 +17,13 @@ pub fn skew() -> Frame {
 pub fn made(b: Made<Body>) -> Body {
     match b {
         Ok(b) => b,
-        Err(Refusal::Invalid(why) | Refusal::Failed(why) | Refusal::Unsupported(why)) => {
-            eprintln!("REFUSED {why}");
-            panic!("refused")
-        }
+        Err(Refusal::Invalid(why) | Refusal::Failed(why) | Refusal::Unsupported(why)) => panic!("refused: {why}"),
     }
 }
 
 pub fn holds(b: Made<Body>, volume: Real) {
     let got = mass(&made(b)).volume;
-    if (got - volume).abs() > volume * 1e-8 {
-        eprintln!("VOLUME {} not {}", numeric::plain(got), numeric::plain(volume));
-        panic!("volume")
-    }
+    assert!((got - volume).abs() <= volume * 1e-8, "volume {got} not {volume}");
 }
 
 fn volume(b: &Body) -> Real {
@@ -68,16 +65,25 @@ fn standing_on_an_edge() {
 fn halves_through_the_axis() {
     let f = skew();
     let shapes = [
-        ball(&f, 2.0).unwrap(),
-        torus(&f, 1.0, 2.0).unwrap(),
-        cone(&f, 2.0, 0.0, 3.0).unwrap(),
         ball(&Frame::WORLD, 2.0).unwrap().moved(&Affine { x: V3::X, y: V3::Y * 1.5, z: V3::Z * 2.0, t: f.o }),
+        ball(&f, 2.0).unwrap(),
+        cone(&f, 2.0, 0.0, 3.0).unwrap(),
+        torus(&f, 0.5, 2.0).unwrap(),
+        torus(&f, 1.0, 2.0).unwrap(),
+        torus(&f, 1.9, 2.0).unwrap(),
+        torus(&f, 2.0, 2.0).unwrap(),
     ];
     for (i, b) in shapes.iter().enumerate() {
-        let f = if i == 3 { Frame::WORLD.at(f.o) } else { f };
-        for a in [ZERO, Real::new(0.7)] {
-            let n = f.x * a.cos() + f.y * a.sin();
-            holds(common(&[b, &half(f.o, n, 20.0)]), volume(b) / 2.0);
+        let f = if i == 0 { Frame::WORLD.at(f.o) } else { f };
+        for a in [ZERO, Real::new(0.7), PI, Real::new(4.0)] {
+            let (sin, cos) = a.sin_cos();
+            let first = half(f.o, f.x * cos + f.y * sin, 20.0);
+            holds(common(&[b, &first]), volume(b) / 2.0);
+            if i > 0 {
+                let second = half(f.o, f.y * cos - f.x * sin, 20.0);
+                holds(common(&[b, &first, &second]), volume(b) / 4.0);
+                holds(cut(b, &[&common(&[&first, &second]).unwrap()]), volume(b) * 0.75);
+            }
         }
     }
     let m = meridian(&f);
@@ -185,4 +191,61 @@ fn overlap_with_part_of_a_side() {
     let b = extrude(&on(&Frame::WORLD, l), V3::Z * 2.0).unwrap();
     let under = block(&Frame::WORLD.at(v3(-1.0, -1.0, 0.5)), [10.0, 1.0, 1.0]).unwrap();
     holds(join(&[&b, &under]), volume(&b) + 10.0);
+}
+
+/// Solids that touch along a curve and are otherwise apart: joined they are still two, and cut through where they touch, what
+/// is left of the two is what is left of each.
+#[test]
+fn solids_that_touch_along_a_curve() {
+    let f = skew();
+    let at = |x: f64, y: f64, z: f64| f.at(f.point(Real::new(x), Real::new(y), Real::new(z)));
+    let lying = |x: f64, z: f64, r: f64| cylinder(&Frame { o: f.point(Real::new(x), -3.0, Real::new(z)), x: f.z, y: f.x, z: f.y }, Real::new(r), 6.0).unwrap();
+    let post = cylinder(&at(0.0, 0.0, -2.0), 4.0, 4.0).unwrap();
+    let slab = block(&at(-5.0, -5.0, -1.0), [10.0, 10.0, 1.0]).unwrap();
+    let pairs = [
+        (torus(&f, 5.0, 1.0).unwrap(), post.clone()),
+        (torus(&f, 5.0, 1.0).unwrap(), ball(&f, 4.0).unwrap()),
+        (torus(&f, 3.0, 1.0).unwrap(), cut(&post, &[&cylinder(&at(0.0, 0.0, -3.0), 1.0, 6.0).unwrap(), &torus(&f, 3.0, 1.0).unwrap()]).unwrap()),
+        (lying(0.5, 1.0, 1.0), slab.clone()),
+        (lying(0.0, 1.0, 1.0), lying(3.0, 1.0, 2.0)),
+        (torus(&at(0.0, 0.0, 1.0), 3.0, 1.0).unwrap(), slab),
+        (cone(&at(0.0, 0.0, -2.0), 4.0, 2.0, 4.0).unwrap(), cone(&at(6.0, 0.0, -2.0), 2.0, 4.0, 4.0).unwrap()),
+    ];
+    for (k, (a, b)) in pairs.iter().enumerate() {
+        let both = made(join(&[a, b]));
+        assert!(common(&[a, b]).unwrap().is_empty(), "pair {k}");
+        holds(Ok(both.clone()), volume(a) + volume(b));
+        for turn in [0.3, 1.1, 2.0] {
+            let (sin, cos) = Real::new(turn).sin_cos();
+            let tool = block(&Frame { o: f.point(0.0, 0.0, -4.0), x: f.x * cos + f.y * sin, y: f.y * cos - f.x * sin, z: f.z }, [9.0, 9.0, 9.0]).unwrap();
+            let left = |b: &Body| volume(&made(common(&[b, &tool])));
+            holds(common(&[&both, &tool]), left(a) + left(b));
+            holds(cut(&both, &[&tool]), volume(&both) - left(a) - left(b));
+        }
+    }
+}
+
+/// A block whose bore reaches one side, extruded from a profile that touches itself and cut from a block.
+#[test]
+fn bores_that_reach_a_side() {
+    let f = skew();
+    let outline = polygon(&[v2(0.0, 0.0), v2(8.0, 0.0), v2(8.0, 6.0), v2(0.0, 6.0)]);
+    let one = extrude(&Wire::on(&f, vec![outline, circle(v2(2.0, 3.0), 2.0)]).unwrap(), f.z * 5.0).unwrap();
+    let bore = cylinder(&f.at(f.point(2.0, 3.0, -1.0)), 2.0, 7.0).unwrap();
+    let other = cut(&block(&f, [8.0, 6.0, 5.0]).unwrap(), &[&bore]).unwrap();
+    let whole = Real::new(240.0) - PI * 20.0;
+    holds(Ok(one.clone()), whole);
+    holds(Ok(other.clone()), whole);
+    holds(common(&[&one, &other]), whole);
+    holds(join(&[&one, &other]), whole);
+    assert!(cut(&one, &[&other]).unwrap().is_empty());
+    for lean in [0.0, 0.2, 0.7] {
+        let (sin, cos) = Real::new(lean).sin_cos();
+        let g = Frame { o: f.point(-2.0, -2.0, 2.0), x: f.x * cos - f.z * sin, y: f.y, z: f.z * cos + f.x * sin };
+        let tool = block(&g, [30.0, 30.0, 30.0]).unwrap();
+        let part = volume(&made(common(&[&other, &tool])));
+        holds(common(&[&one, &tool]), part);
+        holds(cut(&one, &[&tool]), whole - part);
+        holds(cut(&other, &[&tool]), whole - part);
+    }
 }

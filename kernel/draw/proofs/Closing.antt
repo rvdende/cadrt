@@ -1,0 +1,181 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Traits.Cmp use all_tied, at_most_itself, by_ordering, flipped, nat_total, then_total, total_on
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, same_elements
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsAtMost, IsSorted, IsTotalOrder, Less, Ordering, and_then, is_eq, nat_cmp
+from Rattle.draw.specs use Apart, Closed, Side, sides, turned
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], inl, inr, refl, true, ℕ, ◌&&◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.Bridge use le_prop
+from native.List use get_elem?, get_elem?-eq-none, length
+from std.List use
+    Mem, Memᴰ, Nodup, Nodup-cons, Nodup-nil, Perm, append-nil, append_assoc, eq-or-mem_of_mem-cons, map, mem-append,
+    mem-append_right, mem-cons_self, not-mem-nil
+use std.List.Memᴰ
+use std.List.Perm
+from std.HLevel use ⊥_prop
+use std.Logic.Or
+from std.Path use ap, subst, sym, ◌∙◌
+
+mod _ {A : Type 0} where
+  pub record Exact (cmp : A → A → Ordering) : Type 0 where
+    pub total : IsTotalOrder cmp
+    pub exact : (x y : A) → cmp x y ≡ Equal → x ≡ y
+
+  place : {x : A} {list : List A} → Memᴰ x list → (i : ℕ) × (get_elem? list i ≡ Some x)
+  place (Memᴰ.head same) = (0, ap Some (sym same))
+  place (Memᴰ.tail later) = let (i, at) = place later in (suc i, at)
+
+  mod _ {cmp : A → A → Ordering} where
+    rest_sorted : {x : A} {rest : List A} → IsSorted cmp (x ∷ rest) → IsSorted cmp rest
+    rest_sorted sorted i j a b lt = sorted (suc i) (suc j) a b (omega lt)
+
+    least : {x y : A} {rest : List A} → IsSorted cmp (x ∷ rest) → Mem y rest → IsAtMost cmp x y
+    least {x} {y} sorted later greater =
+        ∥∥₁_rec ⊥_prop (λ d. let (i, at) = place d in sorted 0 (suc i) x y omega refl at greater) later
+
+    first : IsTotalOrder cmp → {x y : A} {rest : List A}
+        → IsSorted cmp (x ∷ rest) → Mem y (x ∷ rest) → IsAtMost cmp x y
+    first total {x} sorted m greater =
+        Or.elim ⊥_prop (eq-or-mem_of_mem-cons m)
+          (λ same. at_most_itself total x (subst (λ z. cmp x z ≡ Greater) same greater))
+          λ later. least sorted later greater
+
+    squeezed : Exact cmp → (x y : A) → IsAtMost cmp x y → IsAtMost cmp y x → x ≡ y
+    squeezed order x y one other =
+        by_ordering (cmp x y) (λ less. absurd (other (flipped order.total less))) (order.exact x y)
+          λ greater. absurd (one greater)
+
+    pub one_order : Exact cmp → (xs ys : List A)
+        → IsSorted cmp xs → IsSorted cmp ys → Perm xs ys → xs ≡ ys
+    one_order _ [] [] _ _ _ = refl
+    one_order _ [] (y ∷ ys) _ _ p = absurd (not-mem-nil ((Perm.mem_iff p).1 mem-cons_self))
+    one_order _ (x ∷ xs) [] _ _ p = absurd (not-mem-nil ((Perm.mem_iff p).0 mem-cons_self))
+    one_order order (x ∷ xs) (y ∷ ys) one other p =
+        let same : x ≡ y =
+              squeezed order x y (first order.total one ((Perm.mem_iff p).1 mem-cons_self))
+                (first order.total other ((Perm.mem_iff p).0 mem-cons_self)) in
+        let rest : Perm xs ys = Perm.cons_inv (subst (λ z. Perm (x ∷ xs) (z ∷ ys)) (sym same) p) in
+        λ i. same i ∷ one_order order xs ys (rest_sorted one) (rest_sorted other) rest i
+
+    pub distinct : Exact cmp → (xs : List A) → IsSorted cmp xs → Apart xs → Nodup xs
+    distinct _ [] _ _ = Nodup-nil
+    distinct _ (x ∷ []) _ _ = Nodup-cons.1 (not-mem-nil, Nodup-nil)
+    distinct order (x ∷ y ∷ rest) sorted steps =
+        let apart : x ≢ y = λ same. steps 0 x refl (ap Some (sym same)) in
+        let later : IsSorted cmp (y ∷ rest) = rest_sorted {rest = y ∷ rest} sorted in
+        Nodup-cons.1
+          ((λ m. apart (squeezed order x y (least sorted mem-cons_self) (first order.total later m))),
+            distinct order (y ∷ rest) later λ i z at. steps (suc i) z at)
+
+  pub steps : (xs : List A) → Nodup xs → Apart xs
+  steps [] _ i x at _ = absurd (grind only at)
+  steps (_ ∷ []) _ zero _ _ next = absurd (grind only next)
+  steps (a ∷ b ∷ rest) once zero x at next =
+      let same : a ≡ b = grind only (at, next) in (Nodup-cons.0 once).0 ∣ Memᴰ.head same ∣₁
+  steps (_ ∷ rest) once (suc i) x at next = steps rest (Nodup-cons.0 once).1 i x at next
+
+mod _ {cmp : Side → Side → Ordering} (order : Exact cmp) (places : ℕ) (triangles : List (List ℕ))
+    (ahead back : List Side) (one : Perm (sides triangles) ahead)
+    (other : Perm (map turned (sides triangles)) back) (sorted : IsSorted cmp ahead) where
+  pub closes :
+      ((s : Side) → Mem s (sides triangles) → s.0 < places)
+      → ahead ≡ back
+      → Apart ahead
+      → Closed places triangles
+  closes inside same apart = record {
+    in_range = inside;
+    once = Perm.nodup (Perm.symm one) (distinct order ahead sorted apart);
+    paired = Perm.trans other (subst (λ l. Perm l (sides triangles)) same (Perm.symm one));
+  }
+
+  pub agrees : IsSorted cmp back → Closed places triangles → (ahead ≡ back) × Apart ahead
+  agrees sorted_back closed =
+      (one_order order ahead back sorted sorted_back
+          (Perm.trans (Perm.symm one) (Perm.trans (Perm.symm closed.paired) other)),
+        steps ahead (Perm.nodup one closed.once))
+
+pub by_pairs : Exact {A = Side} λ x y. and_then (nat_cmp x.0 y.0) (and_then (nat_cmp x.1 y.1) Equal)
+by_pairs = record {
+  total = then_total (total_on (λ s. s.0) nat_total) (then_total (total_on (λ s. s.1) nat_total) all_tied);
+  exact = λ x y e.
+      let one : x.0 ≡ y.0 = grind only e in
+      let other : x.1 ≡ y.1 = grind only e in
+      λ i. (one i, other i);
+}
+
+pub passed : (front rest all : List Side) (s : Side) (places : ℕ)
+    → front ++ s ∷ rest ≡ all
+    → ((t : Side) → Mem t front → t.0 < places)
+    → s.0 < places
+    → (more : List Side) × (more ++ rest ≡ all) × ((t : Side) → Mem t more → t.0 < places)
+passed front rest all s places whole before here =
+    (front ++ [ s ], append_assoc front [ s ] rest ∙ whole,
+      λ t m. Or.elim le_prop (mem-append.0 m) (before t) λ last.
+        Or.elim le_prop (eq-or-mem_of_mem-cons last) (λ same. subst (λ z. z.0 < places) (sym same) here)
+          λ none. absurd (not-mem-nil none))
+
+pub outside : (front rest all : List Side) (s : Side) → front ++ s ∷ rest ≡ all → Mem s all
+outside front rest all s whole = subst (Mem s) whole (mem-append_right front mem-cons_self)
+
+pub moved : {A : Type 0} {a b c d : List A} → a ≡ b → c ≡ d → Perm a c → Perm b d
+moved {b = b} {c = c} p q r = subst (Perm b) q (subst (λ l. Perm l c) p r)
+
+pub all_inside : (front rest all : List Side) (places : ℕ) (triangles : List (List ℕ))
+    → front ++ rest ≡ all
+    → rest ≡ []
+    → all ≡ sides triangles
+    → ((t : Side) → Mem t front → t.0 < places)
+    → (s : Side)
+    → Mem s (sides triangles)
+    → s.0 < places
+all_inside front rest all places triangles whole none listed inside s m =
+    let same : sides triangles ≡ front = sym (sym (append-nil front) ∙ sym (ap (λ l. front ++ l) none) ∙ whole ∙ listed) in
+    inside s (subst (Mem s) same m)
+
+abbrev pub alike : Side → Side → Bool
+alike x y = is_eq (nat_cmp x.0 y.0) && (is_eq (nat_cmp x.1 y.1) && true)
+
+pub same_place : (ahead back : List Side) (i : ℕ) (x y : Side)
+    → ahead ≡ back
+    → get_elem? ahead i ≡ Some x
+    → get_elem? back i ≡ Some y
+    → alike x y ≡ true
+same_place ahead back i x y same one other =
+    let both : x ≡ y = grind only (same, one, other) in grind only both
+
+pub not_twice : (ahead : List Side) (i : ℕ) (x y : Side)
+    → Apart ahead
+    → 0 < i
+    → get_elem? ahead i ≡ Some x
+    → get_elem? ahead (i - 1) ≡ Some y
+    → alike x y ≢ true
+not_twice _ zero _ _ _ least _ _ _ = omega least
+not_twice ahead (suc i) x y apart _ one other same =
+    let first : x.0 ≡ y.0 = grind only same in
+    let second : x.1 ≡ y.1 = grind only same in
+    let both : x ≡ y = λ i. (first i, second i) in
+    let before : suc i - 1 ≡ i = omega in
+    apart i y (sym (ap (get_elem? ahead) before) ∙ other) (one ∙ ap Some both)
+
+pub all_same : (ahead back : List Side) (n : ℕ)
+    → length back ≡ length ahead
+    → length ahead ≤ n
+    → ((j : ℕ) → j < n → get_elem? ahead j ≡ get_elem? back j)
+    → ahead ≡ back
+all_same ahead back n long all each = same_elements ahead back λ i.
+    let cases : (i < n) ⊎ (n ≤ i) = omega in
+    elim cases [
+      | inl lt ↦ each i lt
+      | inr ge ↦ get_elem?-eq-none ahead omega ∙ sym (get_elem?-eq-none back omega)
+    ]
+
+pub all_apart : (ahead : List Side) (n : ℕ)
+    → length ahead ≤ n
+    → ((j : ℕ) (s : Side) → j + 1 < n → get_elem? ahead j ≡ Some s → get_elem? ahead (j + 1) ≢ Some s)
+    → Apart ahead
+all_apart ahead n all each i s at next =
+    let inside = at_bound ahead (suc i) next in
+    let step : i + 1 ≡ suc i = omega in
+    each i s (omega (inside, all)) at (ap (get_elem? ahead) step ∙ next)

@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Closing
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.draw.crate.needs use
+    mesh-impl-Mesh-new-invariant_of-result-goal, mesh-impl-Mesh-new-loop-s-preserved-goal,
+    mesh-impl-Mesh-new-prove-goal, mesh-impl-Mesh-new-returns-then-eq-goal, mesh-impl-Mesh-new-returns-then-s-len-goal
+from Rattle.draw.crate.proofs.Closing use
+    agrees, all_apart, all_inside, all_same, by_pairs, closes, moved, not_twice, outside, passed, same_place
+from native.List use get_elem?
+from RattleGenerated.Prelude use Some, false, inl, inr, length, refl, true, ◌-◌, ◌≤◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌
+from Rattle.core.specs.Traits.Cmp use IsSorted
+from Rattle.draw.specs use sides, turned
+from std.List use Mem, append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub mesh-impl-Mesh-new-loop-s-preserved {𝓁} : mesh-impl-Mesh-new-loop-s-preserved-goal {𝓁}
+mesh-impl-Mesh-new-loop-s-preserved known =
+    let (front, whole, before) = known.loop-s.invariant in
+    let next = (rw known.in-Some.is at known.next.ensures.value).lower in
+    passed front known.borrow-next.new known.sides-ahead.result known.in-Some.field-0.now
+      (length known.args.places) (rw next at whole) before omega
+
+pub mesh-impl-Mesh-new-returns-then-s-len {𝓁} : mesh-impl-Mesh-new-returns-then-s-len-goal {𝓁}
+mesh-impl-Mesh-new-returns-then-s-len known closed =
+    let (front, whole, _) = known.loop-s.invariant in
+    let next = (rw known.in-Some.is at known.next.ensures.value).lower in
+    let here = outside front known.borrow-next.new known.sides-ahead.result known.in-Some.field-0.now
+          (rw next at whole) in
+    let listed = known.sides-ahead.ensures.value ∙ ap sides known.deref.ensures.value in
+    let inside = closed.in_range known.in-Some.field-0.now (subst (Mem known.in-Some.field-0.now) listed here) in
+    omega (inside, known.len.ensures.value, known.if-s-len.is)
+
+pub mesh-impl-Mesh-new-prove {𝓁} : mesh-impl-Mesh-new-prove-goal {𝓁}
+mesh-impl-Mesh-new-prove known =
+    let (front, whole, before) = known.loop-s.invariant in
+    let none = (rw known.in-None.is at known.next.ensures.value).lower in
+    let places = length known.args.places in
+    let triangles = known.args.triangles in
+    let listed = known.sides-ahead.ensures.value ∙ ap sides known.deref.ensures.value in
+    let backs = known.turned-back.ensures.value ∙ ap (map turned) (known.deref-2.ensures.value ∙ listed) in
+    let one = moved (known.deref_mut.ensures.before ∙ listed) known.deref_mut.ensures.after known.sort.ensures.permutes in
+    let other = moved (known.deref_mut-2.ensures.before ∙ backs) known.deref_mut-2.ensures.after known.sort-2.ensures.permutes in
+    let sorted = subst (IsSorted _) known.deref_mut.ensures.after known.sort.ensures.sorts.0 in
+    let sorted-2 = subst (IsSorted _) known.deref_mut-2.ensures.after known.sort-2.ensures.sorts.0 in
+    let inside = all_inside front known.loop-s.s-iterator known.sides-ahead.result places triangles whole none.0 listed before in
+    (agrees by_pairs places triangles _ _ one other sorted sorted-2,
+      λ found. closes by_pairs places triangles _ _ one other sorted inside found.0 found.1)
+
+pub mesh-impl-Mesh-new-returns-then-eq {𝓁} : mesh-impl-Mesh-new-returns-then-eq-goal {𝓁}
+mesh-impl-Mesh-new-returns-then-eq known closed =
+    let (agree, apart) = known.prove.0 closed in
+    let i = known.loop-i.i in
+    elim known.after-if-not-eq-2.branch [
+      | inl way ↦
+        let one = known.element-value in
+        let other = known.element-value-2 in
+        let here = subst (λ l. get_elem? l i ≡ Some one.value) known.deref-3.ensures.value one.is in
+        let there = subst (λ l. get_elem? l i ≡ Some other.value) known.deref-4.ensures.value other.is in
+        let clash : false ≡ true =
+              sym way.if-not-eq.is ∙ known.eq.ensures.value
+              ∙ same_place _ _ i one.value other.value agree here there in
+        cc only clash
+      | inr way ↦
+        let one = way.element-value-3 in
+        let other = way.element-value-4 in
+        let here = subst (λ l. get_elem? l i ≡ Some one.value) way.deref-then-i-gt0.ensures.value one.is in
+        let there =
+              subst (λ l. get_elem? l (i - 1) ≡ Some other.value) way.deref-then-i-gt0-2.ensures.value other.is in
+        not_twice _ i one.value other.value apart way.if-i-gt0.is here there
+          (sym way.eq-then-i-gt0.ensures.value ∙ way.if-eq.is)
+    ]
+
+pub mesh-impl-Mesh-new-invariant_of-result {𝓁} : mesh-impl-Mesh-new-invariant_of-result-goal {𝓁}
+mesh-impl-Mesh-new-invariant_of-result known =
+    let (long, each, apart) = known.loop-i.invariant in
+    let all : length known.borrow-deref_mut.new ≤ known.loop-i.i =
+          omega (known.len-2.ensures.value, known.loop-i-test.is) in
+    record {
+      closed = known.prove.1
+          (all_same _ _ known.loop-i.i long all each, all_apart _ known.loop-i.i all apart);
+    }

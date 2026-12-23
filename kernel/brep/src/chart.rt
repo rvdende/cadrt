@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, real, whole};
 use geom::{v2, Frame, V2, V3};
 use shape::{Surface, TURN};
+use crate::region::off;
 
 #[derive(Clone, Drop)]
 pub struct Chart {
@@ -50,7 +54,10 @@ impl Chart {
                     lo = lo.min(w);
                     hi = hi.max(w);
                 }
-                let back = poles[0].is_none() && poles[1].is_some();
+                let back = match poles {
+                    [Some(a), Some(b)] => b - hi < lo - a,
+                    _ => poles[0].is_none() && poles[1].is_some(),
+                };
                 let core = if poles == [None, None] { ONE } else { ZERO };
                 let (lo, hi) = (poles[0].unwrap_or(lo), poles[1].unwrap_or(hi));
                 let (lo, hi, sign) = if back { (-hi, -lo, -ONE) } else { (lo, hi, ONE) };
@@ -90,7 +97,8 @@ impl Chart {
             Kind::Ring { turn, out, lo, hi, core, .. } => {
                 let unit = units(&self.surface);
                 let t = x.y.atan2(x.x) / TURN;
-                let w = lo + (x.norm() - core) * (hi - lo);
+                let far = x.norm() - core;
+                let w = lo + if self.closed { far.min(ONE) } else { far } * (hi - lo);
                 let det = turn[0] * out[1] - turn[1] * out[0];
                 let a = (t * out[1] - w * turn[1]) / det;
                 let b = (w * turn[0] - t * out[0]) / det;
@@ -109,6 +117,53 @@ impl Chart {
     /// Whether the rings lie about a pole.
     pub fn middle(&self) -> bool {
         matches!(self.kind, Kind::Ring { core, .. } if core == 0.0)
+    }
+
+    /// The parameters within a stray of the ways through the chart that go round a region, by their stretches. `held` says
+    /// whether the region has the chart's middle, where that is a pole, and its rim. A direction that closes may go on past
+    /// its end. Nothing where the region has it all.
+    pub fn reach(&self, ways: &[Vec<(V2, V2, Real)>], held: [bool; 2]) -> Option<[[Real; 2]; 2]> {
+        let with = |r: [Real; 2], x: Real, stray: Real| [r[0].min(x - stray), r[1].max(x + stray)];
+        let (mut p, mut q) = ([INFINITY, -INFINITY], [INFINITY, -INFINITY]);
+        let Kind::Ring { turn, out, lo, hi, core, cyclic } = self.kind else {
+            for &(a, b, stray) in ways.iter().flatten() {
+                p = with(with(p, a.x, stray), b.x, stray);
+                q = with(with(q, a.y, stray), b.y, stray);
+            }
+            return Some([p, q]);
+        };
+        if cyclic && (held[1] || ways.iter().flatten().any(|(a, b, _)| (a.norm() - b.norm()).abs() > HALF)) {
+            return None;
+        }
+        let mut round = held != [false; 2];
+        for way in ways {
+            let Some(&(first, ..)) = way.first() else { continue };
+            let mut at = first.y.atan2(first.x) / TURN;
+            if p[0] <= p[1] {
+                at -= (at - p[0]).round();
+            }
+            let start = at;
+            for &(a, b, stray) in way {
+                let near = off(v2(0.0, 0.0), a, b) - stray;
+                q = with(with(q, near, ZERO), a.norm().max(b.norm()), stray);
+                round = round || !(near > 0.0);
+                let to = at + a.cross(b).atan2(a.dot(b)) / TURN;
+                // An arc is no longer than π/2 of its sine.
+                p = with(with(p, at, stray / near / 4.0), to, stray / near / 4.0);
+                at = to;
+            }
+            round = round || (at - start).abs() > HALF;
+        }
+        if round || p[1] - p[0] >= 1.0 {
+            p = [ZERO, ONE];
+        }
+        let far = [if held[0] { ZERO } else { q[0].max(core) }, if held[1] { core + 1.0 } else { q[1].min(core + 1.0) }];
+        let w = far.map(|r| lo + (r - core) * (hi - lo));
+        let det = turn[0] * out[1] - turn[1] * out[0];
+        let unit = units(&self.surface);
+        let of = |t: Real, w: Real| [(t * out[1] - w * turn[1]) / det * unit[0], (w * turn[0] - t * out[0]) / det * unit[1]];
+        let corners = [of(p[0], w[0]), of(p[1], w[0]), of(p[0], w[1]), of(p[1], w[1])];
+        Some([0, 1].map(|k| corners.iter().fold([INFINITY, -INFINITY], |r, c| with(r, c[k], ZERO))))
     }
 
     pub fn holds(&self, x: V2) -> bool {

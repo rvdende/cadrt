@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::{Elementary, HALF, Real};
 use crate::points::Points;
 use crate::sweep::pairs;
@@ -68,6 +71,10 @@ impl Piece {
 
     pub fn bounds(&self) -> Bounds {
         self.curve.bounds(self.range[0], self.range[1])
+    }
+
+    pub fn off(&self, p: V3) -> Real {
+        self.curve.point(self.curve.nearest(p, self.range[0], self.range[1])).dist(p)
     }
 
     pub fn path(&self, along: bool) -> Path {
@@ -164,7 +171,7 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
         if along {
             lines[e].inside.push(f);
             for v in lines[e].ends {
-                if meets(&regions[f], points.all[v], merge) {
+                if regions[f].touches(points.all[v], merge) {
                     on[f].insert(v);
                 }
             }
@@ -305,7 +312,7 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
                     continue;
                 }
                 let x = pieces[r.piece].mid();
-                let here = cut.region.surface.off(x, None) <= merge && cut.region.has(x) == Side::In;
+                let here = cut.region.lies(x, merge) == Side::In;
                 if here && cut.region.nearest_edge(x).map_or(true, |e| e.0 > merge) {
                     bound.insert(r.piece);
                     cut.inner.push(r.piece);
@@ -318,7 +325,7 @@ pub fn arrange(c: &Candidates, s: &Search) -> Arrangement {
 
 fn strike(l: &Line, r: &Region, within: &Bounds, places: &[V3], s: &Search) -> (Vec<V3>, bool) {
     let h = hits(&l.curve, l.range, &Field::of(&r.surface), within, s);
-    (settled(l, &h, places, &|x| meets(r, x, s.tol.merge), s.tol.merge), !h.along.is_empty())
+    (settled(l, &h, places, &|x| r.touches(x, s.tol.merge), s.tol.merge), !h.along.is_empty())
 }
 
 /// Where a curve meets what `on` tells of. Where it touches that for a stretch, a corner drawn in the stretch is the place.
@@ -333,10 +340,6 @@ fn settled(l: &Line, h: &Hits, places: &[V3], on: &dyn Fn(V3) -> bool, merge: Re
         places.iter().copied().filter(|&p| here(p)).min_by(|p, q| p.dist(x).total_cmp(&q.dist(x))).unwrap_or(x)
     };
     h.at.iter().zip(&h.over).map(place).filter(|&x| on(x)).collect()
-}
-
-fn meets(r: &Region, x: V3, merge: Real) -> bool {
-    r.surface.off(x, None) <= merge && (r.has(x) != Side::Out || r.nearest_edge(x).is_some_and(|e| e.0 <= merge))
 }
 
 fn number(p: Piece, pieces: &mut Vec<Piece>, known: &mut HashMap<[usize; 2], Vec<usize>>, merge: Real) -> Run {

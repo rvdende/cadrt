@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::border::{fine, thread, Change, Thread};
+use crate::cloth::{pair, Id};
+use crate::mesh::Mesh;
+use crate::skin::{skin, Skin};
+use brep::{Body, Made, Refusal, Region};
+use geom::V3;
+use numeric::{Elementary, Real, HALF, INFINITY};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Drop)]
+pub struct Drawing {
+    pub skins: Vec<Skin>,
+    pub lines: Vec<Line>,
+    pub(crate) shared: usize,
+}
+
+#[derive(Drop)]
+pub struct Line {
+    pub places: Vec<V3>,
+    pub(crate) ids: Vec<usize>,
+    pub faces: [usize; 2],
+    /// The least and the greatest turn from one face's normal to the other's, more than nothing where the edge stands out.
+    pub turns: Option<[Real; 2]>,
+}
+
+pub fn draw(body: &Body, sag: Real) -> Made<Drawing> {
+    let merge = body.tol().merge;
+    let sag = sag.max(merge);
+    let regions: Vec<Region> = (0..body.faces().len()).map(|f| body.region(f)).collect();
+    let sides = body.sides();
+    let mut shared = body.vertices().to_vec();
+    let mut threads: Vec<Thread> = Vec::new();
+    let mut taken: HashSet<[usize; 2]> = HashSet::new();
+    for (i, e) in body.edges().iter().enumerate() {
+        let tips = sides[i].iter().flat_map(|&f| regions[f].chart.surface.tips());
+        let mut at = fine(body, i, sag, merge, &tips.collect::<Vec<V3>>());
+        if at.len() == 2 && taken.contains(&pair(e.ends[0], e.ends[1])) {
+            at.insert(1, HALF * (at[0] + at[1]));
+        }
+        let t = thread(at, e.ends, &e.curve, &mut shared);
+        taken.extend(t.ids.windows(2).map(|w| pair(w[0], w[1])));
+        threads.push(t);
+    }
+    let mut skins: Vec<Option<Skin>> = regions.iter().map(|_| None).collect();
+    let mut todo: Vec<usize> = (0..regions.len()).collect();
+    while !todo.is_empty() {
+        let mut changes: Vec<Change> = Vec::new();
+        for &f in &todo {
+            for side in skins[f].take().iter().flat_map(|s| s.inner.iter()) {
+                taken.remove(side);
+            }
+            match skin(body, f, &regions[f], &threads, &shared, [sag, merge], &taken) {
+                Ok(s) => {
+                    taken.extend(s.inner.iter().copied());
+                    skins[f] = Some(s);
+                }
+                Err(new) => {
+                    if new.is_empty() {
+                        return Err(Refusal::Failed(format!("a face too narrow to draw, about {}", brep::place(regions[f].surface.point(regions[f].inner())))));
+                    }
+                    changes.extend(new);
+                }
+            }
+        }
+        let some = !changes.is_empty();
+        let mut again = vec![false; regions.len()];
+        for change in changes {
+            let edges = match change {
+                Change::Cut(edge, t) => {
+                    let x = body.edges()[edge].curve.point(t);
+                    let of = &mut threads[edge];
+                    let k = of.at.partition_point(|&a| a < t);
+                    if k == 0 || k == of.at.len() || shared[of.ids[k - 1]].dist(x).min(shared[of.ids[k]].dist(x)) <= merge {
+                        continue;
+                    }
+                    taken.remove(&pair(of.ids[k - 1], of.ids[k]));
+                    taken.extend([pair(of.ids[k - 1], shared.len()), pair(shared.len(), of.ids[k])]);
+                    of.at.insert(k, t);
+                    of.ids.insert(k, shared.len());
+                    shared.push(x);
+                    vec![edge]
+                }
+                Change::Join([i, j]) => {
+                    let (keep, gone) = (i.min(j), i.max(j));
+                    let edges: Vec<usize> = (0..threads.len()).filter(|&e| threads[e].ids.contains(&gone)).collect();
+                    for &e in &edges {
+                        let sides = |ids: &[usize]| ids.windows(2).filter(|w| w.contains(&gone) || w.contains(&keep)).map(|w| pair(w[0], w[1])).collect::<Vec<[usize; 2]>>();
+                        for side in sides(&threads[e].ids) {
+                            taken.remove(&side);
+                        }
+                        for id in threads[e].ids.iter_mut().filter(|id| **id == gone) {
+                            *id = keep;
+                        }
+                        taken.extend(sides(&threads[e].ids));
+                    }
+                    edges
+                }
+            };
+            for f in edges.into_iter().flat_map(|e| sides[e]) {
+                again[f] = true;
+            }
+        }
+        todo = (0..again.len()).filter(|&f| again[f]).collect();
+        if some && todo.is_empty() {
+            return Err(Refusal::Failed("edges too near each other to draw".to_string()));
+        }
+    }
+    let lines = lines(body, &regions, &threads, &shared);
+    Ok(Drawing { skins: skins.into_iter().flatten().collect(), lines, shared: shared.len() })
+}
+
+fn lines(body: &Body, regions: &[Region], threads: &[Thread], shared: &[V3]) -> Vec<Line> {
+    let mut uses: Vec<Vec<[usize; 3]>> = vec![Vec::new(); threads.len()];
+    for (f, face) in body.faces().iter().enumerate() {
+        for (i, l) in face.loops.iter().enumerate() {
+            for (j, u) in l.iter().enumerate() {
+                uses[u.edge].push([f, i, j]);
+            }
+        }
+    }
+    let line = |(t, u): (&Thread, &Vec<[usize; 3]>)| {
+        let [a, b] = [u[0], u[1]];
+        let normal = |[f, i, j]: [usize; 3], t: Real| {
+            let r = &regions[f];
+            let n = r.chart.surface.normal(r.along(i, j, t));
+            if r.flip { -n } else { n }
+        };
+        let turn = |&t: &Real| {
+            let (m, n) = (normal(a, t), normal(b, t));
+            m.cross(n).dot(regions[a[0]].loops[a[1]][a[2]].heading(t)).atan2(m.dot(n))
+        };
+        let (lo, hi) = t.at.iter().map(turn).fold((INFINITY, -INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        Line { places: t.ids.iter().map(|&i| shared[i]).collect(), ids: t.ids.clone(), faces: [a[0], b[0]], turns: if a[0] == b[0] { None } else { Some([lo, hi]) } }
+    };
+    threads.iter().zip(&uses).map(line).collect()
+}
+
+impl Drawing {
+    pub fn mesh(&self) -> Made<Mesh> {
+        let mut number: HashMap<(usize, Id), usize> = HashMap::new();
+        let mut places = Vec::new();
+        let mut triangles = Vec::new();
+        for (f, s) in self.skins.iter().enumerate() {
+            for t in &s.triangles {
+                triangles.push(t.map(|k| {
+                    let key = match s.ids[k] {
+                        Id::Shared(i) => (self.skins.len(), Id::Shared(i)),
+                        own => (f, own),
+                    };
+                    *number.entry(key).or_insert_with(|| {
+                        places.push(s.places[k]);
+                        places.len() - 1
+                    })
+                }));
+            }
+        }
+        Mesh::new(places, triangles).map_err(|_| Refusal::Failed("the triangles do not close".to_string()))
+    }
+}

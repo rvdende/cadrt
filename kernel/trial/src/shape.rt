@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use geom::{v2, v3, Frame, V3};
+
+#![dialect(Rust)]
+
+use geom::{v2, v3, Affine, Frame, V3};
+use make::ball;
 use nurbs::{lift, BCurve, BSurface};
-use numeric::{Elementary, ONE, PI, Real, TWO, ZERO, real};
+use numeric::{Elementary, HALF, ONE, PI, Real, TWO, ZERO, lerp, real};
 use shape::{Curve, Surface, TURN};
 
 fn bezier(p: &[V3]) -> BCurve {
@@ -13,7 +17,7 @@ fn nearest_on_an_ellipse() {
     let (a, b) = (Real::new(10.0), ONE);
     let c = Curve::Ellipse { f: Frame::WORLD, a, b };
     let dense = |p: V3, lo: Real, hi: Real| {
-        (0..20001).map(|i| c.point(lo + (hi - lo) * real(i) / 20000.0).dist(p)).fold(p.dist(c.point(lo)), |a, b| a.min(b))
+        (0..20001).map(|i| c.point(lerp(lo, hi, real(i) / 20000.0)).dist(p)).fold(p.dist(c.point(lo)), |a, b| a.min(b))
     };
     let places = [v3(5.0, 0.0, 0.0), v3(0.0, 0.0, 0.0), v3(-3.0, 0.2, 0.0), v3(0.0, 4.0, 0.0), v3(11.0, 0.0, 0.0), v3(8.0, -0.4, 0.0)];
     for p in places {
@@ -77,4 +81,65 @@ fn curves_with_a_full_break_written_alike() {
     let [x, _] = c.alike(&d);
     assert!(x.points.iter().all(|h| h[0].is_finite()));
     assert!(x.point(0.25).dist(v3(0.5, 0.0, 0.0)) < 1e-12);
+}
+
+/// The box of a face and its window of parameters hold it all.
+#[test]
+fn boxes_and_windows_of_faces() {
+    let f = crate::engine::skew();
+    let upright = Frame { o: f.o, x: f.x, y: f.z, z: -f.y };
+    let ring = |a: Real| make::revolve(&make::Wire::on(&upright, vec![make::circle(v2(6.0, 0.5), 1.5)]).unwrap(), &f, a).unwrap();
+    let apple = make::torus(&f, 1.0, 3.0).unwrap();
+    let tall = make::cylinder(&f.at(f.point(0.0, 0.0, -4.0)), 3.0, 8.0).unwrap();
+    let pin = make::cone(&f.at(f.point(0.0, 0.0, -4.0)), 4.0, 0.0, 8.0).unwrap();
+    let long = Affine { x: V3::X + f.x * (f.x.x * 0.25), y: V3::Y + f.x * (f.x.y * 0.25), z: V3::Z + f.x * (f.x.z * 0.25), t: f.x * -(f.o.dot(f.x) * 0.25) };
+    let whole = [ball(&f, 3.0).unwrap(), apple, tall, pin, ring(5.0), ring(TURN)];
+    let mut dice: u64 = 1;
+    let mut roll = || {
+        dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        real::<u64>(dice >> 40) / real::<u64>(1 << 23) - 1.0
+    };
+    for (n, b) in whole.iter().enumerate() {
+        for k in 0..12 {
+            let b = if k % 2 == 0 { b.clone() } else { b.moved(&long) };
+            let far = if n < 4 { Real::new(3.0) } else { Real::new(6.0) };
+            let o = f.o + v3(roll(), roll(), roll()) * far;
+            let size = [roll(), roll(), roll()].map(|x| (x + 1.0) * far + 0.01);
+            let tool = make::block(&Frame::toward(o, v3(roll(), roll(), roll()).unit(), v3(roll(), roll(), roll())), size).unwrap();
+            let part = if k % 4 < 2 { engine::common(&[&b, &tool]) } else { engine::cut(&b, &[&tool]) }.unwrap();
+            let merge = part.tol().merge;
+            for i in 0..part.faces().len() {
+                let r = part.region(i);
+                let (all, (u, v), on) = (r.bounds().grow(merge), r.window(), &r.chart.surface);
+                let mid = v2(HALF * (u[0] + u[1]), HALF * (v[0] + v[1]));
+                let mut own = r.loops.iter().flatten().fold(geom::Bounds::EMPTY, |a, p| a.join(&p.bounds()));
+                let ranges = match on {
+                    Surface::Spline(s) => [s.range(0), s.range(1)],
+                    s => {
+                        let [lo, hi] = s.poles();
+                        let across = s.periods()[1].filter(|_| lo.is_none()).map_or([lo.unwrap_or(-far * 3.0), hi.unwrap_or(far * 3.0)], |p| [ZERO, p]);
+                        [s.periods()[0].map_or(across, |p| [ZERO, p]), across]
+                    }
+                };
+                for j in 0..31 * 31 {
+                    let q = v2(lerp(ranges[0][0], ranges[0][1], real(j % 31) / 30.0), lerp(ranges[1][0], ranges[1][1], real(j / 31) / 30.0));
+                    let p = on.point(q);
+                    if r.side(r.chart.of(q)) == brep::Side::In {
+                        own = own.with(p);
+                        let x = r.surface.invert(p, Some(mid));
+                        let within = |x: Real, r: [Real; 2]| r[0] - 1e-9 <= x && x <= r[1] + 1e-9;
+                        assert!(within(x.x, u) && within(x.y, v), "shape {n} cut {k} face {i}: {x:?} is not in {u:?} {v:?}");
+                    }
+                }
+                assert!(all.has(own.lo) && all.has(own.hi), "shape {n} cut {k} face {i}: {own:?} is not in {all:?}");
+            }
+        }
+    }
+    let shaved = make::block(&f.at(f.point(-9.0, -9.0, Real::new(3.0) - 1e-6)), [18.0, 18.0, 1.0]).unwrap();
+    let lens = engine::common(&[&ball(&f, 3.0).unwrap().moved(&long), &shaved]).unwrap();
+    for i in 0..lens.faces().len() {
+        let r = lens.region(i);
+        let edges = r.loops.iter().flatten().fold(geom::Bounds::EMPTY, |a, p| a.join(&p.bounds()));
+        assert!(r.bounds().diagonal() <= edges.diagonal() * 1.5, "{:?} for {edges:?}", r.bounds());
+    }
 }

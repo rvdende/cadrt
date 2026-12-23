@@ -4,8 +4,8 @@ package(default_visibility = ["//visibility:public"])
 
 rattle_library(
     name = "brep",
+    const_eval = True,
     test_deps = ["//kernel/nurbs"],
-    proved = False,
     deps = [
         "//kernel/numeric",
         "//kernel/geom",

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, INFINITY, ONE, PI, Real, TWO, ZERO, real, whole};
+
+#![dialect(Rust)]
+
+use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, INFINITY, ONE, PI, Real, TWO, ZERO, lerp, real, whole};
 use crate::{near, spline, wrap, Strand, TURN};
 use geom::{Affine, Bounds, Frame, V3};
 use nurbs::{lift, BCurve, Jet, H};
@@ -43,6 +46,18 @@ impl Curve {
             return d.unit();
         }
         if t < HALF * (a + b) { c.between(t, b).leaves() } else { c.between(a, t).arrives() }
+    }
+
+    pub fn keeps_to(&self, way: V3, a: Real, b: Real) -> bool {
+        let near = |d: V3| d.dot(way) >= d.norm() * way.norm() * HALF.sqrt();
+        match self {
+            Curve::Line { d, .. } => near(*d),
+            Curve::Circle { .. } | Curve::Ellipse { .. } => b - a <= PI && near(self.tangent(a)) && near(self.tangent(b)),
+            Curve::Spline(c) => c.between(a, b).points.windows(2).all(|w| {
+                let (p, q) = (nurbs::drop(w[0]), nurbs::drop(w[1]));
+                numeric::negligible(p.dist(q), p.largest().max(q.largest())) || near(q - p)
+            }),
+        }
     }
 
     pub fn period(&self) -> Option<Real> {
@@ -142,7 +157,7 @@ impl Curve {
     pub fn sample(&self, a: Real, b: Real, sag: Real) -> Vec<Real> {
         let even = |n: Real| {
             let n: usize = whole(n.ceil().max(1.0));
-            (0..n + 1).map(|i| if i == n { b } else { a + (b - a) * real(i) / real(n) }).collect()
+            (0..n + 1).map(|i| lerp(a, b, real(i) / real(n))).collect()
         };
         match self {
             Curve::Line { .. } => vec![a, b],

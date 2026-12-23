@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, Real, ZERO, real};
+
+#![dialect(Rust)]
+
+use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, Real, ZERO, lerp, real};
 use crate::trace::{End, Jet, Pair};
 use crate::{flat, hits, levels, planes, Field, Search};
 use brep::{Path, Region, Side};
@@ -133,7 +136,7 @@ pub fn traced<'a>(
     s: &Search,
     out: &mut Sections,
 ) {
-    let near = |x: V3| near_in(a, x, s) && b.map_or(true, |b| near_in(b, x, s));
+    let near = |x: V3| a.touches(x, s.tol.merge) && b.map_or(true, |b| b.touches(x, s.tol.merge));
     let apart = onward.is_none();
     let shared = if apart { overlaps(a, &field(), &within, s) } else { Vec::new() };
     let theirs = b.filter(|_| apart).map_or(Vec::new(), |b| rims(&b.surface, &overlaps(b, &Field::of(&a.surface), &within, s)));
@@ -348,7 +351,7 @@ fn flat_pair(a: &Region, b: &Region, within: &Bounds, s: &Search) -> Option<Vec<
             // second or on the other half of that. Two conics in a plane that share five points are one: we look at more.
             let mut on = 0;
             for k in 0..2 * PLACES {
-                let x = c.point(lo + (hi - lo) * (real(k) + 0.5) / real(2 * PLACES));
+                let x = c.point(lerp(lo, hi, (real(k) + 0.5) / real(2 * PLACES)));
                 if a.off(x, None) <= s.tol.fit {
                     if b.off(x, None) <= s.tol.fit {
                         on += 1;
@@ -381,23 +384,19 @@ fn crossings(c: &Curve, d: &Curve, a: &Region, b: Option<&Region>, points: &mut 
     for t in hits(c, r, &Field::of(&p), &c.bounds(r[0], r[1]), s).at {
         let x = c.point(t);
         let on = d.point(d.nearest_whole(x)).dist(x) <= s.tol.merge;
-        if on && near_in(a, x, s) && b.map_or(true, |b| near_in(b, x, s)) && !points.iter().any(|&p| s.same(p, x)) {
+        if on && a.touches(x, s.tol.merge) && b.map_or(true, |b| b.touches(x, s.tol.merge)) && !points.iter().any(|&p| s.same(p, x)) {
             points.push(x);
         }
     }
 }
 
 fn inside(r: &Region, x: V3, s: &Search) -> bool {
-    r.has(x) == Side::In && r.nearest_edge(x).map_or(true, |e| e.0 > s.tol.merge)
-}
-
-pub fn near_in(r: &Region, x: V3, s: &Search) -> bool {
-    (r.has(x) != Side::Out && r.surface.off(x, None) <= s.tol.merge) || r.nearest_edge(x).is_some_and(|e| e.0 <= s.tol.merge)
+    r.lies(x, s.tol.merge) == Side::In && r.nearest_edge(x).map_or(true, |e| e.0 > s.tol.merge)
 }
 
 pub fn cut(c: &Curve, a: &Region, b: Option<&Region>, points: &mut Vec<V3>, s: &Search, out: &mut Vec<Arc>) {
     let mut on: Vec<(Real, usize)> = Vec::new();
-    let near = |x: V3| near_in(a, x, s) && b.map_or(true, |b| near_in(b, x, s));
+    let near = |x: V3| a.touches(x, s.tol.merge) && b.map_or(true, |b| b.touches(x, s.tol.merge));
     let within = |x: V3| inside(a, x, s) && b.map_or(true, |b| inside(b, x, s));
     for x in tips(a, b) {
         let on = c.point(c.nearest_whole(x)).dist(x) <= s.tol.merge;
@@ -484,8 +483,8 @@ fn starts(a: &Region, field: &Field, within: &Bounds, shared: &[[Span; 2]], s: &
         }
         let other = [v, u][way];
         let patch = match way {
-            0 => a.surface.to_spline([u[0], u[0] + Real::new(0.25) * (u[1] - u[0])], other).iso(1, u[0]),
-            _ => a.surface.to_spline(other, [v[0], v[0] + Real::new(0.25) * (v[1] - v[0])]).iso(0, v[0]),
+            0 => a.surface.to_spline([u[0], lerp(u[0], u[1], Real::new(0.25))], other).iso(1, u[0]),
+            _ => a.surface.to_spline(other, [v[0], lerp(v[0], v[1], Real::new(0.25))]).iso(0, v[0]),
         };
         let line = Curve::spline(patch);
         let Some(r) = line.range() else { continue };

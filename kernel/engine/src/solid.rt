@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, ONE, Real, real};
+
+#![dialect(Rust)]
+
+use numeric::{Elementary, HALF, ONE, Real, ZERO, real};
 use brep::{Body, Region, Side};
 use geom::{Bounds, V3};
 use meet::{hits, Field, Search};
@@ -40,12 +43,7 @@ impl Solid {
     pub fn touching(&self, p: V3) -> Vec<usize> {
         let merge = self.search.tol.merge;
         (0..self.regions.len())
-            .filter(|&i| {
-                let r = &self.regions[i];
-                self.boxes[i].has(p)
-                    && r.surface.off(p, None) <= merge
-                    && (r.has(p) == Side::In || r.nearest_edge(p).is_some_and(|e| e.0 <= merge))
-            })
+            .filter(|&i| self.boxes[i].has(p) && self.regions[i].touches(p, merge))
             .collect()
     }
 
@@ -104,7 +102,7 @@ impl Solid {
                 }
                 let x = line.point(t);
                 let edge = r.nearest_edge(x).is_some_and(|e| e.0 <= merge);
-                if !edge && r.has(x) != Side::In {
+                if !edge && r.lies(x, merge) != Side::In {
                     continue;
                 }
                 let slope = self.normal(i, x).dot(d);
@@ -119,6 +117,37 @@ impl Solid {
             Some((_, says)) => says.map(Some),
             None => Some(None),
         }
+    }
+
+    /// How far along a ray, from nearest to farthest, it meets the faces, and where a stretch along one starts and ends.
+    pub fn met(&self, o: V3, d: V3) -> Vec<Real> {
+        let far = self.bounds.join(&Bounds::of(&[o])).diagonal();
+        let line = Curve::Line { o, d };
+        let inv = geom::v3(ONE / d.x, ONE / d.y, ONE / d.z);
+        let mut out = Vec::new();
+        for (r, b) in self.regions.iter().zip(&self.boxes) {
+            if b.hit(o, inv) {
+                let h = hits(&line, [ZERO, far], &Field::of(&r.surface), b, &self.search);
+                let all = h.at.into_iter().chain(h.along.into_iter().flatten());
+                out.extend(all.filter(|&t| r.touches(line.point(t), self.search.tol.merge)));
+            }
+        }
+        out.sort_by(|a, b| a.total_cmp(b));
+        out
+    }
+
+    /// Whether a ray passes through what is inside, and not only along faces.
+    pub fn hides(&self, p: V3, d: V3) -> Option<bool> {
+        let mut from = ZERO;
+        for t in self.met(p, d) {
+            if t - from > self.search.tol.merge {
+                if self.place(p + d * (HALF * (from + t)))? == Place::In {
+                    return Some(true);
+                }
+                from = t;
+            }
+        }
+        Some(false)
     }
 
     /// Whether going from a point of the boundary along `d`, which is along none of the faces there, leads inside. In a face,

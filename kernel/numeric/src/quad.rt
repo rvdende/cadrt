@@ -46,6 +46,7 @@ fn legendre(n: usize, x: Real) -> (Real, Real) {
 
 #[cfg(test)]
 mod tests {
+    #![dialect(Rust)]
     use super::*;
 
     #[test]

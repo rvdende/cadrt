@@ -4,18 +4,6 @@ package(default_visibility = ["//visibility:public"])
 
 rattle_library(
     name = "numeric",
-    # These still have open goals: indices in bounds, and sums of indices that don't overflow.
-    unproved = [
-        "cheb",
-        "roots",
-        "solve",
-    ],
-    unproved_tests = [
-        "cheb-tests",
-        "quad-tests",
-        "roots-tests",
-        "solve-tests",
-    ],
     deps = ["@rattle//library/std"],
 )
 

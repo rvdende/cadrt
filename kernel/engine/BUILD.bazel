@@ -4,7 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 rattle_library(
     name = "engine",
-    proved = False,
+    const_eval = True,
     test_deps = [
         "//kernel/make",
         "//kernel/measure",

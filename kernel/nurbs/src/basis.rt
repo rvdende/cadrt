@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+#![dialect(Rust)]
+
 use numeric::{ONE, Real, ZERO, real};
 
 /// The highest degree that can be evaluated, the highest that exchange files are known to hold (25) and some more.

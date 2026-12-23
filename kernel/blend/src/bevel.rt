@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, real};
+
+#![dialect(Rust)]
+
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, lerp, real};
 use crate::crease::{chained, onward, Creases};
 use crate::patch::{beyond, both, changed, contact, edge, either, Wall};
 use brep::{Body, Edge, Face, Made, Parts, Refusal, Use};
@@ -88,7 +91,7 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
     if !bevels.iter().all(shaped) {
         return Err(Refusal::Invalid("a bevel that is no part of an edge, or no conic".to_string()));
     }
-    let parts = Parts { vertices: body.vertices().to_vec(), edges: body.edges().to_vec(), faces: body.faces().to_vec() };
+    let parts = Parts::from(body);
     let near = Near::new(&parts, vec![true; parts.faces.len()], [ZERO, ZERO], false, false);
     let reach = bevels.iter().fold(ZERO, |a, b| b.width.iter().fold(a, |a, w| a.max(w.reach() * spread(&near, b.edge, *w))));
     let edges: Vec<usize> = bevels.iter().map(|b| b.edge).collect();
@@ -565,7 +568,7 @@ fn part(e: &Edge, s: Real, merge: Real) -> Real {
         return if s <= 0.0 { lo } else { hi };
     }
     let long = e.curve.length(lo, hi) * s;
-    let mut t = lo + (hi - lo) * s;
+    let mut t = lerp(lo, hi, s);
     let mut last = INFINITY;
     loop {
         let step = (e.curve.length(lo, t) - long) / e.curve.jet(t, 1)[1].norm();

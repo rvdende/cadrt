@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use geom::{Affine, Bounds, Twist, V3};
 use make::{Drive, Screw};
 use numeric::{ONE, Real, Tol, ZERO};

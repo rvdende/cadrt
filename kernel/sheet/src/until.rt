@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::{HALF, Real, Tol, ZERO};
 use crate::{flat, invalid};
 use brep::{Body, Made, Parts, Refusal, Region, Side};
@@ -30,7 +33,7 @@ pub fn up_to(w: &Wire, toward: &Toward, stop: &Stop) -> Made<Body> {
     match stop {
         Stop::Next(bodies) => {
             let b = join(bodies)?;
-            sheet.add(&b.parts(&(0..b.faces().len()).collect::<Vec<usize>>()));
+            sheet.add(&Parts::from(&b));
         }
         Stop::Face(b, i) => {
             let Some(f) = b.faces().get(*i) else { return invalid("no such face") };
@@ -81,7 +84,7 @@ fn until(w: &Wire, way: &Screw, stop: &Parts) -> Made<Body> {
                 let far = c.length(range[0], t);
                 let x = c.point(t);
                 let edge = r.nearest_edge(x).is_some_and(|e| e.0 <= tol.merge);
-                if far <= tol.merge || !edge && r.has(x) != Side::In {
+                if far <= tol.merge || !edge && r.lies(x, tol.merge) != Side::In {
                     continue;
                 }
                 // Where the sheet is on the region itself it stops nothing yet.
@@ -119,7 +122,7 @@ fn until(w: &Wire, way: &Screw, stop: &Parts) -> Made<Body> {
     for i in 0..body.faces().len() {
         let r = body.region(i);
         let p = r.surface.point(r.inner());
-        let on = |g: usize| (0..regions.len()).any(|k| group[k] == g && regions[k].surface.off(p, None) <= tol.merge && regions[k].has(p) == Side::In);
+        let on = |g: usize| (0..regions.len()).any(|k| group[k] == g && regions[k].lies(p, tol.merge) == Side::In);
         let goes = body.faces()[i].normal(p).dot(twist.at(p)) / rate;
         let turns = || meet::slips(&r, &twist, rate, &mut Vec::new(), &s).arcs.iter().any(|a| r.has(a.curve.point(HALF * (a.range[0] + a.range[1]))) == Side::In);
         if !on(0) && goes.abs() * bounds.diagonal() > tol.merge && (goes < 0.0 || !on(2) || turns()) {

@@ -8,7 +8,7 @@ mod patch;
 mod round;
 
 pub use bevel::{bevel, Bevel, Section, Width};
-pub use round::fillet;
+pub use round::{fillet, Crossing};
 
 #[cfg(test)]
 mod tests;

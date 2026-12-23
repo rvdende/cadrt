@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, HALF, INFINITY, ONE, PART, Real, ZERO};
+
+#![dialect(Rust)]
+
+use numeric::{Elementary, HALF, INFINITY, ONE, PART, Real, ZERO, lerp};
 use crate::arrange::{Cut, Piece, Run};
 use brep::{Made, Path, Refusal, Region, Side};
 use geom::V3;
@@ -59,7 +62,6 @@ pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], poin
 /// that is at most. No two cross before their next vertex, so the order is the same at any distance that every curve
 /// passes only once: while it keeps within an eighth of a turn of how it sets out, it only goes farther off.
 fn reach(runs: &[Run], pieces: &[Piece]) -> (HashMap<usize, Real>, HashMap<(usize, usize), Real>) {
-    let rule = numeric::cheb::Rule::new();
     let mut out: HashMap<usize, Real> = HashMap::new();
     let mut last: HashMap<(usize, usize), Real> = HashMap::new();
     for r in runs {
@@ -69,18 +71,14 @@ fn reach(runs: &[Run], pieces: &[Piece]) -> (HashMap<usize, Real>, HashMap<(usiz
                 continue;
             }
             let a = p.range[end];
-            let from = p.curve.tangent(a) * if end == 0 { ONE } else { -ONE };
+            let way = p.curve.tangent(a);
             let mut b = HALF * (p.range[0] + p.range[1]);
-            let keeps = |b: Real| {
-                let scale = p.curve.point(b).dist(p.curve.point(a)) * PART;
-                let ahead = |s: Real| {
-                    let d = p.curve.jet(a + (b - a) * s, 1)[1] * (b - a);
-                    d.dot(from) - d.norm() * HALF.sqrt()
-                };
-                p.curve.is_line() || rule.within([ZERO, ONE], [-scale, INFINITY], scale, &ahead)
-            };
-            while b != a && !keeps(b) {
-                b = HALF * (a + b);
+            while !p.curve.keeps_to(way, a.min(b), a.max(b)) {
+                let mid = HALF * (a + b);
+                if mid == a || mid == b {
+                    break;
+                }
+                b = mid;
             }
             last.insert((r.piece, end), b);
             let far = p.curve.point(b).dist(p.curve.point(a));
@@ -94,18 +92,18 @@ fn reach(runs: &[Run], pieces: &[Piece]) -> (HashMap<usize, Real>, HashMap<(usiz
 fn beside(p: &Piece, end: usize, last: Real, far: Real) -> V3 {
     let o = p.curve.point(p.range[end]);
     let (a, b) = (p.range[end], last);
-    let f = |s: Real| p.curve.point(a + (b - a) * s).dist(o) - far;
+    let f = |s: Real| p.curve.point(lerp(a, b, s)).dist(o) - far;
     if f(1.0) <= 0.0 {
         return p.curve.point(b);
     }
-    p.curve.point(a + (b - a) * numeric::roots::between(&f, 0.0, 1.0))
+    p.curve.point(lerp(a, b, numeric::roots::between(&f, 0.0, 1.0)))
 }
 
 pub fn paths(loops: &[Vec<Run>], pieces: &[Piece]) -> Vec<Vec<Path>> {
     loops.iter().map(|l| l.iter().map(|r| pieces[r.piece].path(r.along)).collect()).collect()
 }
 
-pub fn split(f: &Cut, pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Vec<Run>>>> {
+pub fn split(f: &Cut, pieces: &[Piece], points: &[V3], merge: Real) -> Made<Vec<Vec<Vec<Run>>>> {
     if f.inner.is_empty() {
         return Ok(vec![f.loops.clone()]);
     }
@@ -123,7 +121,17 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Vec<Run>>
     let mut regions: Vec<Vec<usize>> = outer.into_iter().map(|i| vec![i]).collect();
     let holds = |o: usize, i: usize| {
         let own = |r: &Run| loops[o].contains(r) || loops[o].contains(&r.back());
-        loops[i].iter().find(|r| !own(r)).is_some_and(|r| all.around(o, pieces[r.piece].mid()) == Some(ONE))
+        let off = |x: V3| loops[o].iter().all(|r| pieces[r.piece].off(x) > merge);
+        loops[i].iter().find(|r| !own(r)).is_some_and(|r| {
+            // It may touch the other loop, in the middle of a stretch too, but does not run along it.
+            let p = &pieces[r.piece];
+            let (mut at, mut part) = (p.mid(), HALF);
+            while !off(at) && p.curve.point(lerp(p.range[0], p.range[1], part)).dist(p.curve.point(p.range[0])) > merge {
+                part *= HALF;
+                at = p.curve.point(lerp(p.range[0], p.range[1], part));
+            }
+            all.around(o, at) == Some(ONE)
+        })
     };
     let innermost = |regions: &[Vec<usize>], of: &dyn Fn(usize) -> bool| {
         (0..regions.len()).filter(|&k| of(regions[k][0])).reduce(|a, b| if holds(regions[a][0], regions[b][0]) { b } else { a })
@@ -148,8 +156,4 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Vec<Run>>
         }
     }
     Ok(regions.into_iter().map(|r| r.into_iter().map(|i| loops[i].clone()).collect()).collect())
-}
-
-pub fn alike(a: &Region, b: &Region, inner: V3, merge: Real) -> bool {
-    b.surface.off(inner, None) <= merge && b.has(inner) == Side::In && a.loops.len() == b.loops.len()
 }

@@ -1,0 +1,14 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.serve.crate.needs use main-needs
+from Rattle.std.specs.Lemmas.Claims use only_own
+from std.Path use refl
+
+pub main {𝓁} : main-needs {𝓁}
+main = record {
+  serve-requires = λ _. record { plain = tt; io = ((refl, refl), refl) };
+  serve-always = λ _ _ serving. serving;
+  returns = λ known _ ends. rw (only_own ends) record { plain = tt; io = known.serve.ensures.io };
+}

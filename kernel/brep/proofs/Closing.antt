@@ -1,0 +1,245 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+from Prim.Native.Nat use suc, zero
+from Rattle.brep.specs use Closed, Each, Ends, HasEnds, Leads, Loop, Round, arrives, back, ends, joined, leaves, loops, times
+from Rattle.brep.types use body-Edge as Edge, body-Face as Face, body-Use as Use
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, not, refl, true, ℕ, ◌+◌, ◌&&◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, get_or, get_or-eq_default, get_or-replicate, get_or-set-ne, get_or-set_same, length, length-map, length-replicate, length-set, replicate, set
+from std.List use append-nil, append_assoc, map, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub bit : Bool → ℕ
+bit b = cond b 1 0
+
+abbrev pub Marked : List Bool → List Bool → Loop → Loop → Type 0
+Marked ahead behind rest all = (edge : ℕ)
+    → (times edge true all ≡ bit (get_or ahead edge false) + times edge true rest)
+    × (times edge false all ≡ bit (get_or behind edge false) + times edge false rest)
+
+unmarked_at : (n i : ℕ) → get_or (replicate n false) i false ≡ false
+unmarked_at n i =
+    let cases : (i < n) ⊎ (n ≤ i) = omega in
+    elim cases [
+      | inl lt ↦ get_or-replicate false false n lt
+      | inr ge ↦ get_or-eq_default (replicate n false) false (rw (length-replicate n false) ge)
+    ]
+
+pub unmarked : (n : ℕ) (all : Loop) → Marked (replicate n false) (replicate n false) all all
+unmarked n all edge = (rw (unmarked_at n edge) omega, rw (unmarked_at n edge) omega)
+
+set_at : (marks : List Bool) (i j : ℕ) → i < length marks
+    → get_or (set marks i true) j false ≡ cond (eqb i j) true (get_or marks j false)
+set_at marks i j lt =
+    let cases : (i ≡ j) ⊎ (i ≢ j) = omega in
+    elim cases [
+      | inl same ↦ grind (get_or-set_same marks i true false lt)
+      | inr other ↦ grind (get_or-set-ne marks i j true false other)
+    ]
+
+pub mark_ahead : (ahead behind : List Bool) (u : Use) (rest all : Loop)
+    → u.along ≡ true → u.edge < length ahead → get_or ahead u.edge false ≡ false
+    → Marked ahead behind (u ∷ rest) all → Marked (set ahead u.edge true) behind rest all
+mark_ahead ahead behind u rest all along lt free marked edge =
+    let split : (u.edge ≡ edge) ⊎ (u.edge ≢ edge) = omega in
+    grind (set_at ahead u.edge edge lt, marked edge)
+
+pub mark_behind : (ahead behind : List Bool) (u : Use) (rest all : Loop)
+    → u.along ≡ false → u.edge < length behind → get_or behind u.edge false ≡ false
+    → Marked ahead behind (u ∷ rest) all → Marked ahead (set behind u.edge true) rest all
+mark_behind ahead behind u rest all along lt free marked edge =
+    let split : (u.edge ≡ edge) ⊎ (u.edge ≢ edge) = omega in
+    grind (set_at behind u.edge edge lt, marked edge)
+
+pub times-append : (edge : ℕ) (along : Bool) (one other : Loop)
+    → times edge along (one ++ other) ≡ times edge along one + times edge along other
+times-append _ _ [] _ = omega
+times-append edge along (u ∷ rest) other = omega (times-append edge along rest other)
+
+pub twice_ahead : (ahead behind : List Bool) (u : Use) (rest all : Loop)
+    → u.along ≡ true → get_or ahead u.edge false ≡ true
+    → Marked ahead behind (u ∷ rest) all → times u.edge true all ≢ 1
+twice_ahead ahead behind u rest all along taken marked once = grind (marked u.edge)
+
+pub twice_behind : (ahead behind : List Bool) (u : Use) (rest all : Loop)
+    → u.along ≡ false → get_or behind u.edge false ≡ true
+    → Marked ahead behind (u ∷ rest) all → times u.edge false all ≢ 1
+twice_behind ahead behind u rest all along taken marked once = grind (marked u.edge)
+
+pub all_marked : (ahead behind : List Bool) (all : Loop) → Marked ahead behind [] all
+    → (edge : ℕ) → get_or ahead edge false ≡ true → get_or behind edge false ≡ true
+    → (along : Bool) → times edge along all ≡ 1
+all_marked ahead behind all marked edge one other true = grind (marked edge)
+all_marked ahead behind all marked edge one other false = grind (marked edge)
+
+pub ahead_unmarked : (ahead behind : List Bool) (all : Loop) → Marked ahead behind [] all
+    → (edge : ℕ) → get_or ahead edge false ≡ false → times edge true all ≢ 1
+ahead_unmarked ahead behind all marked edge none once = grind (marked edge)
+
+pub behind_unmarked : (ahead behind : List Bool) (all : Loop) → Marked ahead behind [] all
+    → (edge : ℕ) → get_or behind edge false ≡ false → times edge false all ≢ 1
+behind_unmarked ahead behind all marked edge none once = grind (marked edge)
+
+same : {A : Type 0} {x y : A} → Some x ≡ Some y → x ≡ y
+same is = cc
+
+pub ends_at : (edges : List Edge) (i : ℕ) (e : Edge) → get_elem? edges i ≡ Some e → get_elem? (ends edges) i ≡ Some e.ends
+ends_at [] i e is = absurd cc
+ends_at (x ∷ edges) zero e is = ap (λ x. Some x.ends) (same is)
+ends_at (x ∷ edges) (suc i) e is = ends_at edges i e is
+
+pub no_ends : (edges : List Edge) (i : ℕ) (e : Ends) → ¬ (i < length edges) → get_elem? (ends edges) i ≢ Some e
+no_ends edges i e past is = past (rw (length-map edges λ e. e.ends) at (at_bound (ends edges) i is))
+
+comes_back : (edges : List Ends) (u : Use) (rest : Loop) (first : Use) (e : Ends)
+    → u ≡ first → get_elem? edges u.edge ≡ Some e
+    → (vertex : ℕ) → Leads edges vertex (u ∷ rest) vertex
+    → Leads edges (leaves e first.along) (u ∷ rest) (leaves e first.along)
+comes_back edges u rest first e one here vertex (d, there, from, more) =
+    let one_edge : d ≡ e = same (sym there ∙ here) in
+    let vertex_is : vertex ≡ leaves e first.along = sym from ∙ rw (one_edge, one) refl in
+    subst (λ v. Leads edges v (u ∷ rest) v) vertex_is (d, there, from, more)
+
+pub sets_out : (edges : List Ends) (uses : Loop) (first : Use) (e : Ends)
+    → get_elem? uses 0 ≡ Some first → get_elem? edges first.edge ≡ Some e
+    → (Leads edges (leaves e first.along) uses (leaves e first.along) → Round edges uses)
+    × (Round edges uses → Leads edges (leaves e first.along) uses (leaves e first.along))
+sets_out edges [] first e is at = absurd cc
+sets_out edges (u ∷ rest) first e is at =
+    let one : u ≡ first = same is in
+    let here : get_elem? edges u.edge ≡ Some e = rw one at in
+    (λ leads. ((λ none. absurd cc), leaves e first.along, leads),
+      λ round. comes_back edges u rest first e one here round.1 round.2)
+
+pub starts_nowhere : (edges : List Edge) (uses : Loop) (first : Use)
+    → get_elem? uses 0 ≡ Some first → ¬ (first.edge < length edges) → ¬ Round (ends edges) uses
+starts_nowhere edges [] first is past round = absurd cc
+starts_nowhere edges (u ∷ rest) first is past (_, _, leads) =
+    let one : u ≡ first = same is in no_ends edges first.edge leads.0 past (rw one at leads.1)
+
+pub goes_nowhere : (edges : List Edge) (here : ℕ) (u : Use) (rest : Loop) (there : ℕ)
+    → ¬ (u.edge < length edges) → ¬ Leads (ends edges) here (u ∷ rest) there
+goes_nowhere edges here u rest there past (d, at, _, _) = no_ends edges u.edge d past at
+
+pub goes_on : (edges : List Ends) (here : ℕ) (u : Use) (rest : Loop) (there : ℕ) (e : Ends)
+    → get_elem? edges u.edge ≡ Some e → leaves e u.along ≡ here
+    → Leads edges (arrives e u.along) rest there → Leads edges here (u ∷ rest) there
+goes_on edges here u rest there e at from more = (e, at, from, more)
+
+pub went_on : (edges : List Ends) (here : ℕ) (u : Use) (rest : Loop) (there : ℕ) (e : Ends)
+    → get_elem? edges u.edge ≡ Some e → Leads edges here (u ∷ rest) there
+    → (leaves e u.along ≡ here) × Leads edges (arrives e u.along) rest there
+went_on edges here u rest there e at (d, there_is, from, more) =
+    let one : d ≡ e = same (sym there_is ∙ at) in (rw one at from, rw one at more)
+
+pub within : (edges : List Edge) (here : ℕ) (uses : Loop) (there : ℕ)
+    → Leads (ends edges) here uses there → Each (λ u. u.edge < length edges) uses
+within edges here [] there _ = tt
+within edges here (u ∷ rest) there (e, at, _, more) =
+    (rw (length-map edges λ e. e.ends) at (at_bound (ends edges) u.edge at), within edges (arrives e u.along) rest there more)
+
+ends-length : (edges : List Edge) → length (ends edges) ≡ length edges
+ends-length edges = length-map edges λ e. e.ends
+
+pub record Checked (vertices : ℕ) (edges : List Edge) (faces : List Face) (ahead behind : List Bool) (next : Loop) (rest : List Loop) : Type 0 where
+  pub has_ends : Each (HasEnds vertices) (ends edges)
+  pub one : length ahead ≡ length edges
+  pub other : length behind ≡ length edges
+  pub round : Each (Round (ends edges)) rest → Each (Round (ends edges)) (joined (loops faces))
+  pub was_round : Each (Round (ends edges)) (joined (loops faces)) → Each (Round (ends edges)) rest
+  pub inside : Each (λ u. u.edge < length edges) next
+  pub marked : Marked ahead behind (next ++ joined rest) (joined (joined (loops faces)))
+
+mod _ (vertices : ℕ) (edges : List Edge) (faces : List Face) where
+  pub begun : Each (HasEnds vertices) (ends edges)
+      → Checked vertices edges faces (replicate (length edges) false) (replicate (length edges) false) [] (joined (loops faces))
+  begun has = record {
+    has_ends = has;
+    one = length-replicate (length edges) false;
+    other = length-replicate (length edges) false;
+    round = λ all. all;
+    was_round = λ all. all;
+    inside = tt;
+    marked = unmarked (length edges) (joined (joined (loops faces)));
+  }
+
+  pub enters : (ahead behind : List Bool) (l : Loop) (rest : List Loop) → Round (ends edges) l
+      → Checked vertices edges faces ahead behind [] (l ∷ rest) → Checked vertices edges faces ahead behind l rest
+  enters ahead behind l rest is_round c = record {
+    has_ends = c.has_ends;
+    one = c.one;
+    other = c.other;
+    round = λ more. c.round (is_round, more);
+    was_round = λ all. (c.was_round all).1;
+    inside = within edges is_round.1 l is_round.1 is_round.2;
+    marked = c.marked;
+  }
+
+  pub uses_ahead : (ahead behind : List Bool) (u : Use) (next : Loop) (rest : List Loop)
+      → u.along ≡ true → get_or ahead u.edge false ≡ false
+      → Checked vertices edges faces ahead behind (u ∷ next) rest
+      → Checked vertices edges faces (set ahead u.edge true) behind next rest
+  uses_ahead ahead behind u next rest along free c = record {
+    has_ends = c.has_ends;
+    one = length-set ahead u.edge true ∙ c.one;
+    other = c.other;
+    round = c.round;
+    was_round = c.was_round;
+    inside = c.inside.1;
+    marked = mark_ahead ahead behind u (next ++ joined rest) (joined (joined (loops faces))) along (rw c.one c.inside.0) free c.marked;
+  }
+
+  pub uses_behind : (ahead behind : List Bool) (u : Use) (next : Loop) (rest : List Loop)
+      → u.along ≡ false → get_or behind u.edge false ≡ false
+      → Checked vertices edges faces ahead behind (u ∷ next) rest
+      → Checked vertices edges faces ahead (set behind u.edge true) next rest
+  uses_behind ahead behind u next rest along free c = record {
+    has_ends = c.has_ends;
+    one = c.one;
+    other = length-set behind u.edge true ∙ c.other;
+    round = c.round;
+    was_round = c.was_round;
+    inside = c.inside.1;
+    marked = mark_behind ahead behind u (next ++ joined rest) (joined (joined (loops faces))) along (rw c.other c.inside.0) free c.marked;
+  }
+
+  pub not_round : (ahead behind : List Bool) (l : Loop) (rest : List Loop) → ¬ Round (ends edges) l
+      → Checked vertices edges faces ahead behind [] (l ∷ rest) → ¬ Closed vertices (ends edges) (loops faces)
+  not_round ahead behind l rest broken c closed = broken (c.was_round closed.round).0
+
+  pub used_ahead : (ahead behind : List Bool) (u : Use) (next : Loop) (rest : List Loop)
+      → u.along ≡ true → get_or ahead u.edge false ≡ true
+      → Checked vertices edges faces ahead behind (u ∷ next) rest → ¬ Closed vertices (ends edges) (loops faces)
+  used_ahead ahead behind u next rest along taken c closed =
+      twice_ahead ahead behind u (next ++ joined rest) (joined (joined (loops faces))) along taken c.marked
+        (closed.once u.edge (rw (ends-length edges) c.inside.0) true)
+
+  pub used_behind : (ahead behind : List Bool) (u : Use) (next : Loop) (rest : List Loop)
+      → u.along ≡ false → get_or behind u.edge false ≡ true
+      → Checked vertices edges faces ahead behind (u ∷ next) rest → ¬ Closed vertices (ends edges) (loops faces)
+  used_behind ahead behind u next rest along taken c closed =
+      twice_behind ahead behind u (next ++ joined rest) (joined (joined (loops faces))) along taken c.marked
+        (closed.once u.edge (rw (ends-length edges) c.inside.0) false)
+
+  pub unused_ahead : (ahead behind : List Bool) → Checked vertices edges faces ahead behind [] []
+      → (edge : ℕ) → edge < length edges → get_or ahead edge false ≡ false → ¬ Closed vertices (ends edges) (loops faces)
+  unused_ahead ahead behind c edge lt none closed =
+      ahead_unmarked ahead behind (joined (joined (loops faces))) c.marked edge none
+        (closed.once edge (rw (ends-length edges) lt) true)
+
+  pub unused_behind : (ahead behind : List Bool) → Checked vertices edges faces ahead behind [] []
+      → (edge : ℕ) → edge < length edges → get_or behind edge false ≡ false → ¬ Closed vertices (ends edges) (loops faces)
+  unused_behind ahead behind c edge lt none closed =
+      behind_unmarked ahead behind (joined (joined (loops faces))) c.marked edge none
+        (closed.once edge (rw (ends-length edges) lt) false)
+
+  pub finished : (ahead behind : List Bool) → Checked vertices edges faces ahead behind [] []
+      → ((edge : ℕ) → edge < length edges → (get_or ahead edge false ≡ true) × (get_or behind edge false ≡ true))
+      → Closed vertices (ends edges) (loops faces)
+  finished ahead behind c all = record {
+    has_ends = c.has_ends;
+    round = c.round tt;
+    once = λ edge lt along. let both = all edge (rw (ends-length edges) at lt) in
+        all_marked ahead behind (joined (joined (loops faces))) c.marked edge both.0 both.1 along;
+  }

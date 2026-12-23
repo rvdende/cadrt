@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO};
-use crate::region::{Path, Region, Side};
-use crate::Parts;
-use geom::{Affine, Bounds, V3};
-use numeric::Tol;
-use shape::{Curve, Surface};
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Feature {
-    Face(usize),
-    Edge(usize),
-}
+use numeric::Real;
+use geom::V3;
+use shape::{Curve, Surface};
+use std::marker::Unconditional;
 
 #[derive(Clone, Drop)]
 pub struct Edge {
@@ -35,14 +28,12 @@ pub struct Face {
 }
 
 /// A bounded solid, in any number of pieces and with any voids, by its boundary. No faces at all is the empty one.
-///
-/// [`Body::new`] is the only way to make one, so every value is closed: each loop runs end to end, and each edge is
-/// used twice, once each way.
 #[derive(Clone, Drop)]
 pub struct Body {
     vertices: Vec<V3>,
     edges: Vec<Edge>,
     faces: Vec<Face>,
+    ghost closed: { specs.Closed (length vertices) (specs.ends edges) (specs.loops faces) },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,36 +44,33 @@ pub enum Fault {
 }
 
 impl Edge {
-    pub fn at(&self, t: Real) -> V3 {
-        self.curve.point(t)
-    }
-
-    pub fn mid_point(&self) -> V3 {
-        self.at(self.mid())
-    }
-
-    pub fn mid(&self) -> Real {
-        HALF * (self.range[0] + self.range[1])
-    }
-
-    pub fn bounds(&self) -> Bounds {
-        self.curve.bounds(self.range[0], self.range[1])
-    }
-
-    pub fn end(&self, along: bool, which: usize) -> usize {
+    pub fn end(&self, along: bool, which: usize) -> usize
+        requires { which < 2 }
+        ensures { result ≡ specs.end self.now.ends along which }
+    {
         self.ends[if along { which } else { 1 - which }]
-    }
-
-    pub fn length(&self) -> Real {
-        self.curve.length(self.range[0], self.range[1])
     }
 }
 
-impl Face {
-    pub fn normal(&self, p: V3) -> V3 {
-        let n = self.surface.normal(self.surface.invert(p, None));
-        if self.flip { -n } else { n }
+fn follow(edges: &[Edge], uses: &[Use], face: usize) -> Result<(), Fault>
+    ensures round { result ≡ Ok tt → specs.Round (specs.ends edges.now) uses.now }
+    ensures open { result ≢ Ok tt → ¬ specs.Round (specs.ends edges.now) uses.now }
+{
+    let Some(first) = uses.first() else { return Err(Fault::Open { face }) };
+    let Some(e) = edges.get(first.edge) else { return Err(Fault::Missing) };
+    let start = e.end(first.along, 0);
+    let mut at = start;
+    for u in uses {
+        let Some(e) = edges.get(u.edge) else { return Err(Fault::Missing) };
+        if e.end(u.along, 0) != at {
+            return Err(Fault::Open { face });
+        }
+        at = e.end(u.along, 1);
     }
+    if at != start {
+        return Err(Fault::Open { face });
+    }
+    Ok(())
 }
 
 impl Body {
@@ -90,36 +78,78 @@ impl Body {
         Body { vertices: Vec::new(), edges: Vec::new(), faces: Vec::new() }
     }
 
-    pub fn new(vertices: Vec<V3>, edges: Vec<Edge>, faces: Vec<Face>) -> Result<Body, Fault> {
+    /// The body with this boundary, if it is closed, and otherwise what is wrong with it.
+    pub fn new(vertices: Vec<V3>, edges: Vec<Edge>, faces: Vec<Face>) -> Result<Body, Fault>
+        ensures {
+            elim result [
+              | Ok b ↦ (b.vertices ≡ vertices) × (b.edges ≡ edges) × (b.faces ≡ faces)
+              | Err _ ↦ ¬ specs.Closed (length vertices) (specs.ends edges) (specs.loops faces)
+            ]
+        }
+    {
         for e in &edges {
             if e.ends[0] >= vertices.len() || e.ends[1] >= vertices.len() {
                 return Err(Fault::Missing);
             }
         }
-        let mut used = vec![[0usize; 2]; edges.len()];
-        for (i, f) in faces.iter().enumerate() {
+        let mut ahead = vec![false; edges.len()];
+        let mut back = vec![false; edges.len()];
+        let mut face = 0;
+        for f in &faces {
             for l in &f.loops {
-                if l.is_empty() {
-                    return Err(Fault::Open { face: i });
-                }
-                for k in 0..l.len() {
-                    let (u, next) = (l[k], l[if k + 1 == l.len() { 0 } else { k + 1 }]);
-                    if u.edge >= edges.len() || next.edge >= edges.len() {
-                        return Err(Fault::Missing);
+                follow(&edges, l, face)?;
+                for u in l {
+                    let marks = if u.along { &mut ahead } else { &mut back };
+                    if marks[u.edge] {
+                        return Err(Fault::Unpaired { edge: u.edge });
                     }
-                    if edges[u.edge].end(u.along, 1) != edges[next.edge].end(next.along, 0) {
-                        return Err(Fault::Open { face: i });
-                    }
-                    used[u.edge][u.along as usize] += 1;
+                    marks[u.edge] = true;
                 }
             }
+            face += 1;
         }
-        for (i, n) in used.iter().enumerate() {
-            if *n != [1, 1] {
-                return Err(Fault::Unpaired { edge: i });
+        for edge in 0..edges.len() {
+            if !(ahead[edge] && back[edge]) {
+                return Err(Fault::Unpaired { edge });
             }
         }
         Ok(Body { vertices, edges, faces })
+    }
+
+    pub fn reversed(&self) -> Body {
+        let mut faces = Vec::with_capacity(self.faces.len());
+        for f in &self.faces {
+            let mut loops = Vec::with_capacity(f.loops.len());
+            for l in &f.loops {
+                loops.push(back(l));
+            }
+            faces.push(Face { surface: f.surface.clone(), flip: !f.flip, loops });
+        }
+        Body { vertices: self.vertices.clone(), edges: self.edges.clone(), faces }
+    }
+
+    /// The same boundary with other shapes for its vertices, its edges and its faces.
+    pub fn reshaped(
+        &self,
+        vertex: &(dyn Fn(V3) -> V3 + Unconditional),
+        edge: &(dyn Fn(&Edge) -> (Curve, [Real; 2]) + Unconditional),
+        face: &(dyn Fn(usize) -> (Surface, bool) + Unconditional),
+    ) -> Body {
+        let mut vertices = Vec::with_capacity(self.vertices.len());
+        for &p in &self.vertices {
+            vertices.push(vertex(p));
+        }
+        let mut edges = Vec::with_capacity(self.edges.len());
+        for e in &self.edges {
+            let (curve, range) = edge(e);
+            edges.push(Edge { curve, range, ends: e.ends });
+        }
+        let mut faces = Vec::with_capacity(self.faces.len());
+        for i in 0..self.faces.len() {
+            let (surface, flip) = face(i);
+            faces.push(Face { surface, flip, loops: self.faces[i].loops.clone() });
+        }
+        Body { vertices, edges, faces }
     }
 
     pub fn vertices(&self) -> &[V3] {
@@ -133,196 +163,14 @@ impl Body {
     pub fn faces(&self) -> &[Face] {
         &self.faces
     }
+}
 
-    pub fn is_empty(&self) -> bool {
-        self.faces.is_empty()
+fn back(l: &[Use]) -> Vec<Use>
+    ensures { result ≡ specs.back l.now }
+{
+    let mut out = Vec::with_capacity(l.len());
+    for u in l.iter().rev() {
+        out.push(Use { edge: u.edge, along: !u.along });
     }
-
-    pub fn bounds(&self) -> Bounds {
-        (0..self.faces.len()).fold(Bounds::EMPTY, |b, i| b.join(&self.region(i).bounds()))
-    }
-
-    pub fn tol(&self) -> Tol {
-        let b = self.bounds();
-        Tol::of(b.diagonal(), b.reach())
-    }
-
-    pub fn paths(&self, face: usize) -> Vec<Vec<Path>> {
-        let path = |u: &Use| {
-            let e = &self.edges[u.edge];
-            Path { curve: e.curve.clone(), range: e.range, along: u.along }
-        };
-        self.faces[face].loops.iter().map(|l| l.iter().map(path).collect()).collect()
-    }
-
-    pub fn region(&self, face: usize) -> Region {
-        let f = &self.faces[face];
-        Region::new(&f.surface, f.flip, self.paths(face))
-    }
-
-    pub fn sides(&self) -> Vec<[usize; 2]> {
-        let mut out = vec![[0, 0]; self.edges.len()];
-        for (i, f) in self.faces.iter().enumerate() {
-            for u in f.loops.iter().flatten() {
-                out[u.edge][if u.along { 0 } else { 1 }] = i;
-            }
-        }
-        out
-    }
-
-    pub fn edge_at(&self, p: V3) -> Option<usize> {
-        let off = |e: &Edge| e.at(e.curve.nearest(p, e.range[0], e.range[1])).dist(p);
-        (0..self.edges.len()).min_by(|&i, &j| off(&self.edges[i]).total_cmp(&off(&self.edges[j])))
-    }
-
-    pub fn parts(&self, faces: &[usize]) -> Parts {
-        let mut out = Parts::new();
-        let mut vertex = vec![usize::MAX; self.vertices.len()];
-        let mut edge = vec![usize::MAX; self.edges.len()];
-        for &i in faces {
-            let f = &self.faces[i];
-            let loops = f.loops.iter().map(|l| l.iter().map(|u| {
-                if edge[u.edge] == usize::MAX {
-                    let e = &self.edges[u.edge];
-                    let ends = e.ends.map(|v| {
-                        if vertex[v] == usize::MAX {
-                            vertex[v] = out.vertex(self.vertices[v]);
-                        }
-                        vertex[v]
-                    });
-                    edge[u.edge] = out.edge(e.curve.clone(), e.range, ends);
-                }
-                Use { edge: edge[u.edge], along: u.along }
-            }).collect()).collect();
-            out.face(f.surface.clone(), f.flip, loops);
-        }
-        out
-    }
-
-    pub fn nearest(&self, p: V3) -> Option<(V3, Feature)> {
-        let mut best: Option<(Real, V3, Feature)> = None;
-        for (i, e) in self.edges.iter().enumerate() {
-            let limit = best.map_or(INFINITY, |b| b.0);
-            if e.curve.bounds(e.range[0], e.range[1]).dist2(p).sqrt() >= limit {
-                continue;
-            }
-            let q = e.at(e.curve.nearest(p, e.range[0], e.range[1]));
-            if q.dist(p) < limit {
-                best = Some((q.dist(p), q, Feature::Edge(i)));
-            }
-        }
-        for i in 0..self.faces.len() {
-            let r = self.region(i);
-            let foot = r.surface.point(r.surface.invert(p, None));
-            if foot.dist(p) < best.map_or(INFINITY, |b| b.0) && r.has(foot) == Side::In {
-                best = Some((foot.dist(p), foot, Feature::Face(i)));
-            }
-        }
-        best.map(|b| (b.1, b.2))
-    }
-
-    pub fn face_at(&self, p: V3) -> Option<usize> {
-        let tol = self.tol().merge;
-        let rank = |i: usize| {
-            let r = self.region(i);
-            let q = r.surface.point(r.surface.invert(p, None));
-            let edge = r.nearest_edge(p).map_or(INFINITY, |e| e.0);
-            let inside = r.has(q) == Side::In;
-            let d = if inside { r.surface.off(p, None) } else { edge };
-            (d, if edge > tol { 0 } else { 1 })
-        };
-        let ranks: Vec<(Real, i32)> = (0..self.faces.len()).map(rank).collect();
-        (0..ranks.len()).min_by(|&i, &j| {
-            let (a, b) = (ranks[i], ranks[j]);
-            if (a.0 - b.0).abs() <= tol { a.1.cmp(&b.1) } else { a.0.total_cmp(&b.0) }
-        })
-    }
-
-    pub fn reversed(&self) -> Body {
-        let back = |l: &Vec<Use>| l.iter().rev().map(|u| Use { edge: u.edge, along: !u.along }).collect();
-        let face = |f: &Face| Face {
-            surface: f.surface.clone(),
-            flip: !f.flip,
-            loops: f.loops.iter().map(back).collect(),
-        };
-        Body { faces: self.faces.iter().map(face).collect(), ..self.clone() }
-    }
-
-    pub fn together(bodies: &[&Body]) -> Body {
-        let mut out = Body::empty();
-        for b in bodies {
-            let (nv, ne) = (out.vertices.len(), out.edges.len());
-            for &v in &b.vertices {
-                out.vertices.push(v);
-            }
-            for e in &b.edges {
-                out.edges.push(Edge { ends: e.ends.map(|v| v + nv), ..e.clone() });
-            }
-            for f in &b.faces {
-                let shift = |l: &Vec<Use>| l.iter().map(|u| Use { edge: u.edge + ne, ..*u }).collect();
-                out.faces.push(Face { loops: f.loops.iter().map(shift).collect(), ..f.clone() });
-            }
-        }
-        out
-    }
-
-    pub fn moved(&self, m: &Affine) -> Body {
-        let mirrored = m.det() < 0.0;
-        let edges = self
-            .edges
-            .iter()
-            .map(|e| {
-                let (curve, [k, shift]) = e.curve.moved(m);
-                Edge { curve, range: e.range.map(|t| t * k + shift), ends: e.ends }
-            })
-            .collect();
-        let faces = (0..self.faces.len())
-            .map(|i| {
-                let f = &self.faces[i];
-                let (u, v) = if m.similarity().is_some() || f.surface.is_plane() {
-                    ([ZERO, ONE], [ZERO, ONE])
-                } else {
-                    self.region(i).window()
-                };
-                let surface = f.surface.moved(m, u, v);
-                let region = self.region(i);
-                let q = region.inner();
-                let p = f.surface.point(q);
-                let before = f.surface.normal(q);
-                let after = surface.normal(surface.invert(m.point(p), None));
-                let turned = m.normal(before).dot(after) < 0.0;
-                let back = |l: &Vec<Use>| -> Vec<Use> {
-                    if mirrored { l.iter().rev().map(|u| Use { edge: u.edge, along: !u.along }).collect() } else { l.clone() }
-                };
-                Face { surface, flip: f.flip != turned, loops: f.loops.iter().map(back).collect() }
-            })
-            .collect();
-        Body { vertices: self.vertices.iter().map(|&p| m.point(p)).collect(), edges, faces }
-    }
-
-    pub fn shells(&self) -> Vec<Vec<usize>> {
-        let mut root: Vec<usize> = (0..self.faces.len()).collect();
-        fn find(root: &mut Vec<usize>, mut i: usize) -> usize {
-            while root[i] != i {
-                root[i] = root[root[i]];
-                i = root[i];
-            }
-            i
-        }
-        for [a, b] in self.sides() {
-            let (x, y) = (find(&mut root, a), find(&mut root, b));
-            root[x.max(y)] = x.min(y);
-        }
-        let mut out: Vec<Vec<usize>> = Vec::new();
-        let mut place = vec![usize::MAX; self.faces.len()];
-        for i in 0..self.faces.len() {
-            let r = find(&mut root, i);
-            if place[r] == usize::MAX {
-                place[r] = out.len();
-                out.push(Vec::new());
-            }
-            out[place[r]].push(i);
-        }
-        out
-    }
+    out
 }

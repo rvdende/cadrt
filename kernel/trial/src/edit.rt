@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use edit::draft;
 use geom::{v2, Frame};
 use make::{elliptic, extrude};

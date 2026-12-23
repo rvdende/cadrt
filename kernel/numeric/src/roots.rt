@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::real::{EPSILON, Elementary, HALF, MIN_POSITIVE, ONE, Real, TWO, ZERO, real};
+#![dialect(Rust)]
+
+use crate::real::{EPSILON, Elementary, HALF, MIN_POSITIVE, ONE, Real, TWO, ZERO, lerp, real};
 
 pub fn quadratic(a: Real, b: Real, c: Real) -> Vec<Real> {
     if a == 0.0 {
@@ -48,7 +50,7 @@ pub fn bernstein(c: &[Real], flat: Real) -> Vec<Real> {
         let mid = HALF * (lo + hi);
         if changes(&c) == 1 && first * last < 0.0 {
             let t = between(&|t| value(&c, t), 0.0, 1.0);
-            found.push(lo + (hi - lo) * t);
+            found.push(lerp(lo, hi, t));
             continue;
         }
         if changes(&c) == 0 && first != 0.0 && last != 0.0 && c.iter().any(|x| x.abs() > flat) && !touches(&c, flat) {
@@ -154,7 +156,7 @@ pub fn between(f: &dyn Fn(Real) -> Real, lo: Real, hi: Real) -> Real {
     let (mut c, mut fc);
     let mut t = HALF;
     loop {
-        let x = a + t * (b - a);
+        let x = lerp(a, b, t);
         let fx = f(x);
         if (fx > 0.0) == (fa > 0.0) {
             c = a;

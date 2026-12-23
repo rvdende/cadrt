@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::Real;
 use crate::{Body, Edge, Face, Fault, Path, Region, Use};
 use geom::V3;
@@ -9,6 +12,12 @@ pub struct Parts {
     pub vertices: Vec<V3>,
     pub edges: Vec<Edge>,
     pub faces: Vec<Face>,
+}
+
+impl From<&Body> for Parts {
+    fn from(b: &Body) -> Parts {
+        Parts { vertices: b.vertices().to_vec(), edges: b.edges().to_vec(), faces: b.faces().to_vec() }
+    }
 }
 
 impl Parts {

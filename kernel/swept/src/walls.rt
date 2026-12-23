@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
 use numeric::cheb::{contacts, pieces, smooth};
-use numeric::{Elementary, HALF, ONE, Real, ZERO};
+use numeric::{Elementary, HALF, ONE, Real, ZERO, lerp};
 use crate::Screw;
 use brep::{Body, Made, Parts, Path, Refusal, Use};
 use engine::{Candidates, Oracle, Solid};
@@ -237,7 +240,7 @@ impl Walls {
             let around = if m.rise == 0.0 { TURN / m.angle } else { ZERO };
             let shifts = if m.round() { vec![ZERO] } else if around == 0.0 { vec![late] } else { vec![late - around, late, late + around] };
             for late in shifts {
-                let range = [ZERO.max(-late), ONE.min(ONE - late)].map(|x| from + (to - from) * x);
+                let range = [ZERO.max(-late), ONE.min(ONE - late)].map(|x| lerp(from, to, x));
                 if range[0] < range[1] && way.length(range[0], range[1]) > tol.merge {
                     let ends = range.map(|t| self.parts.vertex(way.point(t)));
                     let e = self.way(way.clone(), range, ends, leg);

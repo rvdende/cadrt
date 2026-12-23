@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, ONE, PART, PI, Real, TWO, ZERO, real, whole};
+
+#![dialect(Rust)]
+
+use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, ONE, PART, PI, Real, TWO, ZERO, lerp, real, whole};
 use brep::{Body, Region};
 use geom::{v2, v3, Affine, V2, V3};
 use shape::{Curve, Surface, TURN};
@@ -139,63 +142,73 @@ fn face(r: &Region, size: Real, rule: &Rule) -> Sums {
         fine[k] = size.powi(powers[k]) * HALF * real(POINTS) * EPSILON;
     }
     let (tol, smooth) = (numeric::Tol::of(size, r.bounds().reach()), numeric::cheb::Rule::new());
-    let mut sum = [ZERO; N];
-    for p in r.loops.iter().flatten() {
-        let mut breaks = vec![p.range[0]];
-        match &p.curve {
-            Curve::Spline(c) => {
-                for k in c.breaks() {
-                    if k > p.range[0] && k < p.range[1] {
-                        breaks.push(k);
+    let mut all = [ZERO; N];
+    let per = [rows.a[0] / rows.unit[0], rows.a[1] / rows.unit[1]];
+    let foot = |q: V2| per[0] * q.x + per[1] * q.y;
+    let up = |q: V2| inward(s, &rows, q, &fine, rule);
+    let straight = |x: V2, y: V2| {
+        let y = r.turned(x, y);
+        let by = foot(y) - foot(x);
+        let sum = |a: Real, b: Real| {
+            let mut out = [ZERO; N];
+            for &(k, w) in &rule.nodes {
+                add(&mut out, &up(x.lerp(y, lerp(a, b, k))), by * w * (b - a));
+            }
+            [out, [ZERO; N]]
+        };
+        if by == 0.0 { [ZERO; N] } else { halved(&sum, &|_, _| None, &[ZERO, ONE], &fine) }
+    };
+    for (i, l) in r.loops.iter().enumerate() {
+        for (j, p) in l.iter().enumerate() {
+            let mut breaks = p.breaks();
+            if let Curve::Circle { .. } | Curve::Ellipse { .. } = p.curve {
+                let n = ((p.range[1] - p.range[0]) / FRAC_PI_2).ceil().max(1.0);
+                breaks = (0..whole::<usize>(n) + 1).map(|k| lerp(p.range[0], p.range[1], real(k) / n)).collect();
+            }
+            if let Surface::Spline(sheet) = s {
+                let [a, b] = [0, 1].map(|way| sheet.s.breaks(way));
+                breaks.extend(s.passes(&p.curve, p.range, [&a, &b], tol.fit, &smooth));
+                breaks.sort_by(|a, b| a.total_cmp(b));
+            }
+            let sum = |a: Real, b: Real| {
+                let mut out = [[ZERO; N]; 2];
+                let ends = [r.along(i, j, a), r.along(i, j, b)];
+                let mut left = foot(r.turned(ends[0], ends[1])) - foot(ends[0]);
+                for &(k, w) in &rule.nodes {
+                    let t = lerp(a, b, k);
+                    let x = p.curve.jet(t, 1);
+                    let q = r.along(i, j, t);
+                    let d = s.patch(q.x, q.y, 2);
+                    let off = d.p - x[0];
+                    let (e, g, h) = (d.u.norm2() + off.dot(d.uu), d.u.dot(d.v) + off.dot(d.uv), d.v.norm2() + off.dot(d.vv));
+                    let rate = numeric::solve::two(e, g, g, h, [x[1].dot(d.u), x[1].dot(d.v)]).unwrap_or([ZERO, ZERO]);
+                    let by = (per[0] * rate[0] + per[1] * rate[1]) * w * (b - a);
+                    if by != 0.0 {
+                        // Near a pole a point that is off by a rounding is off by that much more in its angle, and so is the rate.
+                        let blur = EPSILON * size * x[1].norm() * (per[0].abs() / d.u.norm2() + per[1].abs() / d.v.norm2());
+                        let column = up(q);
+                        left -= by;
+                        add(&mut out[0], &column, by);
+                        add(&mut out[1], &column.map(|x| x.abs()), blur * w * (b - a));
                     }
                 }
-            }
-            Curve::Line { .. } => {}
-            _ => {
-                let n = ((p.range[1] - p.range[0]) / FRAC_PI_2).ceil().max(1.0);
-                for i in 1..whole(n) {
-                    breaks.push(p.range[0] + (p.range[1] - p.range[0]) * real(i) / n);
+                if !numeric::negligible(left, ONE) {
+                    add(&mut out[0], &up(r.along(i, j, HALF * (a + b))), left);
                 }
-            }
+                out
+            };
+            let last = |a: Real, b: Real| {
+                let long = p.curve.point(a).dist(p.curve.point(b));
+                if long.powi(3) <= fine[0] * size { Some(straight(r.along(i, j, a), r.along(i, j, b))) } else { None }
+            };
+            add(&mut all, &halved(&sum, &last, &breaks, &fine), if p.along { -ONE } else { ONE });
         }
-        breaks.push(p.range[1]);
-        if let Surface::Spline(sheet) = s {
-            let [a, b] = [0, 1].map(|way| sheet.s.breaks(way));
-            breaks.extend(s.passes(&p.curve, p.range, [&a, &b], tol.fit, &smooth));
-            breaks.sort_by(|a, b| a.total_cmp(b));
-        }
-        let guess = std::cell::Cell::new(None);
-        let f = |t: Real| -> [Sums; 2] {
-            let j = p.curve.jet(t, 1);
-            let q = s.invert(j[0], guess.get());
-            guess.set(Some(q));
-            let d = s.patch(q.x, q.y, 1);
-            let (e, g, h) = (d.u.norm2(), d.u.dot(d.v), d.v.norm2());
-            let rate = numeric::solve::two(e, g, g, h, [j[1].dot(d.u), j[1].dot(d.v)]).unwrap_or([ZERO, ZERO]);
-            let per = [rows.a[0] / rows.unit[0], rows.a[1] / rows.unit[1]];
-            let da = per[0] * rate[0] + per[1] * rate[1];
-            if da == 0.0 {
-                return [[ZERO; N]; 2];
-            }
-            // Near a pole a point that is off by a rounding is off by that much more in its angle, and so is the rate.
-            let blur = EPSILON * size * j[1].norm() * (per[0].abs() / e + per[1].abs() / h);
-            let c = inward(s, &rows, q, &fine, rule);
-            [c.map(|x| -x * da), c.map(|x| x.abs() * blur)]
-        };
-        let part = path(&f, &breaks, &fine, rule);
-        add(&mut sum, &part, if p.along { ONE } else { -ONE });
     }
     for [x, y] in r.jumps() {
-        let f = |t: Real| {
-            let q = x.lerp(y, t);
-            let d = y - x;
-            let da = rows.a[0] * d.x / rows.unit[0] + rows.a[1] * d.y / rows.unit[1];
-            if da == 0.0 { [[ZERO; N]; 2] } else { [inward(s, &rows, q, &fine, rule).map(|x| -x * da), [ZERO; N]] }
-        };
-        add(&mut sum, &path(&f, &[0.0, 1.0], &fine, rule), 1.0);
+        add(&mut all, &straight(x, y), -ONE);
     }
     let turned = if r.flip { -ONE } else { ONE };
-    let mut out = sum.map(|x| x * turned);
+    let mut out = all.map(|x| x * turned);
     if r.base() != 0.0 {
         let mut breaks = vec![ZERO, Real::new(0.25), HALF, Real::new(0.75), ONE];
         if let Surface::Spline(sheet) = s {
@@ -204,15 +217,18 @@ fn face(r: &Region, size: Real, rule: &Rule) -> Sums {
             breaks = sheet.s.breaks(way).iter().map(|k| (k - lo) / (hi - lo)).collect();
         }
         let start = match s {
-            Surface::Spline(sheet) => {
-                let q = v2(sheet.range(0)[0], sheet.range(1)[0]);
-                rows.a[0] * q.x / unit[0] + rows.a[1] * q.y / unit[1]
-            }
+            Surface::Spline(sheet) => foot(v2(sheet.range(0)[0], sheet.range(1)[0])),
             _ => ZERO,
         };
         let sign = if rows.a[0] + rows.a[1] > 0.0 { ONE } else { -ONE };
-        let f = |t: Real| [column(s, &rows, start + sign * t, high, &fine, rule), [ZERO; N]];
-        add(&mut out, &path(&f, &breaks, &fine, rule), r.base());
+        let sum = |a: Real, b: Real| {
+            let mut out = [ZERO; N];
+            for &(k, w) in &rule.nodes {
+                add(&mut out, &column(s, &rows, start + sign * lerp(a, b, k), high, &fine, rule), w * (b - a));
+            }
+            [out, [ZERO; N]]
+        };
+        add(&mut out, &halved(&sum, &|_, _| None, &breaks, &fine), r.base());
     }
     for k in 1..N {
         out[k] *= turned;
@@ -249,7 +265,7 @@ fn column(s: &Surface, r: &Rows, a: Real, b: Real, fine: &Sums, rule: &Rule) -> 
             let angle = if r.cyclic { TURN } else { ONE };
             let n = ((b - r.low).abs() * angle / FRAC_PI_2).ceil().max(1.0);
             for i in 1..whole(n) {
-                breaks.push(r.low + (b - r.low) * real(i) / n);
+                breaks.push(lerp(r.low, b, real(i) / n));
             }
         }
         _ => {}
@@ -323,19 +339,7 @@ fn column(s: &Surface, r: &Rows, a: Real, b: Real, fine: &Sums, rule: &Rule) -> 
     out
 }
 
-/// The integral of `f`, which gives with its value how much of that may be rounding. Stretches are halved until the halves
-/// together differ from the whole by no more than that and `fine`.
-fn path(f: &dyn Fn(Real) -> [Sums; 2], breaks: &[Real], fine: &Sums, rule: &Rule) -> Sums {
-    let sum = |a: Real, b: Real| {
-        let mut out = [[ZERO; N]; 2];
-        for &(x, w) in &rule.nodes {
-            let y = f(a + (b - a) * x);
-            for k in 0..2 {
-                add(&mut out[k], &y[k], w * (b - a));
-            }
-        }
-        out
-    };
+fn halved(sum: &dyn Fn(Real, Real) -> [Sums; 2], last: &dyn Fn(Real, Real) -> Option<Sums>, breaks: &[Real], fine: &Sums) -> Sums {
     let mut total = [ZERO; N];
     let least = (breaks[breaks.len() - 1] - breaks[0]).abs() * PART;
     for w in breaks.windows(2) {
@@ -343,10 +347,14 @@ fn path(f: &dyn Fn(Real) -> [Sums; 2], breaks: &[Real], fine: &Sums, rule: &Rule
         while let Some((a, b, whole)) = todo.pop() {
             let mid = HALF * (a + b);
             let (x, y) = (sum(a, mid), sum(mid, b));
-            let far = |k: usize| (x[0][k] + y[0][k] - whole[0][k]).abs() > fine[k] + whole[1][k];
-            if (b - a).abs() <= least || !(0..N).any(far) {
-                add(&mut total, &x[0], 1.0);
-                add(&mut total, &y[0], 1.0);
+            let mut both = x[0];
+            add(&mut both, &y[0], ONE);
+            if !(0..N).any(|k| (both[k] - whole[0][k]).abs() > fine[k] + whole[1][k]) {
+                add(&mut total, &both, ONE);
+            } else if let Some(end) = last(a, b) {
+                add(&mut total, &end, ONE);
+            } else if (b - a).abs() <= least {
+                add(&mut total, &both, ONE);
             } else {
                 todo.push((a, mid, x));
                 todo.push((mid, b, y));
@@ -359,6 +367,7 @@ fn path(f: &dyn Fn(Real) -> [Sums; 2], breaks: &[Real], fine: &Sums, rule: &Rule
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brep::Path;
     use geom::Frame;
     use make::{ball, block, cone, cylinder, extrude, line, loft, polygon, revolve, screw, spline, torus, Made, Wire};
     use PI;
@@ -384,6 +393,67 @@ mod tests {
                 let want = if i == j { Real::new(0.4) * b.volume * 4.0 } else { ZERO };
                 assert!((b.inertia[i][j] - want).abs() < 1e-11);
             }
+        }
+    }
+
+    #[test]
+    fn a_face_up_to_where_its_surface_meets_itself() {
+        let at = |u: Real, v: Real| {
+            let (a, b) = (u * u, u * v);
+            nurbs::lift(v3(a * a * 3.0 + b * u, -(a * u * 4.0) - b * 2.0, v), 1.0)
+        };
+        let ends = [-ONE, ONE];
+        let knots = [nurbs::basis::clamped(&ends, 4, 1), nurbs::basis::clamped(&ends, 1, 1)];
+        let sheet = nurbs::fit_surface([4, 1], knots, [false; 2], 1e-12, &at);
+        let side = |way: usize, x: Real, range: [Real; 2], along: bool| Path { curve: Curve::spline(sheet.iso(way, x)), range, along };
+        let half = HALF.sqrt();
+        let meets = [v3(0.0, 0.0, 0.0), v3(0.0, 0.0, -HALF), v3(0.25, 0.0, -ONE)].map(|p| nurbs::lift(p, 1.0));
+        let l = vec![
+            Path { curve: Curve::spline(nurbs::BCurve::bezier(meets.to_vec())), range: [ZERO, ONE], along: true },
+            side(0, -ONE, [half, ONE], true),
+            side(1, ONE, [-ONE, ONE], true),
+            side(0, ONE, [ZERO, ONE], false),
+            side(1, ZERO, [ZERO, ONE], false),
+        ];
+        let r = Region::new(&Surface::spline(sheet.clone()), false, vec![l]);
+        let across = |u: Real| {
+            let (a, m) = (u * u, (u * u * 2.0).min(1.0));
+            (a * a + a + 1.0).sqrt() * (a * (m + 1.0) * 12.0 + ONE - m * m)
+        };
+        let nodes = numeric::quad::gauss(POINTS);
+        let sum = |a: Real, b: Real| nodes.iter().map(|&(x, w)| across(lerp(a, b, x)) * w * (b - a)).fold(ZERO, |a, b| a + b);
+        let want = sum(ZERO, half) + sum(half, ONE);
+        let is = area(&r);
+        assert!((is / want - 1.0).abs() < numeric::tol::MERGE, "{is} for {want}");
+    }
+
+    #[test]
+    fn screws_go_as_far_as_the_middle_of_their_profile() {
+        let m = Frame { o: V3::ZERO, x: V3::X, y: V3::Z, z: V3::X.cross(V3::Z) };
+        let (r, x): (Real, Real) = (0.8200007825401934, 8.70617182058201);
+        let w = Wire::on(&m, vec![vec![make::arc(v2(x, r), r, ZERO, TURN)]]).unwrap();
+        for k in 1..24 {
+            let angle = real(k) * 0.6547236506525862;
+            let b = screw(&w, &Frame::WORLD, 0.32254421300198954, angle).unwrap();
+            let (s, want) = (mass(&b), PI * r * r * x * angle);
+            assert!((s.volume - want).abs() <= s.area * b.tol().fit, "{} for {want}", s.volume);
+        }
+    }
+
+    #[test]
+    fn a_profile_that_touches_the_axis_it_turns_about() {
+        let m = Frame { o: V3::ZERO, x: V3::X, y: V3::Z, z: -V3::Y };
+        let (a, b) = (Real::new(4.0), Real::new(9.0));
+        let at = [(0, 0), (0, -1), (1, -1), (2, -1), (2, 0), (2, 1), (1, 1), (0, 1), (0, 0)].map(|(x, y)| v2(a * real::<i64>(x), b * real::<i64>(y)).flat());
+        let quarter = |k: usize| nurbs::BCurve::bezier(vec![nurbs::lift(at[k], 1.0), nurbs::lift(at[k + 1], HALF.sqrt()), nurbs::lift(at[k + 2], 1.0)]);
+        let w = Wire::on(&m, vec![(0..4).flat_map(|k| spline(&quarter(2 * k))).collect()]).unwrap();
+        for angle in [ONE, FRAC_PI_2, FRAC_PI_2 * 3.0, TURN] {
+            let s = mass(&revolve(&w, &Frame::WORLD, angle).unwrap());
+            let want = PI * a * b * a * angle;
+            assert!((s.volume / want - 1.0).abs() < 1e-12, "{} for {want}", s.volume);
+            let far = a * 1.25 * (angle * HALF).sin() / (angle * HALF);
+            let (sin, cos) = (angle * HALF).sin_cos();
+            assert!(s.centroid.dist(v3(far * cos, far * sin, 0.0)) < 1e-11, "{:?}", s.centroid);
         }
     }
 

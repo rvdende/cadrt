@@ -4,7 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 rattle_library(
     name = "nurbs",
-    proved = False,
+    const_eval = True,
     deps = [
         "//kernel/numeric",
         "//kernel/geom",

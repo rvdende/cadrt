@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, INFINITY, ONE, PART, PI, Real, TWO, ZERO, real};
-use numeric::cheb::{self, Piece, Rule};
+
+#![dialect(Rust)]
+
+use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, INFINITY, ONE, PART, PI, Real, TWO, ZERO, lerp, real};
+use numeric::cheb::{self, Piece, Rule, Seen};
 use crate::sheet::{nearest_pole, revolved, Pole, Sheet};
 use crate::{near, wrap, Curve, TURN};
 use geom::{v2, Affine, Bounds, Frame, V2, V3};
@@ -87,22 +90,32 @@ impl Surface {
                 let (s, c) = q.y.sin_cos();
                 spoke(f, q.x).0 * c + f.z * s
             }
-            Surface::Spline(s) => {
-                let j = s.patch(q.x, q.y, 2);
-                let ([a, b], [c, d]) = (s.range(0), s.range(1));
-                let n = j.u.cross(j.v);
-                let size = s.bounds.diagonal();
-                if n.norm() * (b - a) * (d - c) > size * size * PART {
-                    return n.unit();
-                }
-                // Where a derivative vanishes, at a pole or at control points that coincide, the normal is the limit from
-                // inside: the first term of the cross product's series toward the middle that does not vanish too.
-                let (x, y) = (HALF * (a + b) - q.x, HALF * (c + d) - q.y);
-                let (u, v) = (j.uu * x + j.uv * y, j.uv * x + j.vv * y);
-                let first = j.u.cross(v) + u.cross(j.v);
-                if first.norm() * (b - a) * (d - c) > size * size * PART { first.unit() } else { u.cross(v).unit() }
-            }
+            Surface::Spline(_) => self.stand(q).1,
         }
+    }
+
+    /// The point with the ways that the parameters go there, and the normal.
+    pub fn stand(&self, q: V2) -> (Patch, V3) {
+        let j = self.patch(q.x, q.y, 1);
+        let s = match self {
+            Surface::Spline(s) => s,
+            Surface::Cylinder { r, .. } => return (j, -j.uu / *r),
+            Surface::Sphere { r, .. } | Surface::Torus { minor: r, .. } => return (j, -j.vv / *r),
+            _ => return (j, self.normal(q)),
+        };
+        let ([a, b], [c, d]) = (s.range(0), s.range(1));
+        let n = j.u.cross(j.v);
+        let size = s.bounds.diagonal();
+        if n.norm() * (b - a) * (d - c) > size * size * PART {
+            return (j, n.unit());
+        }
+        let j = s.patch(q.x, q.y, 2);
+        // Where a derivative vanishes, at a pole or at control points that coincide, the normal is the limit from inside:
+        // the first term of the cross product's series toward the middle that does not vanish too.
+        let (x, y) = (HALF * (a + b) - q.x, HALF * (c + d) - q.y);
+        let (u, v) = (j.uu * x + j.uv * y, j.uv * x + j.vv * y);
+        let first = j.u.cross(v) + u.cross(j.v);
+        (j, if first.norm() * (b - a) * (d - c) > size * size * PART { first.unit() } else { u.cross(v).unit() })
     }
 
     pub fn gap(&self, p: V3) -> Option<Real> {
@@ -177,11 +190,14 @@ impl Surface {
 
     /// The points where all the lines of one parameter meet, so that Newton's method on the parameters finds nothing.
     pub fn singularities(&self) -> Vec<V3> {
+        if matches!(self, Surface::Sphere { .. }) { Vec::new() } else { self.tips() }
+    }
+
+    /// The points that are each a whole side of the parameters.
+    pub fn tips(&self) -> Vec<V3> {
         match self {
-            Surface::Cone { f, .. } => vec![f.o],
-            Surface::Torus { .. } => self.poles().iter().flatten().map(|&v| self.point(v2(0.0, v))).collect(),
             Surface::Spline(s) => s.poles.iter().flatten().filter_map(|p| *p).collect(),
-            _ => Vec::new(),
+            _ => self.poles().iter().flatten().map(|&v| self.point(v2(0.0, v))).collect(),
         }
     }
 
@@ -274,27 +290,34 @@ impl Surface {
 
     /// The other parameter of the line that leaves a pole along `d`, near `guess`. There all its lines meet, each with a
     /// direction of its own, so that Newton's method on the direction finds it to rounding. Where they all leave one way, as
-    /// where a torus touches itself, they part by how they bend: `bend` is how what leaves along `d` does.
+    /// where a torus touches itself, they part by how they bend, which the secant method then goes by: `bend` is how what
+    /// leaves along `d` does.
     pub fn leaving(&self, pole: Pole, d: V3, bend: V3, guess: Real) -> Real {
         let (way, x, high) = pole;
         let d = if high { -d } else { d };
         let mut t = guess;
         let mut last = INFINITY;
+        let mut before: Option<(Real, Real)> = None;
         loop {
             let j = if way == 0 { self.patch(x, t, 2) } else { self.patch(t, x, 2) };
-            let line = if way == 0 { j.u } else { j.v };
+            let (line, bends) = if way == 0 { (j.u, j.uu) } else { (j.v, j.vv) };
             let long = line.norm();
             let e = line / long;
             let turn = (j.uv - e * e.dot(j.uv)) / long;
-            if turn.norm() <= PART {
-                let q = self.invert(j.p + bend, None);
-                return [q.x, q.y][1 - way];
-            }
-            let step = (d - e).dot(turn) / turn.norm2();
+            let first = before.is_none();
+            let step = if turn.norm() > PART {
+                (d - e).dot(turn) / turn.norm2()
+            } else {
+                let aside = bends - e * e.dot(bends);
+                let off = e.dot(aside.cross(bend)).atan2(aside.dot(bend));
+                let rate = before.map_or(ONE, |(s, was)| (was - off) / (t - s));
+                before = Some((t, off));
+                off / rate
+            };
             if !numeric::nears(step.abs(), last) {
                 return t;
             }
-            last = step.abs();
+            last = if first && before.is_some() { INFINITY } else { step.abs() };
             t += step;
         }
     }
@@ -380,8 +403,8 @@ impl Surface {
         let step = EPSILON.sqrt().sqrt();
         let fix = |x: Real, way: usize| {
             let [a, b] = s.range(way);
-            let lo = if s.poles[way][0].is_some() { a + (b - a) * step } else { x };
-            let hi = if s.poles[way][1].is_some() { b - (b - a) * step } else { x };
+            let lo = if s.poles[way][0].is_some() { lerp(a, b, step) } else { x };
+            let hi = if s.poles[way][1].is_some() { lerp(b, a, step) } else { x };
             x.max(lo).min(hi)
         };
         v2(fix(q.x, 0), fix(q.y, 1))
@@ -459,6 +482,25 @@ impl Surface {
         sheet.s.past(to[0], to[1]).map_or_else(|| self.clone(), Surface::spline)
     }
 
+    pub fn follow(&self, c: &Curve, from: (Real, V2), to: Real) -> Option<V2> {
+        let Surface::Spline(sheet) = self else { return Some(self.invert(c.point(to), Some(from.1))) };
+        let (mut t, mut q) = from;
+        let mut step = to - t;
+        let least = step.abs() * PART;
+        while t != to {
+            let ahead = if step.abs() < (to - t).abs() { t + step } else { to };
+            match sheet.next(c.point(ahead), q) {
+                Some(there) => {
+                    (t, q) = (ahead, there);
+                    step *= TWO;
+                }
+                None if step.abs() > least => step *= HALF,
+                None => return None,
+            }
+        }
+        Some(q)
+    }
+
     /// Where a curve that lies in a spline surface passes the knots given of each of its two ways. A parameter that goes round
     /// is counted from the curve's middle, so that it does not jump where it starts.
     pub fn passes(&self, c: &Curve, range: [Real; 2], knots: [&[Real]; 2], fit: Real, rule: &Rule) -> Vec<Real> {
@@ -477,7 +519,7 @@ impl Surface {
             let at = |t: Real| {
                 let q = self.invert(c.point(t), Some(last.get()));
                 last.set(q);
-                (round([q.x, q.y][way]), sheet.stretch(q))
+                Seen { value: round([q.x, q.y][way]), cell: sheet.stretch(q), past: [ZERO; 2] }
             };
             let fit = (wide * PART).max(fit / [j.u, j.v][way].norm());
             let pieces = cheb::pieces(rule, &range, fit, &|_, _| false, &at);
@@ -485,7 +527,7 @@ impl Surface {
                 let k = round(*k);
                 let level = |p: &Piece| Piece { range: p.range, c: p.c.iter().map(|x| x - k).collect() };
                 let met = cheb::contacts(&pieces.iter().map(level).collect::<Vec<Piece>>(), fit);
-                out.extend(met.iter().filter(|m| m.signs[0] * m.signs[1] < 0.0 && (at(m.at).0 - k).abs() <= fit).map(|m| m.at));
+                out.extend(met.iter().filter(|m| m.signs[0] * m.signs[1] < 0.0 && (at(m.at).value - k).abs() <= fit).map(|m| m.at));
             }
         }
         out
