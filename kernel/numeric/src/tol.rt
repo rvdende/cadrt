@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::real::{real, EPSILON, Elementary, ONE, Real, TWO};
+use crate::real::{real, EPSILON, Elementary, ONE, PI, Real, TWO};
 
 /// Half the distance from 1 to the next number: the relative error of one rounding.
 pub const ROUND: Real = EPSILON / 2.0;
@@ -13,6 +13,10 @@ pub const ROUND: Real = EPSILON / 2.0;
 /// model's size, and fitted curves. `2⁻³⁰` stands as far above those as below the finest detail that anyone means,
 /// the geometric mean of `2⁻⁴⁰` and `2⁻²⁰` (a micron in a metre).
 pub const MERGE: Real = 9.313225746154785e-10; // 2⁻³⁰
+
+/// How far the next edge may turn from the last at a vertex for a blend's chain to run on through it: `chain_angle`, a part of
+/// the blends' definition in brep-conformance's api.md, at its default of 5°.
+pub const CHAIN: Real = PI / 36.0;
 
 /// The roundings a coordinate goes through from its input to a comparison: three products and three sums for each of
 /// two motions (12), an inversion and an evaluation of a surface (about as many each), and one to compare.

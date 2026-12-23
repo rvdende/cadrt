@@ -7,7 +7,7 @@ State on 2026-12-23. [DESIGN.md](DESIGN.md) says what the parts are for.
 | Suite | Passed | Note |
 |---|---|---|
 | brep-bench (624 cases) | 579 | By the bench's own harness: 579 pass, none is wrong, 1 is built without a settled number to hold it against, 30 are refused, 12 run out of time, 2 are missing. The twelve are bodies that tumble round a torus, bodies carried along a spline, and the five-axis dome, which is now built right but in 180 s |
-| brep-conformance 3.0.2 (5136 cases, without NIST's files) | 4516 | cadrt offers what 4770 of the cases call, and passes 94.7% of those. 28 fail, none crash, 17 run out of time, 209 are refused. [The run](results/conformance.txt) |
+| brep-conformance 3.0.2 (5136 cases, without NIST's files) | 4582 | cadrt offers what 4770 of the cases call, and passes 96.1% of those. 30 fail, none crash, 21 run out of time, 137 are refused. [The run](results/conformance.txt) |
 
 ## Parts
 
@@ -26,7 +26,7 @@ State on 2026-12-23. [DESIGN.md](DESIGN.md) says what the parts are for.
 | `skin` | Solids grown and shrunk, shells, sheets thickened; corners rounded or sharp. An offset that folds over itself is refused |
 | `call` | The protocol of brep-conformance (1.1.0): every request, its refusals and its replies, read from and written to JSON lines, and `call`, the one function through which every request reaches a kernel. Proved |
 | `cadrt` | `call`'s kernel trait, carried out by cadrt's crates; `cadrt/serve` is the adapter, a program that answers standard input with `call::serve` |
-| `blend` | Fillets by a rolling ball and chamfers, mitred or closed flat, along any edges. A fillet's radius is the same all along; a chamfer's widths may change. At an inside corner where edges that stand out meet one that does not the ball rolls about what is there, as the spec of a rolling ball has it. Runs that meet at a corner where every other edge bends as they do are rounded apart and cross there; about a turn tighter than itself the ball pivots, and covers what lies between its runs up to the plane through its centre |
+| `blend` | Fillets by a rolling ball and chamfers, mitred or closed flat, along any edges. A fillet's radius is the same all along; a chamfer's widths may change. At an inside corner where edges that stand out meet one that does not the ball rolls about what is there, as the spec of a rolling ball has it. Runs that meet at a corner where every other edge bends as they do are rounded apart and cross there; about a turn tighter than itself the ball pivots, and covers what lies between its runs up to the plane through its centre. A chain runs on through turns within `chain_angle` (5°); the ball rides the rim of a ledge narrower than itself; a round run on past its edge stops where its ball has passed the face it runs into; a ball too big for the bend it rolls round is refused |
 
 ## Speed
 
@@ -90,7 +90,7 @@ has been fixed and what is open.
 
 ## Next
 
-1. The 209 refusals of what cadrt should build, most of them fillets along chains of earlier rounds and rims; then the
+1. The 137 refusals of what cadrt should build, most of them fillets along chains of earlier rounds and rims; then the
    functions of the protocol not offered yet (`distance`, `interference`, the fillets of
    several or varying radii).
 2. The kernel's own obligations in `call::Kernel`'s contracts, and the crates under `cadrt` proved safe from `numeric` up,
@@ -100,6 +100,11 @@ has been fixed and what is open.
 4. Fillets of varying radius, sweeps along paths, smooth lofts, on the engine.
 
 ## Known faults
+
+- Two rounds that cross: `fillets/crowned-bar-on-a-hub` takes the union of what each takes run on into the face across,
+  `fillets/slight-chain-kinks` measures each to its own end and overlaps them in the wedge between. They agree where the
+  faces across are square to the edges, and not between arcs at a slight inward kink, where the second arc's round run on
+  stays inside the first arc's wall. cadrt runs on; those kinks are refused. To be raised with the suite.
 
 - Offsets past a surface's radius of curvature need the moved face cut where it crosses itself: refused
   (`offset/elliptic-cylinder-shrunk-past-its-curvature`, `offset/l-block-rounded-inside-grown-past-its-round`).

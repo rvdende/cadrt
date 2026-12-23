@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO};
+use numeric::{Elementary, CHAIN, HALF, INFINITY, ONE, Real, ZERO};
 use brep::{Made, Refusal};
 use crate::patch::Wall;
 use geom::V3;
+use meet::{hits, Field, Search};
 use skin::Near;
 
 /// The edges that are blended, and how the faces meet at each edge.
@@ -15,7 +16,8 @@ pub struct Creases<'a, 'b> {
 }
 
 impl<'a, 'b> Creases<'a, 'b> {
-    pub fn new(near: &'b Near<'a>, edges: &[usize]) -> Made<Creases<'a, 'b>> {
+    /// The creases at `edges`, and, where `follow`, along the chains they lead on to.
+    pub fn new(near: &'b Near<'a>, edges: &[usize], follow: bool) -> Made<Creases<'a, 'b>> {
         let n = near.parts.edges.len();
         let bend: Vec<Real> = (0..n).map(|e| bend(near, e)).collect::<Made<Vec<Real>>>()?;
         let mut chosen = vec![false; n];
@@ -25,8 +27,8 @@ impl<'a, 'b> Creases<'a, 'b> {
                 continue;
             }
             chosen[e] = true;
-            for k in 0..2 {
-                left.extend(onward(near, &bend, e, k));
+            for k in if follow { 0..2 } else { 0..0 } {
+                left.extend(chained(near, &bend, e, k));
             }
         }
         Ok(Creases { near, chosen, bend })
@@ -53,7 +55,19 @@ impl<'a, 'b> Creases<'a, 'b> {
                 continue;
             }
             let face = &near.parts.faces[c];
-            let wall = Wall { surface: face.surface.clone(), up: if face.flip != (lean < 0.0) { -ONE } else { ONE } };
+            let edge = &near.parts.edges[e];
+            // Where the edge crosses the face's surface again before its end, it is on the side the wall keeps only from
+            // there on.
+            let side = if face.flip != (lean < 0.0) { -ONE } else { ONE };
+            let crossed = hits(&edge.curve, edge.range, &Field::of(&face.surface), &near.bounds, &Search::new(near.tol)).at;
+            let before = crossed.into_iter().filter(|&t| edge.curve.point(t).dist(p) > near.tol.merge);
+            let last = if k == 0 { before.min_by(|a, b| a.total_cmp(b)) } else { before.max_by(|a, b| a.total_cmp(b)) };
+            let mid = edge.mid_point();
+            let q = face.surface.invert(mid, None);
+            let wrong = (mid - face.surface.point(q)).dot(face.surface.normal(q)) * side < -near.tol.merge;
+            let at = last.map(|t| HALF * (t + edge.range[k])).or(if wrong { Some(edge.range[k]) } else { None });
+            let past = at.map(|t| (edge.curve.point(t), edge.curve.tangent(t).unit() * if k == 0 { -ONE } else { ONE }));
+            let wall = Wall { surface: face.surface.clone(), up: side, past };
             let opens = near.users[e].iter().any(|u| self.between(u.0, c, -up, p).is_some());
             out.push((wall, c, opens));
         }
@@ -128,6 +142,25 @@ fn bend(near: &Near, e: usize) -> Made<Real> {
             Ok(if (a - b).dot(near.out(u[1].0, p)) < 0.0 { ONE } else { -ONE })
         }
     }
+}
+
+/// The edge a blend's chain goes on along past the end `k` of an edge: of those bent the same way, the one that leaves nearest
+/// the way the edge comes in, if it turns from it by no more than `CHAIN`.
+pub fn chained(near: &Near, bend: &[Real], e: usize, k: usize) -> Option<usize> {
+    let v = near.parts.edges[e].ends[k];
+    let back = away(near, e, k);
+    let turn = |o: usize, j: usize| {
+        let on = away(near, o, j);
+        on.cross(-back).norm().atan2(on.dot(-back))
+    };
+    near.meeting[v]
+        .iter()
+        .flat_map(|&o| (0..2).filter(move |&j| near.parts.edges[o].ends[j] == v && (o != e || j != k)).map(move |j| (o, j)))
+        .filter(|&(o, _)| bend[o] * bend[e] > 0.0)
+        .map(|(o, j)| (o, turn(o, j)))
+        .filter(|&(_, t)| t <= CHAIN)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|x| x.0)
 }
 
 /// The edges on which an edge runs on smoothly past its end `k`, bent the same way.

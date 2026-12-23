@@ -15,24 +15,29 @@ use skin::{draw, rail, Drawing, Near, Origin, DEGREE};
 /// filled that far. An edge is rounded together with those that it runs on into smoothly. Inside corners are filled first,
 /// and the ball then rolls on round what fills them.
 pub fn fillet(body: &Body, edges: &[usize], r: Real) -> Made<Body> {
+    rounded(body, edges, r, true)
+}
+
+/// The round of `edges`, and where `follow` of the chains they lead on to.
+fn rounded(body: &Body, edges: &[usize], r: Real, follow: bool) -> Made<Body> {
     if !(r > 0.0) {
         return Err(Refusal::Invalid("a radius that is not above nought".to_string()));
     }
     let parts = Parts { vertices: body.vertices().to_vec(), edges: body.edges().to_vec(), faces: body.faces().to_vec() };
     let whole = Near::new(&parts, vec![true; parts.faces.len()], [r, r], false, false);
-    let creases = Creases::new(&whole, edges)?;
+    let creases = Creases::new(&whole, edges, follow)?;
     let bent = |up: Real| -> Vec<usize> { (0..parts.edges.len()).filter(|&e| creases.chosen[e] && creases.bend[e] * up > 0.0).collect() };
     let (outer, inner) = (bent(ONE), bent(-ONE));
     if !outer.is_empty() && !inner.is_empty() {
-        let filled = fillet(body, &inner, r)?;
+        let filled = rounded(body, &inner, r, false)?;
         let left = |e: &Edge| outer.iter().any(|&o| far(&whole, o, e.mid_point()) <= whole.tol.merge);
         let edges: Vec<usize> = (0..filled.edges().len()).filter(|&e| left(&filled.edges()[e])).collect();
-        return if edges.is_empty() { Ok(filled) } else { fillet(&filled, &edges, r) };
+        return if edges.is_empty() { Ok(filled) } else { rounded(&filled, &edges, r, follow) };
     }
     let up = if outer.is_empty() { -ONE } else { ONE };
     let runs = runs(&creases, if outer.is_empty() { &inner } else { &outer }, up);
     if runs.len() > 1 {
-        let made = runs.iter().map(|run| fillet(body, run, r)).collect::<Made<Vec<Body>>>()?;
+        let made = runs.iter().map(|run| rounded(body, run, r, false)).collect::<Made<Vec<Body>>>()?;
         let all: Vec<&Body> = made.iter().collect();
         return if up > 0.0 { engine::common(&all) } else { engine::join(&all) };
     }
@@ -200,13 +205,21 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing) -> Made<Vec<P
         let at = |w: &Way, e: usize| creases.near.users[e].iter().all(|u| w.touched.contains(&Origin::Face(u.0)));
         let ways = roll.ways(&a, &d);
         let all = chosen.iter().all(|&e| ways.iter().any(|w| at(w, e)));
-        // Where the ball runs off a face onto one left out so far, only that one can tell how it goes on.
+        // Where the ball runs off a face onto one left out so far, only that one can tell how it goes on: one of the blend's,
+        // or one past a rim that turns the other way, which the ball rides where it is beside the blend's edges and not past
+        // their ends.
         let onto = |w: &Way| -> Vec<usize> {
             let q = a.pieces[w.piece].mid();
             let over = |o: &Origin| {
                 let Origin::Face(f) = *o else { return Vec::new() };
                 let s = &on.faces[f].surface;
-                roll.passed(f, s.point(s.invert(q, None))).into_iter().filter_map(|u| near.other(u.edge, f)).filter(|&g| heeded[g] && !kept[g]).collect()
+                let beside = chosen.iter().filter(|&&e| at(w, e)).any(|&e| {
+                    let edge = &parts.edges[e];
+                    let t = edge.curve.nearest(q, edge.range[0], edge.range[1]);
+                    (q - edge.curve.point(t)).dot(edge.curve.tangent(t).unit()).abs() <= near.tol.merge
+                });
+                let rides = |u: &Use| beside && creases.bend[u.edge] * up < 0.0;
+                roll.passed(f, s.point(s.invert(q, None))).into_iter().filter_map(|u| Some((near.other(u.edge, f)?, rides(&u)))).filter(|&(g, ride)| (heeded[g] || ride) && !kept[g]).map(|x| x.0).collect()
             };
             w.touched.iter().flat_map(over).collect()
         };
@@ -242,7 +255,7 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing) -> Made<Vec<P
         let linked = |w: &&Way| a.pieces[w.piece].ends.iter().any(|v| ends.contains(v));
         let next: Vec<usize> = astray.iter().filter(|w| !all || chosen.iter().any(|&e| at(w, e)) || linked(w)).flat_map(onto).collect();
         let wanted = |f: usize| next.contains(&f) || ways.iter().any(|w| reaches(&near, f, &a.pieces[w.piece], r)) || !all && smooth(f).iter().any(|&g| kept[g]);
-        let more: Vec<usize> = (0..kept.len()).filter(|&f| heeded[f] && !kept[f] && wanted(f)).collect();
+        let more: Vec<usize> = (0..kept.len()).filter(|&f| !kept[f] && (next.contains(&f) || heeded[f] && wanted(f))).collect();
         if more.is_empty() {
             // At the middle of an edge the ball may touch a face beyond only an edge where the body turns the other way
             // or not at all. Past one that turns as the blend does it would stand outside the body: it is too big there.
@@ -427,7 +440,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         for w in ways {
             let p = &a.pieces[w.piece];
             for &pair in &w.pairs {
-                made.push(self.pipe(&p.curve, p.range, p.ends, pair, chosen, out));
+                made.push(self.pipe(&p.curve, p.range, p.ends, pair, chosen, out)?);
             }
         }
         let mut points = a.points.clone();
@@ -448,9 +461,17 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
 
     /// The part of the pipe about a stretch of the centre's way that lies between two contacts, the second one a left turn
     /// from the first about the stretch.
-    fn pipe(&mut self, c: &Curve, range: [Real; 2], ends: [usize; 2], touched: [Origin; 2], chosen: &[usize], out: &mut Drawing) -> Patch {
+    fn pipe(&mut self, c: &Curve, range: [Real; 2], ends: [usize; 2], touched: [Origin; 2], chosen: &[usize], out: &mut Drawing) -> Made<Patch> {
         let (near, r, up) = (self.near, self.r, self.up);
         let size = near.bounds.diagonal();
+        let (beside, limits) = self.limits(c.point(HALF * (range[0] + range[1])), &touched, chosen);
+        let (range, ends) = match (c, beside) {
+            (Curve::Circle { f, r: m }, Some(e)) => {
+                let mid = near.parts.edges[e].mid_point();
+                reached(f, *m, range, ends, c.nearest(mid, range[0], range[1]), &limits, r)
+            }
+            _ => (range, ends),
+        };
         let ring = ends[0] == ends[1] && c.tangent(range[0]).dist(c.tangent(range[1])) * size <= near.tol.merge;
         let knots = || {
             let mut breaks = vec![range[0]];
@@ -476,6 +497,22 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             let (x, w) = (way(0, t), way(1, t));
             w.dot(heading(t).cross(x)).atan2(w.dot(x))
         };
+        // About a circle of radius `m` the pipe crosses itself where a direction `d` of its section has `r d·n ≥ m`, `n` toward
+        // the circle's middle: a ball that would roll there cannot make the round.
+        if let Curve::Circle { f, r: m } = c {
+            let t = HALF * (range[0] + range[1]);
+            let (x, s) = (way(0, t), sweep(t));
+            let y = heading(t).cross(x);
+            let n = (f.o - c.point(t)).unit();
+            let (a, b) = (x.dot(n), y.dot(n));
+            let peak = b.atan2(a);
+            let along = |q: Real| a * q.cos() + b * q.sin();
+            let inside = |q: Real| if s >= 0.0 { q > 0.0 && q < s } else { q < 0.0 && q > s };
+            let most = [ZERO, s].into_iter().chain([peak, peak - TURN, peak + TURN].into_iter().filter(|&q| inside(q))).map(along).fold(-ONE, Real::max);
+            if r * most >= *m + near.tol.merge {
+                return Err(Refusal::Invalid("a ball too big for the bend it rolls round".to_string()));
+            }
+        }
         let surface = match c {
             Curve::Line { o, d } => Surface::Cylinder { f: Frame::on(*o, *d), r },
             Curve::Circle { f, r: major } => Surface::Torus { f: *f, major: *major, minor: r },
@@ -536,8 +573,8 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             }
         }
         let mut walls = self.walls(&touched);
-        walls.extend(self.limits(c.point(mid), &touched, chosen));
-        Patch { region: region(&out.parts, face), walls }
+        walls.extend(limits);
+        Ok(Patch { region: region(&out.parts, face), walls })
     }
 
     /// Notes that a patch touches a face without crossing it or those that the face runs on into.
@@ -556,18 +593,18 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let wall = |o: &Origin| {
             let Origin::Face(f) = o else { return None };
             let face = &self.near.parts.faces[*f];
-            Some(Wall { surface: face.surface.clone(), up: if face.flip { self.up } else { -self.up } })
+            Some(Wall::of(face.surface.clone(), if face.flip { self.up } else { -self.up }))
         };
         touched.iter().filter_map(wall).collect()
     }
 
     /// Where an edge comes to an end that is not rounded on, the faces that it runs into end its blend.
-    fn limits(&mut self, q: V3, touched: &[Origin], chosen: &[usize]) -> Vec<Wall> {
+    fn limits(&mut self, q: V3, touched: &[Origin], chosen: &[usize]) -> (Option<usize>, Vec<Wall>) {
         let near = self.near;
         let beside = |e: &usize| near.users[*e].iter().filter(|u| touched.contains(&Origin::Face(u.0))).count();
         let most = chosen.iter().map(beside).max().unwrap_or(0);
         let Some(&e) = chosen.iter().filter(|e| beside(e) == most).min_by(|a, b| far(near, **a, q).total_cmp(&far(near, **b, q))) else {
-            return Vec::new();
+            return (None, Vec::new());
         };
         let heeded = |c: usize, p: V3| near.kept[c] && !near.users[e].iter().any(|u| self.creases.sharp(u.0, c, self.up, p));
         let mut out = Vec::new();
@@ -579,7 +616,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                 }
             }
         }
-        out
+        (Some(e), out)
     }
 
     /// Where a ball of this radius fits a face all round it can only go along one curve. It rests where that meets what else
@@ -781,6 +818,38 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         }
         Some(Patch { region: region(&out.parts, ball), walls: self.walls(&touched) })
     }
+}
+
+/// The stretch of a circle of radius `m` that the ball's centre goes along from `at`, the place beside the edge, until its
+/// ball is wholly past a plane that ends the blend: where the circle comes back past that plane it is not the edge's. An end
+/// cut short is no place where the ball rests.
+fn reached(f: &Frame, m: Real, range: [Real; 2], ends: [usize; 2], at: Real, limits: &[Wall], r: Real) -> ([Real; 2], [usize; 2]) {
+    let (mut lo, mut hi) = (range[0], range[1]);
+    let mut ends = ends;
+    for w in limits {
+        let Surface::Plane(g) = &w.surface else { continue };
+        let n = g.z * w.up;
+        let (a, b, k) = (f.x.dot(n) * m, f.y.dot(n) * m, (f.o - g.o).dot(n));
+        let size = a.hypot(b);
+        let cos = (-r - k) / size;
+        if !(size > 0.0) || cos.abs() >= ONE {
+            continue;
+        }
+        let (peak, half) = (b.atan2(a), cos.acos());
+        for root in [peak - half, peak + half] {
+            for t in [root - TURN, root, root + TURN] {
+                if t < at && t > lo {
+                    lo = t;
+                    ends[0] = usize::MAX;
+                }
+                if t > at && t < hi {
+                    hi = t;
+                    ends[1] = usize::MAX;
+                }
+            }
+        }
+    }
+    ([lo, hi], ends)
 }
 
 /// The edges of a face past which a point of its surface is.

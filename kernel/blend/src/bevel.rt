@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, real};
-use crate::crease::{onward, Creases};
+use crate::crease::{chained, onward, Creases};
 use crate::patch::{beyond, both, changed, contact, edge, either, Wall};
 use brep::{Body, Edge, Face, Made, Parts, Refusal, Use};
 use geom::{Affine, Frame, V3};
@@ -92,7 +92,7 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
     let near = Near::new(&parts, vec![true; parts.faces.len()], [ZERO, ZERO], false, false);
     let reach = bevels.iter().fold(ZERO, |a, b| b.width.iter().fold(a, |a, w| a.max(w.reach() * spread(&near, b.edge, *w))));
     let edges: Vec<usize> = bevels.iter().map(|b| b.edge).collect();
-    let creases = Creases::new(&near, &edges)?;
+    let creases = Creases::new(&near, &edges, true)?;
     let mut all: Vec<Bevel> = bevels.to_vec();
     let mut i = 0;
     while i < all.len() {
@@ -101,7 +101,7 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
         for k in if b.width[0] == b.width[1] && b.span == [ZERO, ONE] { 0..2 } else { 0..0 } {
             let p = parts.vertices[parts.edges[b.edge].ends[k]];
             let n = near.out(b.first, p);
-            for o in onward(&near, &creases.bend, b.edge, k) {
+            for o in chained(&near, &creases.bend, b.edge, k) {
                 let alike = |f: usize| near.out(f, p).dot(n);
                 let first = near.users[o].iter().map(|u| u.0).max_by(|f, g| alike(*f).total_cmp(&alike(*g)));
                 if let (Some(first), false) = (first, all.iter().any(|x| x.edge == o)) {
@@ -239,7 +239,7 @@ struct Corner {
 
 impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
     fn wall(&self, f: usize, up: Real) -> Wall {
-        Wall { surface: self.faces[f].surface.clone(), up: if self.faces[f].flip { up } else { -up } }
+        Wall::of(self.faces[f].surface.clone(), if self.faces[f].flip { up } else { -up })
     }
 
     fn strip(&mut self, b: &Bevel, out: &mut Drawing) -> Made<Strip> {
@@ -551,7 +551,7 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
             let surface = Surface::Plane(plane);
             out.cover(&surface, near);
             let mut walls: Vec<Wall> = faces.iter().map(|&f| self.wall(f, up)).collect();
-            walls.push(Wall { up: if (p - plane.o).dot(plane.z) < 0.0 { -ONE } else { ONE }, surface });
+            walls.push(Wall::of(surface, if (p - plane.o).dot(plane.z) < 0.0 { -ONE } else { ONE }));
             all.push(Corner { up, walls });
         }
         Ok(all)
