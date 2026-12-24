@@ -11,8 +11,6 @@ use numeric::tol::noise;
 use numeric::Tol;
 use shape::{revolved, Curve, Surface, TURN};
 
-/// A motion that looks the same to the body at every moment of it: turning about an axis by `angle` while rising along it by
-/// `rise` in all.
 #[derive(Clone, Copy)]
 pub struct Screw {
     pub axis: Frame,
@@ -36,7 +34,6 @@ impl Screw {
         if angle < 0.0 { Screw { axis: axis.flipped(), angle: -angle, rise: -rise } } else { Screw { axis: *axis, angle, rise } }
     }
 
-    /// Where the body is after this part of the motion.
     pub fn at(&self, t: Real) -> Affine {
         let turn = Affine::turn(self.axis.o, self.axis.z, self.angle * t);
         Affine { t: turn.t + self.axis.z * (self.rise * t), ..turn }
@@ -47,12 +44,10 @@ impl Screw {
         Twist { spin, go: self.axis.z * self.rise - spin.cross(self.axis.o) }
     }
 
-    /// Whether it ends where it starts.
     pub fn round(&self) -> bool {
         self.rise == 0.0 && self.angle >= TURN - noise(TURN)
     }
 
-    /// Everything that a box passes through.
     pub fn room(&self, b: &Bounds) -> Bounds {
         let all = Bounds::of(&b.corners());
         let far = b.corners().iter().map(|&p| (p - self.axis.o).cross(self.axis.z).norm()).fold(ZERO, Real::max);
@@ -60,7 +55,6 @@ impl Screw {
         if self.angle == 0.0 {
             return ends;
         }
-        // Turning takes nothing farther from the axis than it is.
         let heights = b.corners().map(|p| (p - self.axis.o).dot(self.axis.z));
         let tops = heights.iter().flat_map(|&h| [h, h + self.rise]);
         tops.fold(Bounds::EMPTY, |a, h| {
@@ -84,7 +78,6 @@ impl Screw {
         if self.off(p) > 0.0 { Frame::toward(o, self.axis.z, p - o) } else { self.axis.at(o) }
     }
 
-    /// The way of a point, over a range of nought to the angle, or to how far it slides; nothing if it stays where it is.
     pub fn trail(&self, p: V3, tol: Tol) -> Option<(Curve, [Real; 2])> {
         if self.angle == 0.0 {
             return Some(Curve::segment(p, p + self.axis.z * self.rise));
@@ -99,8 +92,6 @@ impl Screw {
         Some((trail(p, &[ZERO, self.angle], &helical(self.axis, self.rise / self.angle), tol.fit), [ZERO, self.angle]))
     }
 
-    /// The curve that tells which ways a path crosses: every point of a way has one place in it. They are told apart by where
-    /// they cross a plane square to the axis, or a half plane that ends in it where the motion does not rise.
     pub fn flat(&self, p: &Path, fit: Real) -> Curve {
         let wind = if self.rise == 0.0 { ZERO } else { self.angle / self.rise };
         let at = |t: Real| {
@@ -130,23 +121,20 @@ impl Screw {
         Curve::spline(nurbs::fit(&p.breaks(), fit, &at))
     }
 
-    /// How far along its way a point is, as a part of the motion.
     pub fn when(&self, p: V3) -> Real {
         let x = self.axis.local(p);
         if self.rise == 0.0 { x.y.atan2(x.x) / self.angle } else { x.z / self.rise }
     }
 
-    /// A path in parts that neither close nor pass the axis of a motion that does not rise.
     pub fn parts(&self, p: &Path, rule: &Rule, tol: Tol) -> Vec<Path> {
         let mut cuts = p.range.to_vec();
         if self.rise == 0.0 {
             for k in 0..2 {
-                let off = |t: Real| {
-                    let x = self.axis.local(p.curve.point(t));
-                    smooth([x.x, x.y][k])
-                };
-                let found = contacts(&pieces(rule, &p.breaks(), tol.fit, &|_, _| false, &off), tol.merge);
-                cuts.extend(found.iter().map(|c| c.at).filter(|&t| self.off(p.curve.point(t)) <= tol.merge));
+                let d = [self.axis.x, self.axis.y][k];
+                let off = |t: Real| (p.curve.point(t) - self.axis.o).dot(d);
+                let slope = |t: Real| p.curve.jet(t, 1)[1].dot(d);
+                let found = contacts(&pieces(rule, &p.breaks(), tol.fit, &|_, _| false, &|t| smooth(off(t))), tol.merge);
+                cuts.extend(found.iter().map(|c| c.settled(&off, &slope)).filter(|&t| self.off(p.curve.point(t)) <= tol.merge));
             }
         }
         cuts.sort_by(|a, b| a.total_cmp(b));
@@ -163,7 +151,6 @@ impl Screw {
         ends.windows(2).map(|w| Path { range: [w[0], w[1]], ..p.clone() }).collect()
     }
 
-    /// The surface that a curve sweeps.
     pub fn sheet(&self, p: &Path, tol: Tol) -> Surface {
         if self.angle == 0.0 {
             return between(p, &p.moved(&self.at(1.0)), tol.merge);
@@ -193,12 +180,10 @@ impl Screw {
         Surface::spline(revolved(&p.curve.to_spline(p.range[0], p.range[1]), &self.axis, 0.0, self.angle))
     }
 
-    /// The way that a point of space goes as the body sees it, over the same range as `trail`.
     pub fn seen(&self, p: V3, tol: Tol) -> Option<(Curve, [Real; 2])> {
         Screw { axis: self.axis.flipped(), ..*self }.trail(p, tol)
     }
 
-    /// The part of the motion that a parameter of those curves stands for.
     pub fn share(&self, t: Real) -> Real {
         t / if self.angle == 0.0 { self.rise } else { self.angle }
     }

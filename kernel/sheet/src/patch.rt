@@ -10,7 +10,6 @@ use make::{between, toward, Wire};
 use nurbs::{drop, fit_surface, interpolate_surface, lift, BCurve, BSurface};
 use shape::{Curve, Surface};
 
-/// The flat sheet inside the loops of a region.
 pub fn flat(w: &Wire) -> Parts {
     let mut b = Parts::new();
     let mut faces: Vec<Vec<Vec<Use>>> = vec![Vec::new(); w.loops.len()];
@@ -25,17 +24,12 @@ pub fn flat(w: &Wire) -> Parts {
     b
 }
 
-/// A whole surface, with the border that it has where it neither closes nor comes to a point.
 pub fn whole(s: &Surface) -> Parts {
     let mut b = Parts::new();
     make::cover(&mut b, s, &Bounds::EMPTY);
     b
 }
 
-/// The sheet across four curves that close a loop, each from where the last one ends, any of them but two that follow each
-/// other no more than a point: the lines between each opposite two, added, less what both make of the corners (Coons, "Surfaces
-/// for computer-aided design of space forms", MIT 1967). Where two opposite sides are straight those are the lines between the
-/// other two.
 pub fn patch(sides: &[Option<Path>; 4], tol: Tol) -> Made<Parts> {
     let ends: Vec<Option<[V3; 2]>> = sides.iter().map(|s| s.as_ref().map(|p| [p.from(), p.to()])).collect();
     let corner = |k: usize| ends[k].map(|e| e[0]).or(ends[(k + 3) % 4].map(|e| e[1]));
@@ -56,8 +50,6 @@ pub fn patch(sides: &[Option<Path>; 4], tol: Tol) -> Made<Parts> {
         corners[3] = corners[0];
     }
     let run: Vec<Use> = (0..4).filter_map(|k| sides[k].as_ref().map(|p| b.path(p, corners[k], corners[(k + 1) % 4]))).collect();
-    // A patch leaves a corner between its two sides there, so their ways tell which way it faces. Where they are most apart
-    // that is clearest.
     let here: Vec<&Path> = sides.iter().flatten().collect();
     let leans = |k: usize| {
         let (p, q) = (here[(k + here.len() - 1) % here.len()], here[k]);
@@ -101,7 +93,6 @@ fn across(sides: &[Option<Path>; 4], at: &[V3], tol: Tol) -> Surface {
     let plain = [&low, &high, &left, &right].iter().all(|c| c.points.iter().all(|h| h[3] == c.points[0][3]));
     let degree = [low.degree, left.degree];
     let knots = [low.knots.clone(), left.knots.clone()];
-    // Polynomial sides make a polynomial patch on their knots, which its values there tell exactly.
     let s: BSurface = if plain { interpolate_surface(degree, knots, &f) } else { fit_surface(degree, knots, [false, false], tol.fit, &f) };
     match make::flat(&s.points.iter().map(|&h| drop(h)).collect::<Vec<V3>>(), tol.fit) {
         Some(f) => Surface::Plane(f),
@@ -109,7 +100,6 @@ fn across(sides: &[Option<Path>; 4], at: &[V3], tol: Tol) -> Surface {
     }
 }
 
-/// The sheet that fills a closed loop of curves: flat where the loop is, and otherwise across its four sides.
 pub fn fill(l: &[Path]) -> Made<Parts> {
     let bounds = l.iter().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds()));
     let tol = Tol::of(bounds.diagonal(), bounds.reach());

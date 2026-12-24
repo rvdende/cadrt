@@ -40,7 +40,6 @@ fn some<T>(x: Option<T>, why: &str) -> Made<T> {
     }
 }
 
-/// The parts of a metre or a radian that SI's prefixes name.
 fn prefix(p: Option<&str>) -> Real {
     let e: i32 = match p {
         Some("EXA") => 18,
@@ -108,8 +107,6 @@ pub fn read(text: &str) -> Made<Body> {
     Ok(body)
 }
 
-/// A representation placed in another: the one placed, the one it is placed in, and the map between them, or nothing
-/// where the two are one.
 #[derive(Clone, Copy)]
 struct Link {
     child: usize,
@@ -117,7 +114,6 @@ struct Link {
     map: Option<Affine>,
 }
 
-/// Where a representation's items are in the world: once for each way up through what places it.
 fn placements(rep: usize, links: &[Link], seen: &mut Vec<usize>) -> Vec<Affine> {
     if seen.contains(&rep) {
         return Vec::new();
@@ -183,7 +179,6 @@ impl Reader {
         Ok(r)
     }
 
-    /// A unit in millimetres for a length and in radians for an angle.
     fn unit(&self, id: usize) -> Made<Real> {
         if let Some(si) = self.file.get(id, "SI_UNIT") {
             let base = if arg(si, 1)?.word() == Some("METRE") { Real::new(1000.0) } else { ONE };
@@ -277,7 +272,6 @@ impl Reader {
         out
     }
 
-    /// Whether the file holds every entity this one names, and every one they name.
     fn whole(&self, id: usize, seen: &mut Vec<usize>) -> bool {
         if seen.contains(&id) {
             return true;
@@ -340,9 +334,6 @@ impl Reader {
         }
     }
 
-    /// A parabola or a hyperbola, which has no closed form here, as the rational quadratic that is exactly its arc between
-    /// the two ends: the middle point is where the tangents at the ends meet, and for the hyperbola its weight is the
-    /// hyperbolic cosine of half the parameter it spans.
     fn conic(&self, r: &Record, spans: &[V3], way: Option<V3>) -> Made<Curve> {
         let f = self.frame(self.reference(r, 1)?)?;
         let parabola = r.name == "PARABOLA";
@@ -391,8 +382,6 @@ impl Reader {
         Some(out)
     }
 
-    /// Knots that a spline's kind stands for where the file gives none: one span, evenly spaced ones, or evenly spaced
-    /// ones that its ends are clamped to.
     fn implied(&self, id: usize, n: usize, degree: usize) -> Vec<Real> {
         let names: Vec<String> = self.file.all.get(&id).map_or(Vec::new(), |r| r.iter().map(|x| x.name.clone()).collect());
         let even = |k: usize| Real::new(k as f64);
@@ -492,7 +481,6 @@ impl Reader {
         }
     }
 
-    /// How far along a curve that is not closed the points of a face go, each taken to the curve along `toward`.
     fn reach(c: &Curve, around: &[V3], toward: &dyn Fn(V3) -> V3) -> [Real; 2] {
         if let Some(r) = c.range() {
             return r;
@@ -617,7 +605,6 @@ impl Reader {
         Ok(out)
     }
 
-    /// Triangles that meet along a side and lie in one plane are one face.
     fn tessellated(&mut self, r: &Record) -> Made<()> {
         let mut all = Vec::new();
         for item in some(arg(r, 1)?.ids(), "has a tessellated solid whose items are not a list")? {
@@ -774,7 +761,6 @@ impl Reader {
         if u.along { e } else { [e[1], e[0]] }
     }
 
-    /// The loops of a face, without the seams that its surface closes along: those a face passes both ways.
     fn rings(&self, all: Vec<Use>) -> Made<Vec<Vec<Use>>> {
         let mut count: HashMap<usize, usize> = HashMap::new();
         for u in &all {

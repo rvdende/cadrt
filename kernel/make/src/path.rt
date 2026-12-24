@@ -11,16 +11,12 @@ use brep::{Body, Path};
 use geom::{Affine, Bounds, Frame, V3};
 use shape::{Curve, Surface};
 
-/// A stretch of the way that a section goes.
 #[derive(Clone, Drop)]
 pub enum Step {
     Along(Path),
-    /// A motion, and the point that it carries along the way.
     Screw(Screw, V3),
 }
 
-/// What becomes of a section on its way, in proportion to how far it has gone: it turns about the way by `twist` in all, and
-/// ends `scale` times as large.
 #[derive(Clone, Copy)]
 pub struct Law {
     pub twist: Real,
@@ -50,7 +46,6 @@ impl Step {
         }
     }
 
-    /// The stretches of it that a fit can follow: a spline is cut where its curvature jumps.
     fn parts(&self) -> Vec<Step> {
         let Step::Along(p) = self else { return vec![self.clone()] };
         let Curve::Spline(c) = &p.curve else { return vec![self.clone()] };
@@ -69,22 +64,17 @@ impl Step {
     }
 }
 
-/// What carries a section along one stretch, with the maps of the section to where it starts and where it ends.
 #[derive(Drop)]
 enum Go {
-    /// Straight, by `by`, cut off aslant or made larger at its ends.
     Line { ends: [Affine; 2], by: V3, even: bool },
     Screw(Screw),
     Track(Track),
 }
 
-/// A curve with the frame that goes along it without turning about it.
 #[derive(Drop)]
 struct Track {
     path: Path,
-    /// Each with where it starts, the way that its frames are drawn from, and the turn up to there.
     spans: Vec<(Real, V3, Affine)>,
-    /// How far the frame without a turn has turned about the curve against the frames drawn.
     angle: Vec<Piece>,
     long: Vec<Piece>,
     before: Real,
@@ -103,7 +93,6 @@ fn rates(path: &Path, t: Real) -> [V3; 3] {
 }
 
 impl Track {
-    /// The range is that of `along`: a path that goes against its curve is followed from its end.
     fn place(&self, u: Real) -> Real {
         place(&self.path, u)
     }
@@ -121,7 +110,6 @@ impl Track {
         while let Some([a, b]) = todo.pop() {
             let mid = HALF * (a + b);
             let t = ahead(mid);
-            // Off the curve's heading by a third of a right angle or more all along, so that a frame can be drawn from it.
             if !rule.within([a, b], [HALF, INFINITY], PART, &|u| ahead(u).dot(t)) {
                 if b - a <= (range[1] - range[0]) * PART {
                     return None;
@@ -160,7 +148,6 @@ impl Track {
         Some(out)
     }
 
-    /// The turn from the start, for a place in a span that begins at `from`.
     fn within(&self, span: &(Real, V3, Affine), from: Real, u: Real) -> Affine {
         let frame = |u: Real| {
             let t = rates(&self.path, self.place(u))[0];
@@ -178,7 +165,6 @@ impl Track {
         out
     }
 
-    /// Where the section is, and how fast it goes there, over the path's own range.
     fn motion(&self, u: Real) -> [Affine; 3] {
         let k = self.spans.partition_point(|s| s.0 <= u).max(1) - 1;
         let still = self.within(&self.spans[k], self.spans[k].0, u);
@@ -243,7 +229,6 @@ impl Go {
     fn side(&self, p: &Path, tol: Tol) -> Option<Surface> {
         match self {
             Go::Line { ends, by, even } => {
-                // What a section sweeps that keeps its size goes on past its ends, unless it is a spline.
                 let plain = if *even { Some(between(p, &p.moved(&Affine::shift(*by)), tol.merge)) } else { None };
                 match plain {
                     Some(s) if !matches!(s, Surface::Spline(_)) => Some(s),
@@ -258,7 +243,6 @@ impl Go {
         }
     }
 
-    /// Which way the curve of a section sets out.
     fn onward(&self, x: V3) -> V3 {
         match self {
             Go::Line { by, .. } => *by,
@@ -270,7 +254,6 @@ impl Go {
         }
     }
 
-    /// Whether every point of the section goes on to the side that its plane shows, all the way.
     fn unfolds(&self, w: &Wire, tol: Tol) -> bool {
         let rule = Rule::new();
         let least = |go: &dyn Fn(V3) -> Real| {
@@ -301,42 +284,33 @@ impl Go {
     }
 }
 
-/// The projection along `d` to the plane through `o` square to `n`.
 fn shear(o: V3, d: V3, n: V3) -> Affine {
     let k = d.dot(n);
     let column = |e: V3| e - d * (e.dot(n) / k);
     Affine { x: column(V3::X), y: column(V3::Y), z: column(V3::Z), t: d * (o.dot(n) / k) }
 }
 
-/// The least turn about `o` that takes one heading to another.
 fn swing(o: V3, a: V3, b: V3) -> Affine {
     let z = a.cross(b);
     if z.norm() == 0.0 { Affine::IDENTITY } else { Affine::turn(o, z.unit(), z.norm().atan2(a.dot(b))) }
 }
 
-/// What a region passes through that is carried along a way, keeping its angle to it, and turning no more than the way does
-/// but for what the law says. Where the way has a corner between two straight stretches they are cut off in the plane that
-/// halves it.
 pub fn along(w: &Wire, way: &[Step], law: &Law) -> Made<Body> {
     let way = Way::new(w, way, law, true)?;
     way.body(0..way.goes.len())
 }
 
-/// A section laid out along a way.
 #[derive(Drop)]
 pub struct Way {
     section: Wire,
     goes: Vec<Go>,
-    /// Where each stretch takes the section from.
     places: Vec<Affine>,
-    /// After which stretches the way has a corner, with where it is and the heading before and after it.
     pub corners: Vec<(usize, V3, [V3; 2])>,
     closed: bool,
     tol: Tol,
 }
 
 impl Way {
-    /// Where corners are not mitred the stretches end square to the way.
     pub fn new(w: &Wire, way: &[Step], law: &Law, mitred: bool) -> Made<Way> {
         layout(w, way, law, mitred)
     }

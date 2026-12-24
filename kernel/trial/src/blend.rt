@@ -3,12 +3,15 @@
 #![dialect(Rust)]
 
 use crate::engine::{half, holds, made, on, skew};
-use ::blend::{bevel, fillet, Bevel, Crossing, Width};
-use brep::Body;
+use ::blend::{bevel, fillet, vary, Bevel, Crossing, Width};
+use brep::{Body, Look};
+use measure::mass;
 use engine::{cut, join, Place, Solid};
 use geom::{v2, v3, Frame, V3};
 use make::{ball, block, cone, cylinder, elliptic, extrude, polygon};
-use numeric::{lerp, real, Elementary, HALF, PI, Real, TWO, ZERO};
+use numeric::{lerp, real, Elementary, HALF, ONE, PI, Real, TWO, ZERO};
+
+const SMOOTH: Real = Real::new(1e-6);
 
 fn picked(b: &Body, good: &dyn Fn(V3) -> bool) -> Vec<usize> {
     (0..b.edges().len())
@@ -19,7 +22,6 @@ fn picked(b: &Body, good: &dyn Fn(V3) -> bool) -> Vec<usize> {
         .collect()
 }
 
-/// Where the inside corner's edge ends the ball swings about it, its radius away: a torus that touches itself.
 #[test]
 fn a_bent_bar_with_every_edge_that_stands_out() {
     let f = skew();
@@ -39,7 +41,6 @@ fn a_bent_bar_with_every_edge_that_stands_out() {
     }
 }
 
-/// Two faces of the bar lie in one plane, and the ball that touches one of them is as near to the other's plane.
 #[test]
 fn inside_corners_between_a_bar_and_an_eye() {
     let f = skew();
@@ -61,7 +62,6 @@ fn inside_corners_between_a_bar_and_an_eye() {
     holds(fillet(&both, &found, r, Crossing::RunOn), plain + fill * deep * 4.0);
 }
 
-/// The ball just fits the post, and comes to rest where it touches it all round.
 #[test]
 fn ends_as_round_as_what_they_end() {
     let f = skew();
@@ -72,7 +72,6 @@ fn ends_as_round_as_what_they_end() {
     };
     let post = made(cylinder(&f, r, h));
     holds(fillet(&post, &picked(&post, &top(&f, h)), r, Crossing::RunOn), PI * r * r * (h - r) + PI * r.powi(3) * TWO / 3.0);
-    // A slot's floor rounded to half the slot's width, as a ball-ended cutter leaves it.
     let (long, deep) = (Real::new(6.0), Real::new(5.0));
     let plate = made(block(&f.at(f.point(-10.0, -10.0, -8.0)), [20.0, 20.0, 8.0]));
     let plan = vec![
@@ -88,7 +87,166 @@ fn ends_as_round_as_what_they_end() {
     holds(fillet(&slot, &picked(&slot, &top(&f, -deep)), r, Crossing::RunOn), plain + floor);
 }
 
-/// The first face is the one that has `first`, where there is a choice.
+#[test]
+fn a_radius_that_grows_along_an_edge() {
+    let f = skew();
+    let (a, b, h) = (Real::new(20.0), Real::new(16.0), Real::new(10.0));
+    let bar = made(block(&f, [a, b, h]));
+    let edge = picked(&bar, &|p| f.local(p).dist(v3(10.0, 0.0, 10.0)) < 1e-6)[0];
+    for [r, s] in [[1.0, 2.0], [3.0, 0.1], [1.5, 1.5]] {
+        let [r, s] = [r, s].map(|x: f64| Real::new(x));
+        let taken = (ONE - PI / 4.0) * a * (r * r + r * s + s * s) / 3.0;
+        for (from, radii) in [(ZERO, [r, s]), (a, [s, r])] {
+            holds(vary(&bar, edge, f.point(from, ZERO, h), radii), a * b * h - taken);
+        }
+    }
+    assert!(vary(&bar, edge, f.point(ZERO, ZERO, h), [ONE, -ONE]).is_err());
+}
+
+#[test]
+fn balls_as_wide_as_there_is_room_for() {
+    let f = skew();
+    for k in 1..6 {
+        let size = [2.0, 3.0, 5.0].map(|n| lerp(Real::new(4.0), Real::new(12.0), scattered(k, n)));
+        let [a, b, c] = size;
+        let bar = made(block(&f, size));
+        let within = |edges: &[usize], most: Real, left: &dyn Fn(Real) -> Real| {
+            for r in [0.3, 0.99].map(|part| most * Real::new(part)) {
+                holds(fillet(&bar, edges, r, Crossing::RunOn), left(r));
+            }
+            for r in [1.01, 3.0].map(|part| most * Real::new(part)) {
+                assert!(fillet(&bar, edges, r, Crossing::RunOn).is_err());
+            }
+        };
+        let upright = picked(&bar, &|p| (f.local(p).z - c / 2.0).abs() < 1e-6);
+        let taken = |r: Real| (ONE - PI / 4.0) * r * r * c;
+        within(&upright[..1], a.min(b), &|r| a * b * c - taken(r));
+        within(&upright, a.min(b) / 2.0, &|r| a * b * c - taken(r) * 4.0);
+        let all: Vec<usize> = (0..bar.edges().len()).collect();
+        within(&all, a.min(b).min(c) / 2.0, &|r| {
+            let [a, b, c] = size.map(|x| x - r * 2.0);
+            a * b * c + (a * b + b * c + c * a) * r * 2.0 + PI * (a + b + c) * r * r + PI * r.powi(3) * 4.0 / 3.0
+        });
+    }
+}
+
+fn post(f: &Frame, size: [Real; 3], turn: Real, left: usize) -> (Body, Vec<usize>) {
+    let bar = made(block(f, size));
+    let upright = picked(&bar, &|p| (f.local(p).z - size[2] / 2.0).abs() < 1e-6);
+    let made = made(fillet(&bar, &upright[left..], turn, Crossing::RunOn));
+    let top = picked(&made, &|p| (f.local(p).z - size[2]).abs() < 1e-6);
+    (made, top)
+}
+
+fn leaning(f: &Frame, size: [Real; 3], angle: Real, turn: Real, left: usize) -> (Body, [usize; 2]) {
+    let [w, d, h] = size;
+    let slope = angle.tan();
+    let side = |x: Real, y: Real, out: V3| half(f.point(x, y, ZERO), out + f.z * slope, (w + d + h) * 2.0);
+    let sides = [side(ZERO, ZERO, -f.x), side(w, ZERO, f.x), side(ZERO, ZERO, -f.y), side(ZERO, d, f.y)];
+    let bar = made(cut(&made(block(f, size)), &sides.each_ref()));
+    let upright = picked(&bar, &|p| (f.local(p).z - h / 2.0).abs() < 1e-6);
+    let made = made(fillet(&bar, &upright[left..], turn, Crossing::RunOn));
+    let rims = [(ZERO, ZERO), (h * slope, h)].map(|(y, z)| {
+        picked(&made, &|p| {
+            let q = f.local(p);
+            (q.y - y).abs() < 1e-6 && (q.z - z).abs() < 1e-6
+        })[0]
+    });
+    (made, rims)
+}
+
+fn sharp(b: &Body, smooth: Real) -> usize {
+    let look = Look::new(b);
+    let turns = |e: usize| {
+        let (edge, [f, g]) = (&b.edges()[e], look.sides[e]);
+        [1, 2, 3].map(|i| {
+            let p = edge.curve.point(lerp(edge.range[0], edge.range[1], real(i) / 4.0));
+            b.faces()[f].normal(p).angle(b.faces()[g].normal(p))
+        })
+    };
+    let all: Vec<[Real; 3]> = (0..b.edges().len()).map(turns).collect();
+    assert!(all.iter().flatten().all(|&t| t < smooth || t > 0.1));
+    all.iter().filter(|t| t[1] > 0.1).count()
+}
+
+#[test]
+fn a_round_that_ends_where_it_began() {
+    let f = skew();
+    let (size, big) = ([20.0, 16.0, 10.0].map(Real::new), Real::new(3.0));
+    for r in [ONE, TWO, big] {
+        let (bar, top) = post(&f, size, big, 1);
+        let straight = (size[0] + size[1]) * 2.0 - big * 6.0;
+        let turned = PI / 2.0 * ((ONE - PI / 4.0) * r * r * big - r.powi(3) * (Real::new(5.0) / 6.0 - PI / 4.0));
+        let twice = r.powi(3) * (Real::new(5.0) / 3.0 - PI / 2.0);
+        let taken = (ONE - PI / 4.0) * r * r * straight + turned * 3.0 - twice;
+        holds(fillet(&bar, &top[..1], r, Crossing::RunOn), mass(&bar).volume - taken);
+    }
+}
+
+#[test]
+fn rounds_wider_than_the_turns_they_follow() {
+    let f = skew();
+    let (size, turn) = ([20.0, 20.0, 10.0].map(Real::new), HALF);
+    let (bar, top) = post(&f, size, turn, 0);
+    let plain = mass(&bar);
+    let even = mass(&made(fillet(&bar, &top, turn, Crossing::RunOn))).volume;
+    let hair = turn * 1e-6;
+    let next = mass(&made(fillet(&bar, &top, turn + hair, Crossing::RunOn))).volume;
+    assert!((next - even).abs() <= plain.area * hair, "{next} not {even}");
+    for r in [0.6, 1.0, 1.5, 3.0].map(Real::new) {
+        let s = made(fillet(&bar, &top[..1], r, Crossing::RunOn));
+        let m = mass(&s);
+        assert!(m.volume < even && m.volume > plain.volume - (ONE - PI / 4.0) * r * r * 80.0, "{r}: {}", m.volume);
+        let c = f.local(m.centroid);
+        assert!((c.x - 10.0).abs().max((c.y - 10.0).abs()) < 1e-9, "{r}: {c:?}");
+        assert_eq!(sharp(&s, SMOOTH), 8);
+        let (lone, top) = post(&f, size, turn, 1);
+        let c = f.local(mass(&made(fillet(&lone, &top[..1], r, Crossing::RunOn))).centroid);
+        assert!((c.x - c.y).abs().min((c.x + c.y - 20.0).abs()) < 1e-9, "{r}: {c:?}");
+    }
+}
+
+#[test]
+fn rounds_about_leaning_turns() {
+    let f = skew();
+    for k in 1..4 {
+        let [a, b, c, e, g] = [2.0, 3.0, 5.0, 7.0, 11.0].map(|n| scattered(k, n));
+        let size = [lerp(9.0, 14.0, a), lerp(7.0, 11.0, b), lerp(5.0, 8.0, c)];
+        let turn = lerp(1.0, 2.0, g);
+        let (bar, rims) = leaning(&f, size, lerp(2.0, 5.0, e) * PI / 180.0, turn, 0);
+        let plain = mass(&bar);
+        for rim in rims {
+            let mut last = (ZERO, plain.volume);
+            for r in [0.9, 1.0, 1.0 + 1e-8, 1.0 + 1e-6, 1.02, 1.3, 1.8].map(|x| turn * Real::new(x)) {
+                let s = made(fillet(&bar, &[rim], r, Crossing::RunOn));
+                assert_eq!(sharp(&s, SMOOTH), 8);
+                let less = last.1 - mass(&s).volume;
+                assert!(less > 0.0 && less <= plain.area * (r - last.0), "{k} {r}: {less} less than at {}", last.0);
+                last = (r, last.1 - less);
+            }
+        }
+    }
+}
+
+#[test]
+fn radii_that_grow_about_leaning_turns() {
+    let f = skew();
+    let size = [14.0, 11.0, 8.0].map(Real::new);
+    let (bar, rims) = leaning(&f, size, PI / 36.0, TWO, 2);
+    for (rim, z) in rims.into_iter().zip([ZERO, size[2]]) {
+        assert!(vary(&bar, rim, f.point(ZERO, ZERO, z), [HALF, Real::new(3.0)]).is_err());
+        for [r, s] in [[0.5, 1.0], [0.5, 2.0]] {
+            let [r, s] = [r, s].map(|x: f64| Real::new(x));
+            let both = [ZERO, size[1]].map(|y| {
+                let made = made(vary(&bar, rim, f.point(ZERO, y, z), [r, s]));
+                assert_eq!(sharp(&made, Real::new(0.05)), sharp(&bar, SMOOTH) - 3);
+                mass(&made).volume
+            });
+            assert!((both[0] - both[1]).abs() < 1e-7, "{both:?}");
+        }
+    }
+}
+
 fn bevels(b: &Body, edges: &[usize], first: &dyn Fn(V3) -> bool, width: Width) -> Vec<Bevel> {
     let one = |&edge: &usize| {
         let beside = |f: &usize| b.faces()[*f].loops.iter().flatten().any(|u| u.edge == edge);
@@ -104,7 +262,6 @@ fn scattered(k: usize, n: f64) -> Real {
     x - x.floor()
 }
 
-/// What fills a crease takes nothing away, and reaches no farther than it is wide.
 #[test]
 fn points_about_a_filled_crease() {
     let (r, h) = (Real::new(30.0), Real::new(50.0));
@@ -123,7 +280,7 @@ fn points_about_a_filled_crease() {
             let [a, b, c, t] = [2.0, 3.0, 5.0, 7.0].map(|n| scattered(k, n));
             let rim = &both.edges()[crease[k % crease.len()]];
             let p = rim.at(lerp(rim.range[0], rim.range[1], t)) + (v3(a, b, c) * TWO - v3(1.0, 1.0, 1.0)) * (wide * TWO);
-            let far = [&hill, &stone].iter().all(|s| s.nearest(p).is_some_and(|q| q.0.dist(p) > wide));
+            let far = [&hill, &stone].iter().all(|s| Look::new(s).nearest(p).is_some_and(|q| q.dist(p) > wide));
             match was.place(p) {
                 Some(Place::In) => {
                     seen[0] += 1;

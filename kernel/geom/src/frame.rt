@@ -169,7 +169,6 @@ impl Affine {
     }
 }
 
-/// How a rigid body moves at a moment: what is at `p` goes by `go + spin × p`.
 #[derive(Clone, Copy)]
 pub struct Twist {
     pub spin: V3,

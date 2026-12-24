@@ -3,8 +3,10 @@
 #![dialect(Rust)]
 
 use numeric::cheb;
+use numeric::tol::noise;
 use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, PART, Real, TWO, ZERO};
 use crate::{Field, Search};
+use brep::Path;
 use geom::{Bounds, Frame, V3};
 use nurbs::{hermite, lift, BCurve};
 use shape::{near, Curve, Surface};
@@ -16,6 +18,7 @@ pub struct Pair<'a> {
     fb: Field<'a>,
     pub within: Bounds,
     size: Real,
+    far: Real,
     s: &'a Search,
 }
 
@@ -23,8 +26,8 @@ pub struct Pair<'a> {
 pub struct Jet {
     pub x: V3,
     pub t: V3,
-    /// How it bends, if the surfaces tell that.
     pub k: Option<V3>,
+    unsure: Real,
 }
 
 #[derive(Drop)]
@@ -46,7 +49,12 @@ impl<'a> Pair<'a> {
     }
 
     pub fn with(a: &'a Surface, b: Field<'a>, within: Bounds, s: &'a Search) -> Pair<'a> {
-        Pair { a, fa: Field::of(a), fb: b, within, size: within.diagonal(), s }
+        let far = within.corners().iter().map(|c| c.norm()).fold(ZERO, Real::max);
+        Pair { a, fa: Field::of(a), fb: b, within, size: within.diagonal(), far, s }
+    }
+
+    fn clear(&self, off: Real) -> Real {
+        if numeric::negligible(off, self.far) { ZERO } else { off }
     }
 
     pub fn onto(&self, p: V3) -> Option<V3> {
@@ -55,9 +63,10 @@ impl<'a> Pair<'a> {
         loop {
             let (g, _, n) = self.fa.foot(x)?;
             let (h, _, m) = self.fb.foot(x)?;
-            let c = n.dot(m);
-            let [r, s] = numeric::solve::two(1.0, c, c, 1.0, [g, h])?;
-            let step = n * r + m * s;
+            let step = both(n, m, [g, h])?;
+            if self.clear(g) == 0.0 && self.clear(h) == 0.0 {
+                return Some(x);
+            }
             let moved = step.norm();
             if !(moved <= self.size) {
                 return None;
@@ -73,20 +82,18 @@ impl<'a> Pair<'a> {
     pub fn jet(&self, x: V3, way: V3) -> Option<Jet> {
         let (_, p, n) = self.fa.foot(x)?;
         let (_, q, m) = self.fb.foot(x)?;
-        let t = n.cross(m);
-        let t = if t.dot(way) < 0.0 { -t } else { t }.unit();
-        let c = n.dot(m);
-        let [r, s] = numeric::solve::two(1.0, c, c, 1.0, [-self.a.bend(p, t), -self.fb.form(x, q, self.size)?.bend(t, t)])?;
-        let k = n * r + m * s;
-        if t.is_finite() && k.is_finite() { Some(Jet { x, t, k: Some(k) }) } else { None }
+        let t = square(n, m);
+        let t = if t.dot(way) < 0.0 { -t } else { t };
+        let k = both(n, m, [-self.a.bend(p, t), -self.fb.form(x, q, self.size)?.bend(t, t)])?;
+        let unsure = noise(self.far) / n.cross(m).norm();
+        if t.is_finite() && k.is_finite() { Some(Jet { x, t, k: Some(k), unsure }) } else { None }
     }
 
-    /// The curve at a point of both surfaces. Where the parameters of one stall its curvature may have no bound.
     fn end(&self, p: V3, way: V3) -> Option<Jet> {
         self.jet(p, way).or_else(|| {
-            let t = self.fa.foot(p)?.2.cross(self.fb.foot(p)?.2).unit();
+            let t = square(self.fa.foot(p)?.2, self.fb.foot(p)?.2);
             let t = if t.dot(way) < 0.0 { -t } else { t };
-            if t.is_finite() { Some(Jet { x: p, t, k: None }) } else { None }
+            if t.is_finite() { Some(Jet { x: p, t, k: None, unsure: ZERO }) } else { None }
         })
     }
 
@@ -107,8 +114,6 @@ impl<'a> Pair<'a> {
         }
     }
 
-    /// The contact that is found from afar, where Newton's steps may overshoot it. The angle between the normals falls
-    /// toward one, so each step is halved until it does.
     pub fn contact_from(&self, p: V3) -> Option<Contact> {
         let angle = |x: V3| Some(self.fa.foot(x)?.2.cross(self.fb.foot(x)?.2).norm());
         let mut x = self.a.point(self.fa.foot(p)?.1);
@@ -134,8 +139,6 @@ impl<'a> Pair<'a> {
         }
     }
 
-    /// Both surfaces' bending against each other about a point of the first, the way to where their normals would agree if
-    /// it went on so, and whether they touch here: whether going there brings them no nearer than they count as one.
     fn lean(&self, x: V3) -> Option<(Contact, V3, bool)> {
         let (_, u, n) = self.fa.foot(x)?;
         let (h, v, m) = self.fb.foot(x)?;
@@ -162,6 +165,19 @@ impl<'a> Pair<'a> {
         Some((Contact { x, bend, axes }, step, level && h.abs() <= self.s.tol.merge))
     }
 
+    pub fn touch(&self, p: &Path) -> bool {
+        let depth = |t: Real| {
+            let x = p.curve.point(t);
+            let (Some((_, u, n)), Some((_, v, m))) = (self.fa.foot(x), self.fb.foot(x)) else { return INFINITY };
+            let (Some(f), Some(g)) = (self.fa.form(x, u, self.size), self.fb.form(x, v, self.size)) else { return INFINITY };
+            let across = n.cross(p.curve.tangent(t));
+            let side = if n.dot(m) < 0.0 { -ONE } else { ONE };
+            let (slant, bend) = (m.dot(across).abs(), (g.bend(across, across) - side * f.bend(across, across)).abs());
+            HALF * slant * if slant < bend * self.size { slant / bend } else { self.size }
+        };
+        self.s.rule.within(p.range, [-INFINITY, self.s.tol.merge], self.s.tol.fit, &depth)
+    }
+
     fn straight(&self, bend: Real) -> bool {
         HALF * bend.abs() * self.size * self.size <= self.s.tol.merge
     }
@@ -173,8 +189,6 @@ impl<'a> Pair<'a> {
         if c.x.dist(p) <= reach + self.s.tol.merge { Some(c) } else { None }
     }
 
-    /// The ways the curve leaves a pole of one surface that is on the other. About a pole a surface is a fan of lines, with
-    /// or without a tip, and the curve goes along those that the other surface's normal is square to.
     fn pointed(&self, p: V3) -> Option<Vec<V3>> {
         for (s, other) in [(Some(self.a), &self.fb), (self.fb.surface(), &self.fa)] {
             let Some(s) = s else { continue };
@@ -184,10 +198,12 @@ impl<'a> Pair<'a> {
             }
             let m = other.foot(p)?.2;
             let mut out: Vec<V3> = Vec::new();
+            let mut level = true;
             for pole in poles {
                 let slope = |t: Real| cheb::smooth(other.leans(p, m, s, pole, t));
                 let breaks = s.fan(pole);
                 let pieces = cheb::pieces(&self.s.rule, &breaks, numeric::tol::noise(1.0), &|_, _| false, &slope);
+                level = level && pieces.iter().all(|k| k.c.iter().all(|c| c.abs() * self.size <= self.s.tol.merge));
                 for k in cheb::contacts(&pieces, numeric::tol::noise(1.0)) {
                     let d = s.ray(pole, k.at);
                     if !out.iter().any(|o| o.dist(d) <= PART) {
@@ -195,7 +211,9 @@ impl<'a> Pair<'a> {
                     }
                 }
             }
-            return Some(out);
+            if !level {
+                return Some(out);
+            }
         }
         None
     }
@@ -204,17 +222,23 @@ impl<'a> Pair<'a> {
         if let Some(ways) = self.pointed(p) {
             return ways.into_iter().filter_map(|d| self.limit(p, d)).collect();
         }
-        let Some(c) = self.touching(p) else {
-            return [V3::X, V3::Y, V3::Z]
-                .iter()
-                .filter_map(|&w| self.end(p, w))
-                .max_by(|a, b| a.t.dot(a.t).total_cmp(&b.t.dot(b.t)))
-                .map_or(Vec::new(), |j| vec![j, Jet { t: -j.t, ..j }]);
-        };
-        self.crossing(&c)
+        if let Some(c) = self.touching(p) {
+            let ways = self.crossing(&c);
+            // Beside a contact the curve seems half as far as the contact is.
+            if ways.is_empty() || c.x.dist(p) <= TWO * self.s.tol.merge {
+                return ways;
+            }
+        }
+        if !(self.astray(p) <= self.s.tol.merge) {
+            return Vec::new();
+        }
+        [V3::X, V3::Y, V3::Z]
+            .iter()
+            .filter_map(|&w| self.end(p, w))
+            .max_by(|a, b| a.t.dot(a.t).total_cmp(&b.t.dot(b.t)))
+            .map_or(Vec::new(), |j| vec![j, Jet { t: -j.t, ..j }])
     }
 
-    /// The ways from where the surfaces touch along which they go on meeting: none, or two that cross.
     pub fn crossing(&self, c: &Contact) -> Vec<Jet> {
         if self.straight(c.bend[0]) || self.straight(c.bend[1]) || c.bend[0] * c.bend[1] > 0.0 {
             return Vec::new();
@@ -228,7 +252,7 @@ impl<'a> Pair<'a> {
     /// rounding does and what the distance does are alike. How it bends the normals do not tell there.
     pub fn limit(&self, x: V3, d: V3) -> Option<Jet> {
         let beside = self.onto(x + d * (self.size * EPSILON.cbrt()))?;
-        self.jet(beside, d).map(|_| Jet { x, t: d, k: None })
+        self.jet(beside, d).map(|_| Jet { x, t: d, k: None, unsure: ZERO })
     }
 
     fn piece(&self, a: &Jet, b: &Jet) -> (BCurve, Real) {
@@ -247,19 +271,16 @@ impl<'a> Pair<'a> {
         }
     }
 
-    /// How far a fitted piece is at most from the curve that the surfaces share. Where they meet at a slant that is much
-    /// more than how far it is from either, so far as their distances are more than rounding.
+    fn astray(&self, x: V3) -> Real {
+        let (Some((g, _, n)), Some((h, _, m))) = (self.fa.foot(x), self.fb.foot(x)) else { return INFINITY };
+        let off = [self.clear(g), self.clear(h)];
+        both(n, m, off).map_or(off[0].abs().max(off[1].abs()), |step| step.norm())
+    }
+
     fn strays(&self, c: &BCurve, long: Real) -> Real {
         let mut worst: Real = ZERO;
         for t in nurbs::quintic_places() {
-            let x = c.point(long * t);
-            let (Some((g, _, n)), Some((h, _, m))) = (self.fa.foot(x), self.fb.foot(x)) else { return INFINITY };
-            let clear = |x: Real| if numeric::negligible(x, self.size) { ZERO } else { x };
-            let cos = n.dot(m);
-            let off = match numeric::solve::two(1.0, cos, cos, 1.0, [clear(g), clear(h)]) {
-                Some([r, s]) => (n * r + m * s).norm(),
-                None => clear(g).abs().max(clear(h).abs()),
-            };
+            let off = self.astray(c.point(long * t));
             if !(off <= self.s.tol.fit) {
                 return INFINITY;
             }
@@ -268,13 +289,16 @@ impl<'a> Pair<'a> {
         worst
     }
 
-    /// Follows the curve from a jet until it comes to one of the stops or leaves the box, or tells where it was lost. `stops[from]` is the start, if it
-    /// is one of them. After the first piece `keep` is asked whether the curve is wanted, and where there is none, whether it
-    /// would be: a surface may end there.
-    ///
-    /// A step is as long as lets its quintic keep to both surfaces. A step onto another branch does not: the two quintics
-    /// at whose ends it would be a jump have nothing of either surface between them. Past a stop there may be no surface to
-    /// step onto, and the nearest there is may be behind, so where a step fails those stops that are about that far off are tried as its end.
+    fn keeps(&self, a: &Jet, b: &Jet, first: bool) -> Option<([Jet; 2], BCurve, Real, Real)> {
+        let free = |j: &Jet| Jet { k: None, ..*j };
+        let tries = [(*a, *b), (*a, free(b)), (free(a), free(b))];
+        tries.iter().take(if first { 3 } else { 2 }).find_map(|(a, b)| {
+            let (c, long) = self.piece(a, b);
+            let off = if long > self.s.tol.merge { self.strays(&c, long) } else { INFINITY };
+            if off.is_finite() { Some((bent(a, b, long), c, long, off)) } else { None }
+        })
+    }
+
     pub fn follow(
         &self,
         start: &Jet,
@@ -291,50 +315,44 @@ impl<'a> Pair<'a> {
         loop {
             let here = jets[jets.len() - 1];
             let first = jets.len() == 1;
-            let (next, c, long, off) = loop {
+            let ([bends, next], c, long, off) = loop {
                 if step <= self.size * EPSILON.sqrt() {
-                    // Beside an edge it is kept for as far as the two count as one, and at a slant that is farther.
                     let goes_on = at[at.len() - 1] > clear || [TWO * merge, clear].iter().all(|&d| keep(start.x + start.t * d));
                     return if goes_on { Err(here.x) } else { Ok((at, jets, End::Out)) };
                 }
                 let ahead = here.x + here.t * step + here.k.unwrap_or(V3::ZERO) * (HALF * step * step);
                 let onward = |j: &Jet| [here.t, j.t].iter().all(|&t| (j.x - here.x).dot(t) > 0.0);
                 let next = self.onto(ahead).and_then(|x| self.jet(x, here.t)).filter(onward);
-                if let Some(next) = next {
-                    let (c, long) = self.piece(&here, &next);
-                    let off = if long > merge { self.strays(&c, long) } else { INFINITY };
-                    if off.is_finite() {
-                        break (next, c, long, off);
-                    }
+                if let Some(found) = next.and_then(|next| self.keeps(&here, &next, first)) {
+                    break found;
                 }
                 for (i, &p) in stops.iter().enumerate() {
                     let d = p - here.x;
                     if first && from == Some(i) || d.norm() > step || d.norm() <= HALF * step || d.dot(here.t) <= 0.0 {
                         continue;
                     }
-                    let Some(end) = self.arriving(p, d) else { continue };
-                    let (c, long) = self.piece(&here, &end);
-                    if !self.strays(&c, long).is_finite() {
-                        continue;
-                    }
+                    let Some(([bends, end], c, long, _)) = self.arriving(p, d).and_then(|end| self.keeps(&here, &end, first)) else { continue };
                     if first && !keep(c.point(HALF * long)) {
                         return Ok((at, jets, End::Out));
                     }
                     at.push(at[at.len() - 1] + long);
-                    jets.push(end);
+                    jets.pop();
+                    jets.extend([bends, end]);
                     return Ok((at, jets, End::At(i)));
                 }
                 step *= 0.5;
             };
             let path = Curve::spline(c);
-            let reach = path.bounds(0.0, long).grow(merge);
+            let beside = merge.max(here.unsure).max(next.unsure);
+            let reach = path.bounds(0.0, long).grow(beside);
             let mut stop: Option<(Real, usize)> = None;
             for (i, &p) in stops.iter().enumerate() {
                 if first && from == Some(i) || !reach.has(p) {
                     continue;
                 }
                 let t = path.nearest(p, 0.0, long);
-                if path.point(t).dist(p) <= merge && t > merge && stop.map_or(true, |s| t < s.0) {
+                let (x, sooner) = (path.point(t), t > merge && stop.map_or(true, |s| t < s.0));
+                if sooner && (x.dist(p) <= merge || x.dist(p) <= beside && [p, (x + p) * HALF].iter().all(|&q| self.astray(q) <= self.s.tol.fit)) {
                     stop = Some((t, i));
                 }
             }
@@ -348,13 +366,15 @@ impl<'a> Pair<'a> {
             if let Some((t, i)) = stop {
                 let way = path.tangent(t);
                 let end = self.arriving(stops[i], way).ok_or(here.x)?;
-                let (_, long) = self.piece(&here, &end);
+                let (ends, long) = self.keeps(&here, &end, first).map_or_else(|| ([here, end], self.piece(&here, &end).1), |x| (x.0, x.2));
                 at.push(so_far + long);
-                jets.push(end);
+                jets.pop();
+                jets.extend(ends);
                 return Ok((at, jets, End::At(i)));
             }
             at.push(so_far + long);
-            jets.push(next);
+            jets.pop();
+            jets.extend([bends, next]);
             if !room.has(next.x) {
                 return Ok((at, jets, End::Out));
             }
@@ -366,13 +386,8 @@ impl<'a> Pair<'a> {
     }
 
     fn arriving(&self, p: V3, way: V3) -> Option<Jet> {
-        match self.pointed(p).is_some() || self.touching(p).is_some() {
-            true => {
-                let out = self.leaving(p).into_iter().max_by(|a, b| (-a.t.dot(way)).total_cmp(&-b.t.dot(way)))?;
-                Some(Jet { x: p, t: -out.t, k: out.k })
-            }
-            false => self.end(p, way),
-        }
+        let out = self.leaving(p).into_iter().max_by(|a, b| (-a.t.dot(way)).total_cmp(&-b.t.dot(way)))?;
+        Some(Jet { x: p, t: -out.t, ..out })
     }
 
     pub fn curve(&self, at: &[Real], found: &[Jet]) -> (Curve, [Real; 2], bool) {
@@ -398,7 +413,7 @@ impl<'a> Pair<'a> {
             let round = Curve::Circle { f: flat, r };
             let mut all = vec![round];
             for s in [Some(self.a), self.fb.surface()].into_iter().flatten() {
-                for c in crate::flat(&flat.at(mid.x), s, mid.x, self.size, self.s.tol.merge, 0.0).unwrap_or_default() {
+                for c in crate::flat(&flat.at(mid.x), s, mid.x, self.size, &self.s.tol, 0.0).unwrap_or_default() {
                     if !c.is_line() {
                         all.push(c);
                     }
@@ -431,8 +446,22 @@ impl<'a> Pair<'a> {
     }
 }
 
-/// Two ends of a stretch of this length, each with the bend that the rest of them leaves it where none is known: that of
-/// the polynomial of the lowest degree through them.
+/// The way square to two normals. Where they lean little their product has few digits, so that it is made square to one again.
+fn square(n: V3, m: V3) -> V3 {
+    let t = n.cross(m).unit();
+    (t - n * t.dot(n)).unit()
+}
+
+/// The least step that goes as far along each of two normals as told. Their cross product keeps twice the digits that their
+/// cosine keeps of how little they lean.
+fn both(n: V3, m: V3, [g, h]: [Real; 2]) -> Option<V3> {
+    let t = n.cross(m);
+    if numeric::negligible(t.norm(), 1.0) {
+        return None;
+    }
+    Some((m.cross(t) * g + t.cross(n) * h) / t.norm2())
+}
+
 fn bent(a: &Jet, b: &Jet, long: Real) -> [Jet; 2] {
     let one = |a: &Jet, b: &Jet| {
         let off = b.x - a.x - a.t * long;

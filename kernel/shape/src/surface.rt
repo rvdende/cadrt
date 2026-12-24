@@ -3,7 +3,7 @@
 #![dialect(Rust)]
 
 use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, INFINITY, ONE, PART, PI, Real, TWO, ZERO, lerp, real};
-use numeric::cheb::{self, Piece, Rule, Seen};
+use numeric::roots::between;
 use crate::sheet::{nearest_pole, revolved, Pole, Sheet};
 use crate::{near, wrap, Curve, TURN};
 use geom::{v2, Affine, Bounds, Frame, V2, V3};
@@ -14,7 +14,6 @@ use std::sync::Arc;
 /// A surface with two parameters. Its own normal is `S_u × S_v`, outward for the round ones.
 #[derive(Clone, Drop)]
 pub enum Surface {
-    /// `o + u x + v y`.
     Plane(Frame),
     /// At the angle u about z, `v` up it.
     Cylinder { f: Frame, r: Real },
@@ -45,7 +44,6 @@ impl Surface {
         Surface::Spline(Arc::new(Sheet::new(s)))
     }
 
-    /// The cone through a circle of radius `r0` about the frame's origin and one of `r1` at `h` along its axis.
     pub fn cone(f: &Frame, r0: Real, r1: Real, h: Real) -> Surface {
         if h < 0.0 {
             return Surface::cone(&f.at(f.o + f.z * h), r1, r0, -h);
@@ -94,7 +92,6 @@ impl Surface {
         }
     }
 
-    /// The point with the ways that the parameters go there, and the normal.
     pub fn stand(&self, q: V2) -> (Patch, V3) {
         let j = self.patch(q.x, q.y, 1);
         let s = match self {
@@ -110,8 +107,6 @@ impl Surface {
             return (j, n.unit());
         }
         let j = s.patch(q.x, q.y, 2);
-        // Where a derivative vanishes, at a pole or at control points that coincide, the normal is the limit from inside:
-        // the first term of the cross product's series toward the middle that does not vanish too.
         let (x, y) = (HALF * (a + b) - q.x, HALF * (c + d) - q.y);
         let (u, v) = (j.uu * x + j.uv * y, j.uv * x + j.vv * y);
         let first = j.u.cross(v) + u.cross(j.v);
@@ -188,12 +183,10 @@ impl Surface {
         }
     }
 
-    /// The points where all the lines of one parameter meet, so that Newton's method on the parameters finds nothing.
     pub fn singularities(&self) -> Vec<V3> {
         if matches!(self, Surface::Sphere { .. }) { Vec::new() } else { self.tips() }
     }
 
-    /// The points that are each a whole side of the parameters.
     pub fn tips(&self) -> Vec<V3> {
         match self {
             Surface::Spline(s) => s.poles.iter().flatten().filter_map(|p| *p).collect(),
@@ -205,14 +198,12 @@ impl Surface {
         if matches!(self, Surface::Sphere { .. }) { Vec::new() } else { self.poles_at(p, close) }
     }
 
-    /// The direction in which a line leaves a pole.
     pub fn ray(&self, pole: Pole, t: Real) -> V3 {
         let (way, x, high) = pole;
         let d = if way == 0 { self.patch(x, t, 1).u } else { self.patch(t, x, 1).v };
         if high { -d.unit() } else { d.unit() }
     }
 
-    /// The parameters of the lines that leave a pole, parted where those may turn a corner.
     pub fn fan(&self, pole: Pole) -> Vec<Real> {
         match self {
             Surface::Spline(s) => s.s.breaks(1 - pole.0),
@@ -273,7 +264,6 @@ impl Surface {
         }
     }
 
-    /// The poles within `close` of a point.
     pub fn poles_at(&self, p: V3, close: Real) -> Vec<Pole> {
         if let Surface::Spline(s) = self {
             return s.poles_at(p, close);
@@ -283,15 +273,10 @@ impl Surface {
         [at(0), at(1)].into_iter().flatten().collect()
     }
 
-    /// The one of them on the side of which `beside` is.
     pub fn pole(&self, p: V3, close: Real, beside: V2) -> Option<Pole> {
         nearest_pole(self.poles_at(p, close), beside)
     }
 
-    /// The other parameter of the line that leaves a pole along `d`, near `guess`. There all its lines meet, each with a
-    /// direction of its own, so that Newton's method on the direction finds it to rounding. Where they all leave one way, as
-    /// where a torus touches itself, they part by how they bend, which the secant method then goes by: `bend` is how what
-    /// leaves along `d` does.
     pub fn leaving(&self, pole: Pole, d: V3, bend: V3, guess: Real) -> Real {
         let (way, x, high) = pole;
         let d = if high { -d } else { d };
@@ -322,8 +307,6 @@ impl Surface {
         }
     }
 
-    /// The angle at which `beside` is seen from a point of the surface, and whether from an upper pole: where both poles are
-    /// one point, what is at one of them does not meet there what is at the other.
     pub fn heading(&self, at: V3, beside: V3) -> (Real, bool) {
         let periods = self.periods();
         let poles = self.poles_at(at, PART * at.dist(beside));
@@ -341,15 +324,8 @@ impl Surface {
             return (if high == (way == 1) { angle } else { -angle }, high);
         }
         let q = self.invert(at, None);
-        let r = self.invert(beside, Some(q));
-        let j = self.patch(q.x, q.y, 1);
-        let mut d = r - q;
-        for (x, p) in [&mut d.x, &mut d.y].into_iter().zip(periods) {
-            if let Some(p) = p {
-                *x -= (*x / p).round() * p;
-            }
-        }
-        ((d.y * j.v.norm()).atan2(d.x * j.u.norm()), false)
+        let (d, x) = (beside - at, self.patch(q.x, q.y, 1).u.unit());
+        (d.dot(self.normal(q).cross(x)).atan2(d.dot(x)), false)
     }
 
     pub fn is_plane(&self) -> bool {
@@ -395,9 +371,6 @@ impl Surface {
         Curvature { most: mean + half, least: mean - half, along: a * t.cos() + b * t.sin() }
     }
 
-    /// The parameters, or if a spline's pole is there some just beside it. The curvature divides by the squares of the
-    /// tangents, which are nought there. At a fourth root of a rounding away, what rounding does to it is as little as
-    /// what the distance does.
     fn off_pole(&self, q: V2) -> V2 {
         let Surface::Spline(s) = self else { return q };
         let step = EPSILON.sqrt().sqrt();
@@ -414,6 +387,19 @@ impl Surface {
         let c = self.curvature(q);
         let x = along.dot(c.along);
         c.most * x * x + c.least * (ONE - x * x).max(0.0)
+    }
+
+    pub fn tilt(&self, q: V2, off: Real) -> Real {
+        let c = self.curvature(q);
+        let bent = c.most.abs().max(c.least.abs());
+        let Surface::Spline(s) = self else { return off * bent };
+        let j = self.patch(q.x, q.y, 1);
+        let steep = |way: usize, x: Real, d: V3| {
+            let (knots, n) = (&s.s.knots[way], s.s.degree[way]);
+            let i = nurbs::basis::span(knots, n, x);
+            real(2 * n * n) / (d.norm() * (knots[i + 1] - knots[i]))
+        };
+        off * bent.max(steep(0, q.x, j.u) + steep(1, q.y, j.v))
     }
 
     pub fn moved(&self, m: &Affine, u: [Real; 2], v: [Real; 2]) -> Surface {
@@ -458,8 +444,6 @@ impl Surface {
         }
     }
 
-    /// The surface run on by `by` past each edge that it ends at, but no farther than its last span is long: how a surface
-    /// goes on is told by how it was, over about as much of it.
     pub fn past(&self, by: Real) -> Surface {
         let Surface::Spline(sheet) = self else { return self.clone() };
         let rule = numeric::cheb::Rule::new();
@@ -501,39 +485,49 @@ impl Surface {
         Some(q)
     }
 
-    /// Where a curve that lies in a spline surface passes the knots given of each of its two ways. A parameter that goes round
-    /// is counted from the curve's middle, so that it does not jump where it starts.
-    pub fn passes(&self, c: &Curve, range: [Real; 2], knots: [&[Real]; 2], fit: Real, rule: &Rule) -> Vec<Real> {
+    pub fn passes(&self, c: &Curve, breaks: &[Real], knots: [&[Real]; 2]) -> Vec<Real> {
         let Surface::Spline(sheet) = self else { return Vec::new() };
-        let middle = self.invert(c.point(HALF * (range[0] + range[1])), None);
-        let j = self.patch(middle.x, middle.y, 1);
+        let ends = [0, 1].map(|way| if sheet.wraps[way] { 0 } else { 1 });
         let mut out = Vec::new();
-        let last = Cell::new(middle);
+        if (0..2).all(|way| ends[way] + 1 >= knots[way].len()) {
+            return out;
+        }
+        let last = Cell::new(self.invert(c.point(HALF * (breaks[0] + breaks[breaks.len() - 1])), None));
+        let middle = [last.get().x, last.get().y];
+        let wide = [0, 1].map(|way| knots[way][knots[way].len() - 1] - knots[way][0]);
+        let round = |x: Real, way: usize| if sheet.wraps[way] { x - ((x - middle[way]) / wide[way]).round() * wide[way] } else { x };
+        let at = |t: Real| {
+            last.set(self.invert(c.point(t), Some(last.get())));
+            [round(last.get().x, 0), round(last.get().y, 1)]
+        };
+        let mut places: Vec<Real> = breaks.windows(2).flat_map(|w| [PART, HALF].map(|k| lerp(w[0], w[1], k))).collect();
+        places.extend(breaks.windows(2).last().map(|w| lerp(w[0], w[1], ONE - PART)));
+        let seen: Vec<(Real, [Real; 2])> = places.into_iter().map(|t| (t, at(t))).collect();
         for way in 0..2 {
-            let (first, last_knot) = (if sheet.wraps[way] { 0 } else { 1 }, knots[way].len() - 1);
-            if first == last_knot {
-                continue;
-            }
-            let wide = knots[way][last_knot] - knots[way][0];
-            let round = |x: Real| if sheet.wraps[way] { x - ((x - [middle.x, middle.y][way]) / wide).round() * wide } else { x };
-            let at = |t: Real| {
-                let q = self.invert(c.point(t), Some(last.get()));
-                last.set(q);
-                Seen { value: round([q.x, q.y][way]), cell: sheet.stretch(q), past: [ZERO; 2] }
-            };
-            let fit = (wide * PART).max(fit / [j.u, j.v][way].norm());
-            let pieces = cheb::pieces(rule, &range, fit, &|_, _| false, &at);
-            for k in &knots[way][first..last_knot] {
-                let k = round(*k);
-                let level = |p: &Piece| Piece { range: p.range, c: p.c.iter().map(|x| x - k).collect() };
-                let met = cheb::contacts(&pieces.iter().map(level).collect::<Vec<Piece>>(), fit);
-                out.extend(met.iter().filter(|m| m.signs[0] * m.signs[1] < 0.0 && (at(m.at).value - k).abs() <= fit).map(|m| m.at));
+            for k in knots[way].iter().take(knots[way].len() - 1).skip(ends[way]) {
+                let k = round(*k, way);
+                let (mut before, mut on): (Option<(Real, bool)>, Option<Real>) = (None, None);
+                for &(t, x) in &seen {
+                    let off = x[way] - k;
+                    if off.abs() <= wide[way] * PART {
+                        on = Some(t);
+                        continue;
+                    }
+                    if let Some((from, up)) = before {
+                        if up != (off > 0.0) {
+                            let t = on.unwrap_or_else(|| between(&|t| at(t)[way] - k, from, t));
+                            if (at(t)[way] - k).abs() < wide[way] * HALF * HALF {
+                                out.push(t);
+                            }
+                        }
+                    }
+                    (before, on) = (Some((t, off > 0.0)), None);
+                }
             }
         }
         out
     }
 
-    /// The curve about which the surface is a tube, and the tube's radius.
     pub fn spine(&self) -> Option<(Curve, Real)> {
         match self {
             Surface::Cylinder { f, r } => Some((Curve::Line { o: f.o, d: f.z }, *r)),
@@ -542,7 +536,6 @@ impl Surface {
         }
     }
 
-    /// The surface moved by `d` along its normals, if that leaves more of it than `least` across.
     pub fn offset(&self, d: Real, least: Real) -> Option<Surface> {
         Some(match self {
             Surface::Plane(f) => Surface::Plane(f.at(f.o + f.z * d)),
@@ -556,7 +549,6 @@ impl Surface {
         })
     }
 
-    /// Whether the parameters of this surface reach every point of the other: those of a spline reach only its own sheet.
     pub fn spans(&self, other: &Surface) -> bool {
         match (self, other) {
             (Surface::Spline(s), Surface::Spline(t)) => Arc::ptr_eq(s, t),
@@ -635,8 +627,6 @@ fn skin_bounds(f: &Frame, major: Real, minor: Real, u: [Real; 2], v: [Real; 2]) 
             out = out.join(&ring(t));
         }
     }
-    // Between those circles a slanted axis can reach farther, by at most what the arcs bulge over their chords: the
-    // box of the circles at the corners of each quarter holds all but that. We find the reach along each axis.
     for i in 0..3 {
         let (x, y, z) = (f.x.at(i), f.y.at(i), f.z.at(i));
         for a in [y.atan2(x), y.atan2(x) + PI] {

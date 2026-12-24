@@ -2,13 +2,8 @@
 
 #![dialect(Rust)]
 
-/// Whether a place is inside each of the surfaces, where that can be told.
 pub type Place = Vec<Option<bool>>;
 
-/// Whether there is solid at a place, as places seen tell it.
-///
-/// To go further in is never to leave the solid: where a place seen is solid, so is each that is inside all that that is
-/// inside, and where it is not, neither is any that is inside no others. A place that this leaves open is open.
 pub fn solid(seen: &[(Place, bool)], at: &Place) -> Option<bool> {
     if at.is_empty() {
         return Some(false);
@@ -23,7 +18,6 @@ pub fn solid(seen: &[(Place, bool)], at: &Place) -> Option<bool> {
     if says[0] != says[1] { Some(says[1]) } else { None }
 }
 
-/// Whether there is solid at just this place, where all that was seen of it agrees.
 pub fn known(seen: &[(Place, bool)], at: &Place) -> Option<bool> {
     let mut here = seen.iter().filter(|s| s.0 == *at).map(|s| s.1);
     let first = here.next()?;

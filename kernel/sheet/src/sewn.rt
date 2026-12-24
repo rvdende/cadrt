@@ -10,7 +10,6 @@ use engine::{Points, Solid};
 use geom::Bounds;
 use shape::Curve;
 
-/// The solid that sheets close, whichever way each of them faces: wherever one ends another has to begin along the same curve.
 pub fn sewn(sheets: &[Parts]) -> Made<Body> {
     let bounds = sheets.iter().fold(Bounds::EMPTY, |b, s| (0..s.faces.len()).fold(b, |b, f| b.join(&s.region(f).bounds())));
     let tol = Tol::of(bounds.diagonal(), bounds.reach());
@@ -77,7 +76,6 @@ pub fn sewn(sheets: &[Parts]) -> Made<Body> {
     }
 }
 
-/// Whether two edges are one, and if so whether they go the same way.
 fn same(e: &Edge, ends: [usize; 2], o: &Edge, tol: Tol) -> Option<bool> {
     if ends != o.ends && ends != [o.ends[1], o.ends[0]] {
         return None;

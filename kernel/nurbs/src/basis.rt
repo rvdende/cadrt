@@ -30,9 +30,6 @@ pub fn span(knots: &[Real], degree: usize, x: Real) -> usize {
     lo
 }
 
-/// The `degree + 1` basis functions that are not nought in the span, and their derivatives up to `order`.
-///
-/// `N` is more than the degree.
 pub fn basis<const N: usize>(knots: &[Real], degree: usize, span: usize, x: Real, order: usize) -> [[Real; N]; 4] {
     let mut out = [[ZERO; N]; 4];
     let p = degree;
@@ -106,8 +103,6 @@ pub fn greville(knots: &[Real], degree: usize) -> Vec<Real> {
     (0..n).map(mean).collect()
 }
 
-/// Knots for a fit in `degree` to what is made of the first derivatives of a spline with these knots: each break keeps the
-/// smoothness that those have there.
 pub fn following(knots: &[Real], own: usize, degree: usize) -> Vec<Real> {
     let all = breaks(knots, own);
     let copies = |i: usize| {

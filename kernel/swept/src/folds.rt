@@ -9,19 +9,12 @@ use geom::{v2, V2, V3};
 use meet::{contours, Search, Tail};
 use shape::Sheet;
 
-/// The ranges of parts of a sheet of which none passes through itself beside where it folds, and the places where they part. `out`
-/// is the way out of the body at a place of it: that stays what it is where the sheet turns back.
-///
-/// Along a fold some way over the parameters does not move the place. Where the fold runs that way itself it turns back, and
-/// from there the sheet goes on through itself, on either side of the place along that way: we cut it across that. After
-/// `tails` and `netted` of leancad's `Carry.lean` (MIT OR Apache-2.0), but for how those places are found.
 pub fn unfolded(sheet: &Sheet, out: &dyn Fn(V2) -> V3, s: &Search) -> Made<(Vec<[[Real; 2]; 2]>, Vec<(V2, Tail)>)> {
     let range = [sheet.range(0), sheet.range(1)];
     let long = sheet.long();
     let size = long[0].max(long[1]);
     let unit = v2((range[0][1] - range[0][0]) / long[0], (range[1][1] - range[1][0]) / long[1]);
     let place = |x: V2| v2(range[0][0] + x.x * unit.x, range[1][0] + x.y * unit.y);
-    // How the area turns over, with its slopes: the way out is square to the sheet, so that how it turns tells nothing.
     let area = |x: V2| {
         let q = place(x);
         let p = sheet.s.patch(q.x, q.y, 2);

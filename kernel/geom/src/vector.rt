@@ -53,7 +53,6 @@ impl V3 {
         (self - o).norm2()
     }
 
-    /// The unit vector this way. A vector of no length has none, and gives nought.
     pub fn unit(self) -> V3 {
         // Scaled first, so that the squares neither vanish nor overflow.
         let m = self.largest();

@@ -3,7 +3,8 @@
 #![dialect(Rust)]
 
 use numeric::tol::noise;
-use numeric::{Elementary, ONE, Real, Tol, TWO, ZERO, lerp};
+use numeric::cheb::Rule;
+use numeric::{Elementary, INFINITY, ONE, Real, Tol, TWO, ZERO, lerp, real};
 use crate::{along, invalid, tube::outward, tube::starts, Leg, Law, Made, Screw, Step, Tube, Wire};
 use brep::{Body, Parts, Path, Use};
 use geom::{Affine, Frame, V3};
@@ -16,7 +17,6 @@ pub fn extrude(w: &Wire, by: V3) -> Made<Body> {
     slide(w, by)?.body()
 }
 
-/// The sheet that curves sweep as they slide.
 pub fn extrude_sheet(w: &Wire, by: V3) -> Made<Parts> {
     Ok(slide(w, by)?.sheet())
 }
@@ -30,7 +30,6 @@ fn slide(w: &Wire, by: V3) -> Made<Tube> {
     Ok(ruled(&w, &w.moved(&Affine::shift(by))))
 }
 
-/// The straight lines between two sections, each of which lies wholly to one side of the other's plane.
 pub fn loft(first: &Wire, last: &Wire) -> Made<Body> {
     let matched = first.outer == last.outer
         && first.loops.len() == last.loops.len()
@@ -75,7 +74,6 @@ fn ruled(w: &Wire, top: &Wire) -> Tube {
     }
 }
 
-/// The straight lines from a region to a point off its plane.
 pub fn pyramid(w: &Wire, tip: V3) -> Made<Body> {
     let tol = w.tol().merge;
     let up = (tip - w.frame.o).dot(w.frame.z);
@@ -132,7 +130,6 @@ pub fn pyramid(w: &Wire, tip: V3) -> Made<Body> {
     Ok(b.body()?)
 }
 
-/// What the straight lines from a curve to a point lie on.
 pub fn toward(p: &Path, tip: V3, tol: Real) -> Surface {
     match &p.curve {
         Curve::Line { .. } => Surface::Plane(Frame::toward(tip, (p.to() - p.from()).cross(tip - p.from()), p.to() - p.from())),
@@ -198,8 +195,6 @@ pub fn between(p: &Path, q: &Path, tol: Real) -> Surface {
     })
 }
 
-/// Whether the lines between two arcs about one axis all meet it: they turn equally far, from the same direction. Where
-/// both go the whole way round it does not matter where they start.
 fn together(p: &Path, q: &Path, tol: Real) -> bool {
     let (Curve::Circle { f, r }, Curve::Circle { f: g, r: s }) = (&p.curve, &q.curve) else {
         return false;
@@ -212,7 +207,6 @@ fn together(p: &Path, q: &Path, tol: Real) -> bool {
     (a - b).abs() * far <= tol && (round || start(p.from(), f.o).dist(start(q.from(), g.o)) * far <= tol)
 }
 
-/// The plane that all these points lie on.
 pub fn flat(points: &[V3], tol: Real) -> Option<Frame> {
     let o = points[0];
     let most = |size: &dyn Fn(V3) -> Real| points.iter().map(|&p| p - o).max_by(|a, b| size(*a).total_cmp(&size(*b)));
@@ -228,7 +222,6 @@ pub fn revolve(w: &Wire, axis: &Frame, angle: Real) -> Made<Body> {
     spin(w, axis, angle)?.body()
 }
 
-/// The sheet that curves sweep as they turn.
 pub fn revolve_sheet(w: &Wire, axis: &Frame, angle: Real) -> Made<Parts> {
     Ok(spin(w, axis, angle)?.sheet())
 }
@@ -250,7 +243,8 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
     };
     let f = Frame::toward(axis.o, axis.z, if ahead { x } else { -x });
     let round = angle >= TURN - noise(TURN);
-    let w = w.halved(&vec![true; w.loops.len()]);
+    let (about, rule) = (Screw { axis: f, angle, rise: ZERO }, Rule::new());
+    let w = w.parted(&|_, p| about.parts(p, &rule, fine));
     let w = if w.frame.z.dot(f.y) < 0.0 { w.reversed() } else { w };
     let turn = Affine::turn(f.o, f.z, angle);
     let rail = |a: V3| {
@@ -274,10 +268,8 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
     Ok(Tube { first: w.loops, legs: vec![Leg { rails, sides, last }], caps: [cap, capped], outer: w.outer })
 }
 
-/// What a curve is, going only by how far it is from the axis of `f` and how high, where that is a line or an arc. The curve
-/// may go round the axis as well.
 pub fn meridian(p: &Path, f: &Frame, tol: Tol) -> Option<Path> {
-    let rule = numeric::cheb::Rule::new();
+    let rule = Rule::new();
     let at = |t: Real| {
         let q = f.local(p.curve.point(t));
         f.point(q.x.hypot(q.y), 0.0, q.z)
@@ -293,7 +285,6 @@ pub fn meridian(p: &Path, f: &Frame, tol: Tol) -> Option<Path> {
         let (curve, range) = Curve::segment(a, b);
         return Some(Path { curve, range, along: true });
     }
-    // On the line square to the middle of `ab`, as far from `c` as from `a`.
     let m = a.lerp(b, 0.5);
     let o = m + n * (((c - m).norm2() - (a - m).norm2()) / (TWO * (c - m).dot(n)));
     let r = o.dist(a);
@@ -305,12 +296,12 @@ pub fn meridian(p: &Path, f: &Frame, tol: Tol) -> Option<Path> {
 
 pub fn spun(p: &Path, f: &Frame, angle: Real, fine: Tol) -> Option<Surface> {
     let tol = fine.merge;
+    if Rule::new().within(p.range, [-INFINITY, tol], fine.fit, &|t| f.local(p.curve.point(t)).x) {
+        return None;
+    }
     let (a, b) = (f.local(p.from()), f.local(p.to()));
     match &p.curve {
         Curve::Line { .. } => {
-            if a.x <= tol && b.x <= tol {
-                return None;
-            }
             if (a.z - b.z).abs() <= tol {
                 return Some(Surface::Plane(f.at(f.point(0.0, 0.0, a.z))));
             }
@@ -333,7 +324,11 @@ pub fn spun(p: &Path, f: &Frame, angle: Real, fine: Tol) -> Option<Surface> {
             if let Some(p) = meridian(p, f, fine) {
                 return spun(&p, f, angle, fine);
             }
-            let mut c = p.curve.to_spline(p.range[0], p.range[1]);
+            let whole = p.curve.range().unwrap_or([ZERO, TURN]);
+            let closed = p.curve.point(whole[0]).dist(p.curve.point(whole[1])) <= tol;
+            let alone = closed && Rule::new().within(whole, [tol, INFINITY], fine.fit, &|t| f.local(p.curve.point(t)).x);
+            let [a, b] = if alone { whole } else { p.range };
+            let mut c = p.curve.to_spline(a, b);
             let last = c.points.len() - 1;
             for k in [0, last] {
                 let q = f.local(nurbs::drop(c.points[k]));
@@ -346,12 +341,10 @@ pub fn spun(p: &Path, f: &Frame, angle: Real, fine: Tol) -> Option<Surface> {
     }
 }
 
-/// The way of a point that is carried.
 pub fn trail(p: V3, breaks: &[Real], motion: &Motion, tol: Real) -> Curve {
     Curve::spline(nurbs::fit(breaks, tol, &|t| carry(&motion(t), lift(p, 1.0))))
 }
 
-/// The surface that a curve sweeps as it is carried.
 pub fn sheet(p: &Path, breaks: &[Real], motion: &Motion, tol: Real) -> Surface {
     let c = p.curve.to_spline(p.range[0], p.range[1]);
     let net = |t: Real| -> Section {
@@ -372,7 +365,6 @@ pub fn sheet(p: &Path, breaks: &[Real], motion: &Motion, tol: Real) -> Surface {
     }
 }
 
-/// The closed curves whose side does not close smoothly. Such a side needs two rails, so its curve has to be cut.
 pub fn torn(sides: &[Vec<Option<(Surface, bool)>>], posts: &[Vec<V3>]) -> Option<Vec<bool>> {
     let open = |s: &Option<(Surface, bool)>| s.as_ref().is_some_and(|s| s.0.periods().iter().all(|p| p.is_none()));
     let out: Vec<bool> = sides.iter().zip(posts).map(|(l, p)| p.len() == 1 && open(&l[0])).collect();
@@ -388,7 +380,6 @@ fn carry(m: &[Affine; 3], h: H) -> [H; 3] {
     [at(0), at(1), at(2)]
 }
 
-/// Turning about an axis by the angle `t` while rising by `rise` for each radian, with its two derivatives.
 pub fn helical(axis: Frame, rise: Real) -> impl Fn(Real) -> [Affine; 3] + Drop {
     move |t: Real| {
         let turn = Affine::turn(axis.o, axis.z, t);
@@ -411,6 +402,13 @@ pub fn screw(w: &Wire, axis: &Frame, rise: Real, angle: Real) -> Made<Body> {
     }
     if rise.abs() * angle <= w.tol().merge {
         return revolve(w, axis, angle);
+    }
+    let (bounds, merge) = (w.bounds(), w.tol().merge);
+    let heights = bounds.corners().map(|p| p.dot(axis.z));
+    let high = heights.iter().copied().fold(-INFINITY, Real::max) - heights.iter().copied().fold(INFINITY, Real::min);
+    let later = (1..).map(real::<usize>).take_while(|&k| (angle - k * TURN) * bounds.diagonal() > merge && k * TURN * rise.abs() < high);
+    if later.map(|k| axis.z * (rise * TURN * k)).any(|by| w.laps(by)) {
+        return invalid("a screw whose turns run into each other");
     }
     along(w, &[Step::Screw(Screw::helix(axis, angle, rise * angle), w.frame.o)], &Law::PLAIN)
 }

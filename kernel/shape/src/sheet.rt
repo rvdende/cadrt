@@ -3,8 +3,9 @@
 #![dialect(Rust)]
 
 use numeric::{drawn_turn, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, PI, Real, ZERO};
-use geom::{v2, Bounds, Frame, Tree, V2, V3};
-use nurbs::{BCurve, BSurface, Patch};
+use geom::{v2, v3, Bounds, Frame, Tree, V2, V3};
+use nurbs::{BCurve, BSurface, Patch, H};
+use std::cell::OnceCell;
 
 #[derive(Drop)]
 pub struct Sheet {
@@ -14,64 +15,56 @@ pub struct Sheet {
     pub bounds: Bounds,
     close: Real,
     stretches: [Vec<Real>; 2],
+    pieces: OnceCell<Pieces>,
+}
+
+#[derive(Drop)]
+struct Pieces {
     cells: Vec<Cell>,
     tree: Tree<usize>,
 }
 
-/// A piece of the surface, with a box about it along the axes and one turned to lie along it.
 #[derive(Drop)]
 struct Cell {
-    middle: V2,
-    /// The piece, where the surface may fold in it.
-    folded: Option<Fold>,
-    bounds: Bounds,
-    frame: Frame,
-    within: Bounds,
-}
-
-/// A piece in which the surface may fold, with its boxes.
-#[derive(Drop)]
-struct Fold {
     piece: BSurface,
     middle: V2,
+    bounds: Bounds,
     frame: Frame,
     within: Bounds,
-    bounds: Bounds,
-    close: Real,
     folds: bool,
 }
 
-impl Fold {
-    /// A piece no wider one way than points are told apart by is a curve that way, and does not fold across it.
-    fn new(piece: BSurface, close: Real) -> Fold {
+impl Cell {
+    fn new(piece: BSurface, close: Real) -> Cell {
         let (middle, frame, within) = laid(&piece);
         let bounds = piece.bounds(piece.range(0), piece.range(1));
-        let folds = [0, 1].iter().all(|&way| reach(&piece, way) > close) && folds(&piece, &frame);
-        Fold { piece, middle, frame, within, bounds, close, folds }
+        let net = |h: &H| frame.local(nurbs::drop(*h));
+        let wide = [0, 1].iter().all(|&way| reach(&piece, way, &net) > close);
+        let folds = wide && (frame.z == V3::ZERO || folds(&piece, &net, close));
+        Cell { piece, middle, bounds, frame, within, folds }
     }
 
-    /// Its halves about its middle across the way its net turns most, as that is the way it folds; none where it cannot be
-    /// parted.
-    fn parts(&self) -> Vec<Fold> {
-        let (u, v) = (self.piece.range(0), self.piece.range(1));
-        let open = |r: [Real; 2], m: Real| r[0] < m && m < r[1];
-        let turn = [0, 1].map(|way| turning(&self.piece, way, self.close));
-        let way = match [open(u, self.middle.x), open(v, self.middle.y)] {
-            [true, true] => if turn[1] > turn[0] { 1 } else { 0 },
-            [true, false] => 0,
-            [false, true] => 1,
-            [false, false] => return Vec::new(),
-        };
-        let (r, m) = if way == 0 { (u, self.middle.x) } else { (v, self.middle.y) };
-        let half = |h: [Real; 2]| if way == 0 { self.piece.between(h, v) } else { self.piece.between(u, h) };
-        [[r[0], m], [m, r[1]]].iter().map(|&h| Fold::new(half(h), self.close)).collect()
+    fn parts(&self, close: Real) -> Vec<Cell> {
+        halves(&self.piece, &|way| turning(&self.piece, way, close)).into_iter().map(|s| Cell::new(s, close)).collect()
     }
 }
 
-/// How far the longest line of the net goes one way.
-fn reach(s: &BSurface, way: usize) -> Real {
+fn halves(s: &BSurface, most: &dyn Fn(usize) -> Real) -> Vec<BSurface> {
+    let r = [s.range(0), s.range(1)];
+    let m = r.map(|r| HALF * (r[0] + r[1]));
+    let open = [0, 1].map(|way| r[way][0] < m[way] && m[way] < r[way][1]);
+    if !open[0] && !open[1] {
+        return Vec::new();
+    }
+    if open[0] && !(open[1] && most(1) > most(0)) {
+        return vec![s.between([r[0][0], m[0]], r[1]), s.between([m[0], r[0][1]], r[1])];
+    }
+    vec![s.between(r[0], [r[1][0], m[1]]), s.between(r[0], [m[1], r[1][1]])]
+}
+
+fn reach(s: &BSurface, way: usize, net: &dyn Fn(&H) -> V3) -> Real {
     let [n, m] = s.size;
-    let at = |i: usize, j: usize| nurbs::drop(if way == 0 { s.points[j * m + i] } else { s.points[i * m + j] });
+    let at = |i: usize, j: usize| net(if way == 0 { &s.points[j * m + i] } else { &s.points[i * m + j] });
     let (lines, count) = if way == 0 { (m, n) } else { (n, m) };
     (0..lines).map(|i| (1..count).map(|j| at(i, j).dist(at(i, j - 1))).fold(ZERO, |a, b| a + b)).fold(ZERO, |a, b| a.max(b))
 }
@@ -85,16 +78,21 @@ impl Sheet {
         let close = tol.merge;
         let wraps = [s.wraps(0, close), s.wraps(1, close)];
         let poles = [0, 1].map(|way| [0, 1].map(|end| pole(&s, way, end, close)));
-        let mut cells = Vec::new();
-        for u in s.breaks(0).windows(2) {
-            for v in s.breaks(1).windows(2) {
-                let piece = s.between([u[0], u[1]], [v[0], v[1]]);
-                divide(&piece, size * DRAWN, close, &mut cells);
-            }
-        }
         let stretches = [0, 1].map(|way| s.stretches(way, tol.fit));
-        let tree = Tree::new(cells.iter().enumerate().map(|(i, c)| (c.bounds, i)).collect());
-        Sheet { s, wraps, poles, bounds, close, stretches, cells, tree }
+        Sheet { s, wraps, poles, bounds, close, stretches, pieces: OnceCell::new() }
+    }
+
+    fn pieces(&self) -> &Pieces {
+        self.pieces.get_or_init(|| {
+            let mut cells = Vec::new();
+            for u in self.s.breaks(0).windows(2) {
+                for v in self.s.breaks(1).windows(2) {
+                    let piece = self.s.between([u[0], u[1]], [v[0], v[1]]);
+                    divide(&piece, self.bounds.diagonal() * DRAWN, self.close, &mut cells);
+                }
+            }
+            Pieces { tree: Tree::new(cells.iter().enumerate().map(|(i, c)| (c.bounds, i)).collect()), cells }
+        })
     }
 
     pub fn close(&self) -> Real {
@@ -102,15 +100,13 @@ impl Sheet {
     }
 
     pub fn middles(&self) -> Vec<V2> {
-        self.cells.iter().map(|c| c.middle).collect()
+        self.pieces().cells.iter().map(|c| c.middle).collect()
     }
 
-    /// Its parameters where it is not, so far as its fit tells, one smooth surface: each is a knot.
     pub fn stretches(&self, way: usize) -> &[Real] {
         &self.stretches[way]
     }
 
-    /// Which stretch has `q`, and of how many where they close. At a pole many meet, and it is in none.
     pub fn stretch(&self, q: V2) -> Option<[[usize; 2]; 2]> {
         if self.poles.iter().flatten().flatten().any(|p| self.s.point(q.x, q.y).dist(*p) <= self.close) {
             return None;
@@ -143,7 +139,6 @@ impl Sheet {
         v2(fix(q.x, 0), fix(q.y, 1))
     }
 
-    /// How long the line through the middle of it is, each way.
     pub fn long(&self) -> [Real; 2] {
         [0, 1].map(|way| {
             let [a, b] = self.s.range(1 - way);
@@ -210,8 +205,6 @@ impl Sheet {
                 there = ahead.p.dist(p);
             }
             let moved = (step.x / size[0]).abs().max((step.y / size[1]).abs());
-            // Near the foot each step is far shorter than the last, while the distance stands still. Where neither falls, as
-            // about a pole, that is as near as it gets.
             let still = numeric::negligible(gap - there, scale);
             if rises(there) || still && !(moved < HALF * last) {
                 return (q, gap);
@@ -243,7 +236,6 @@ impl Sheet {
                 }
             }
             let moved = (x / size[0]).abs().max((y / size[1]).abs());
-            // Near the foot each step squares the last. When steps stop falling, rounding is all that is left of them.
             if !(moved > EPSILON && numeric::nears(moved, last)) {
                 let least = a > 0.0 && a * c - b * b > 0.0;
                 return if least && moved.min(last) <= EPSILON.sqrt() { Some(q) } else { None };
@@ -252,7 +244,6 @@ impl Sheet {
         }
     }
 
-    /// How far a point, whose nearest here is `q`, is past the border in each direction, or below nought before its start.
     pub fn past(&self, p: V3, q: V2) -> [Real; 2] {
         let j = self.s.patch(q.x, q.y, 1);
         let d = p - j.p;
@@ -308,16 +299,16 @@ impl Sheet {
 
     pub fn nearer(&self, p: V3, known: (V2, Real)) -> (V2, Real) {
         let mut best = known;
-        self.tree.nearest(p, best.1 * best.1, &mut |i: usize| {
-            let c = &self.cells[i];
+        let Pieces { cells, tree } = self.pieces();
+        tree.nearest(p, best.1 * best.1, &mut |i: usize| {
+            let c = &cells[i];
             if c.within.dist2(c.frame.local(p)) < best.1 * best.1 {
                 let before = best.1;
-                let guess = c.folded.as_ref().map_or(c.middle, |s| {
-                    self.about_fold(p, s, &mut best);
-                    best.0
-                });
-                if c.folded.is_none() || best.1 < before {
-                    let found = self.foot(p, guess);
+                if c.folds {
+                    self.about_fold(p, c, &mut best);
+                }
+                if !c.folds || best.1 < before {
+                    let found = self.foot(p, if c.folds { best.0 } else { c.middle });
                     if found.1 < best.1 {
                         best = found;
                     }
@@ -328,13 +319,9 @@ impl Sheet {
         best
     }
 
-    /// The nearest place of a piece in which the surface folds. A point near that has a foot on either side of it, and
-    /// Newton's method goes to the right one from no farther than about as far as that is from the fold: quartered toward the
-    /// fold, the piece has a part like that about each.
-    fn about_fold(&self, p: V3, piece: &Fold, best: &mut (V2, Real)) {
+    fn about_fold(&self, p: V3, piece: &Cell, best: &mut (V2, Real)) {
         let middle = piece.middle;
-        let flat = if piece.within.is_empty() { ZERO } else { piece.within.dist2(piece.frame.local(p)) };
-        let least = flat.max(piece.bounds.dist2(p)).sqrt();
+        let least = piece.within.dist2(piece.frame.local(p)).max(piece.bounds.dist2(p)).sqrt();
         let here = piece.piece.point(middle.x, middle.y).dist(p);
         if here < best.1 {
             *best = (middle, here);
@@ -342,8 +329,7 @@ impl Sheet {
         if least >= best.1 || numeric::negligible(best.1, p.largest()) {
             return;
         }
-        // What is nearer by less than points are told apart by is as good. A piece closes in on its middle, so it comes to that.
-        let parts = if best.1 - least <= self.close || !piece.folds { Vec::new() } else { piece.parts() };
+        let parts = if best.1 - least <= self.close || !piece.folds { Vec::new() } else { piece.parts(self.close) };
         if parts.is_empty() {
             let found = self.foot(p, middle);
             if found.1 < best.1 {
@@ -355,6 +341,79 @@ impl Sheet {
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, i) in order {
             self.about_fold(p, &parts[i], best);
+        }
+    }
+
+    pub fn ends(&self, q: V2, step: V3) -> bool {
+        let j = self.s.patch(q.x, q.y, 1);
+        let across = j.u.dot(j.v);
+        let by = numeric::solve::two(j.u.norm2(), across, across, j.v.norm2(), [step.dot(j.u), step.dot(j.v)]);
+        by.is_none_or(|[x, y]| [q.x + x, q.y + y].iter().zip([0, 1]).any(|(x, way)| {
+            let [a, b] = self.s.range(way);
+            !self.wraps[way] && (*x < a || *x > b)
+        }))
+    }
+
+    pub fn crossed(&self, o: V3, d: V3) -> Option<Vec<(V2, Real)>> {
+        let f = Frame::on(o, d);
+        let inv = v3(ONE / d.x, ONE / d.y, ONE / d.z);
+        let mut on = Vec::new();
+        let Pieces { cells, tree } = self.pieces();
+        tree.all(&|b| b.grow(self.close).hit(o, inv), &mut on);
+        let mut out = Vec::new();
+        let told = on.iter().map(|&i| &cells[i]).all(|c| self.pierced(&f, &c.piece, &c.frame, &c.within, &mut out));
+        if told { Some(out) } else { None }
+    }
+
+    fn pierced(&self, f: &Frame, s: &BSurface, along: &Frame, within: &Bounds, out: &mut Vec<(V2, Real)>) -> bool {
+        let close = self.close;
+        let d = along.along(f.z);
+        if !within.grow(close).hit(along.local(f.o), v3(ONE / d.x, ONE / d.y, ONE / d.z)) {
+            return true;
+        }
+        if folds(s, &|h| f.local(nurbs::drop(*h)) * h[3], close) {
+            if within.size().z <= close {
+                return false;
+            }
+        } else if let Some(x) = self.passed(f, s) {
+            if !out.iter().any(|y| (y.1 - x.1).abs() <= close) {
+                out.push(x);
+            }
+            return true;
+        }
+        let flat = |h: &H| {
+            let p = f.local(nurbs::drop(*h));
+            v3(p.x, p.y, 0.0)
+        };
+        let parts = if within.diagonal() <= close { Vec::new() } else { halves(s, &|way| reach(s, way, &flat)) };
+        !parts.is_empty() && parts.iter().all(|h| {
+            let (_, along, within) = laid(h);
+            self.pierced(f, h, &along, &within, out)
+        })
+    }
+
+    fn passed(&self, f: &Frame, s: &BSurface) -> Option<(V2, Real)> {
+        let [a, b] = [s.range(0), s.range(1)];
+        let size = [a[1] - a[0], b[1] - b[0]];
+        let held = |q: V2| v2(q.x.max(a[0]).min(a[1]), q.y.max(b[0]).min(b[1]));
+        let mut q = v2(HALF * (a[0] + a[1]), HALF * (b[0] + b[1]));
+        let mut last = INFINITY;
+        loop {
+            let j = self.s.patch(q.x, q.y, 1);
+            let (p, u, v) = (f.local(j.p), f.along(j.u), f.along(j.v));
+            let [x, y] = numeric::solve::two(u.x, v.x, u.y, v.y, [p.x, p.y])?;
+            q = v2(q.x - x, q.y - y);
+            let off = q - held(q);
+            if off.x.abs() > size[0] || off.y.abs() > size[1] {
+                return None;
+            }
+            let moved = (x / size[0]).abs().max((y / size[1]).abs());
+            if !(moved > EPSILON && numeric::nears(moved, last)) {
+                let q = held(q);
+                let p = f.local(self.s.point(q.x, q.y));
+                return if moved.min(last) <= EPSILON.sqrt() && p.x.hypot(p.y) <= self.close { Some((q, p.z)) } else { None };
+            }
+            last = moved;
         }
     }
 
@@ -370,9 +429,6 @@ impl Sheet {
         out
     }
 
-    /// Whether the two are one surface where both are, and if so whether their normals agree. They are when a map of
-    /// their parameters, affine in each and found where both pass through `at`, makes their nets over what they share,
-    /// written on the same knots, lie within `tol` of each other: the surfaces then do too.
     pub fn same(&self, other: &Sheet, at: V3, tol: Real) -> Option<bool> {
         let (q, r) = (self.invert(at, None), other.invert(at, None));
         if self.s.point(q.x, q.y).dist(other.s.point(r.x, r.y)) > tol {
@@ -432,10 +488,8 @@ impl Sheet {
     }
 }
 
-/// The parameter that is fixed at a pole, its value there, and whether that is its upper end.
 pub type Pole = (usize, Real, bool);
 
-/// The pole whose value is nearest to that of `q`: where a surface touches itself at a tip, two are at one point.
 pub fn nearest_pole(all: Vec<Pole>, q: V2) -> Option<Pole> {
     all.into_iter().min_by(|a, b| ([q.x, q.y][a.0] - a.1).abs().total_cmp(&([q.x, q.y][b.0] - b.1).abs()))
 }
@@ -449,9 +503,6 @@ fn pole(s: &BSurface, way: usize, end: usize, close: Real) -> Option<V3> {
     if (1..count).all(|j| at(j).dist(first) <= close) { Some(first) } else { None }
 }
 
-/// Cells whose control polygons turn no more than a drawn chord's arc, but none smaller than the drawing: about a pole the
-/// direction turns at every scale. Newton's method from a cell's middle finds the one foot it has of any point nearer than
-/// the surface's radius, unless the surface folds in it.
 fn divide(s: &BSurface, smallest: Real, close: Real, out: &mut Vec<Cell>) {
     let (u, v) = (s.range(0), s.range(1));
     let bounds = s.bounds(u, v);
@@ -468,47 +519,44 @@ fn divide(s: &BSurface, smallest: Real, close: Real, out: &mut Vec<Cell>) {
         }
         return;
     }
-    let (middle, frame, within) = laid(s);
-    let folded = if folds(s, &frame) { Some(Fold::new(s.clone(), close)) } else { None };
-    out.push(Cell { middle, folded, bounds, frame, within });
+    out.push(Cell::new(s.clone(), close));
 }
 
-/// The middle of a piece, a frame along it there, and the box in that about it; none where it has no normal.
 fn laid(s: &BSurface) -> (V2, Frame, Bounds) {
     let (u, v) = (s.range(0), s.range(1));
     let middle = v2(HALF * (u[0] + u[1]), HALF * (v[0] + v[1]));
     let j = s.patch(middle.x, middle.y, 1);
     let frame = Frame::toward(j.p, j.u.cross(j.v), j.u);
     let within = s.points.iter().fold(Bounds::EMPTY, |b, h| b.with(frame.local(nurbs::drop(*h))));
-    (middle, frame, if frame.z.is_finite() && frame.x.is_finite() { within } else { Bounds::EMPTY })
+    (middle, frame, within)
 }
 
-/// Whether the surface may turn over in a piece as its normal at the middle sees it: not where each leg of the net one way
-/// turns the same way about that to each leg the other way, as the derivatives are sums of the legs with weights above nought.
-fn folds(s: &BSurface, f: &Frame) -> bool {
+fn folds(s: &BSurface, net: &dyn Fn(&H) -> V3, close: Real) -> bool {
     let [n, m] = s.size;
-    let at = |i: usize, j: usize| {
-        let p = f.local(nurbs::drop(s.points[i * m + j]));
-        v2(p.x, p.y)
-    };
+    let at = |i: usize, j: usize| net(&s.points[i * m + j]);
     let mut legs: [Vec<V2>; 2] = [Vec::new(), Vec::new()];
+    let mut keep = |way: usize, leg: V3| {
+        if leg.norm() > close {
+            legs[way].push(v2(leg.x, leg.y));
+        }
+    };
     for i in 0..n {
         for j in 0..m {
             if i > 0 {
-                legs[0].push(at(i, j) - at(i - 1, j));
+                keep(0, at(i, j) - at(i - 1, j));
             }
             if j > 0 {
-                legs[1].push(at(i, j) - at(i, j - 1));
+                keep(1, at(i, j) - at(i, j - 1));
             }
         }
     }
     let most = |l: &Vec<V2>| l.iter().map(|d| d.norm()).fold(ZERO, |a, b| a.max(b));
-    let least = -numeric::tol::noise(most(&legs[0]) * most(&legs[1]));
-    legs[0].iter().any(|a| legs[1].iter().any(|b| !(a.cross(*b) >= least)))
+    let size = s.points.iter().map(|h| nurbs::drop(*h).norm2() + net(h).norm2()).fold(ZERO, |a, b| a.max(b)).sqrt();
+    let least = -numeric::tol::noise(size * (most(&legs[0]) + most(&legs[1])));
+    let turns = |sign: Real| legs[0].iter().all(|a| legs[1].iter().all(|b| a.cross(*b) * sign >= least));
+    turns(ONE) == turns(-ONE)
 }
 
-/// How far the net's legs turn one way: those of each line that goes that way from its chord, and those from one such line to
-/// the next from their sum.
 fn turning(s: &BSurface, way: usize, close: Real) -> Real {
     let [n, m] = s.size;
     let at = |i: usize, j: usize| nurbs::drop(if way == 0 { s.points[j * m + i] } else { s.points[i * m + j] });

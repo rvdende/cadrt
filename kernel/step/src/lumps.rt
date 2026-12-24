@@ -12,7 +12,6 @@ pub struct Lump {
     pub voids: Vec<Vec<usize>>,
 }
 
-/// The solids of a body, each with the voids that are in it. Nothing where a void is in none of them.
 pub fn lumps(b: &Body) -> Option<Vec<Lump>> {
     let shells = b.shells();
     if shells.len() == 1 {

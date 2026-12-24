@@ -2,13 +2,19 @@
 
 #![targets("x86_64-linux")]
 
+mod across;
 mod bevel;
+mod course;
 mod crease;
 mod patch;
 mod round;
+mod tight;
+mod vary;
+mod way;
 
 pub use bevel::{bevel, Bevel, Section, Width};
 pub use round::{fillet, Crossing};
+pub use vary::vary;
 
 #[cfg(test)]
 mod tests;

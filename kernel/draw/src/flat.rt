@@ -9,14 +9,12 @@ pub type Spot = [i64; 2];
 
 /// A side and a triangle are each always told from the same corner: were they not, turning sides over might not end.
 pub trait Worth {
-    /// How far a side strays at its middle from what it stands for.
     fn bend(&self, ends: [usize; 2], spots: [Spot; 2]) -> Real;
     fn worth(&self, corners: [usize; 3], spots: [Spot; 3]) -> Real;
 }
 
 const NONE: usize = usize::MAX;
 
-/// Once round, in a direction that closes. In one that does not, what is drawn keeps between a quarter and three quarters of it.
 pub const ROUND: i64 = 1 << 52;
 
 #[derive(Clone, Copy)]
@@ -24,7 +22,6 @@ struct Side {
     from: usize,
     way: Spot,
     twin: usize,
-    /// Whether a wall runs along it, with what the wall bounds on its left, and whether one runs back along it.
     wall: [bool; 2],
     bend: Real,
 }
@@ -127,8 +124,6 @@ impl Flat {
         self.sides[3 * t + k].wall != [false; 2]
     }
 
-    /// The spot as it is seen from a triangle's first corner, at the one of its places that is nearest to the triangle, and twice
-    /// the areas between it and each side, less than nothing where it is past that side.
     pub fn seen(&self, t: usize, p: Spot) -> (Spot, [i128; 3]) {
         let [b, c] = self.ways(t);
         let d = minus(p, self.spots[self.sides[3 * t].from]);
@@ -395,7 +390,6 @@ impl Flat {
         self.sides[g].wall[1] = true;
     }
 
-    /// The triangles on the left of the walls, every one if there are no walls, or nothing if the walls do not agree.
     pub fn inside(&self) -> Option<Vec<bool>> {
         let mut todo: Vec<usize> = (0..self.sides.len()).filter(|&h| self.sides[h].wall[0]).map(|h| h / 3).collect();
         let mut inside = vec![todo.is_empty(); self.len()];

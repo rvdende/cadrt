@@ -6,14 +6,13 @@ use numeric::Real;
 use crate::arrange::{arrange, Arrangement, Candidates, Run};
 use crate::sew::sew;
 use crate::split::{paths, split};
-use brep::{Body, Made, Refusal, Region, Side};
+use brep::{Body, Made, Refusal, Region};
 use geom::{Bounds, V2, V3};
 use meet::Search;
 use numeric::Tol;
 use std::collections::HashMap;
 
-/// Whether there is to be solid in front of and behind a point, along a normal, where that can be told.
-pub type Oracle<'a> = dyn Fn(V3, V3) -> Option<[bool; 2]> + 'a;
+pub type Oracle<'a> = dyn Fn(V3, V3, &[usize]) -> Option<[bool; 2]> + 'a;
 
 #[derive(Drop)]
 pub struct Kept {
@@ -22,10 +21,7 @@ pub struct Kept {
     pub loops: Vec<Vec<Run>>,
 }
 
-/// A point of a region that stands for all of it. Other faces may touch the region along a curve without crossing it, and
-/// on such a curve the sides tell nothing. Those curves have no area, so we take a point that the fewest faces touch: one
-/// that none does, or the first of two that agree.
-pub(crate) fn fair(a: &Arrangement, face: usize, r: &Region, merge: Real) -> Made<(V2, V3)> {
+pub(crate) fn fair(a: &Arrangement, face: usize, r: &Region, merge: Real) -> Made<(V2, V3, bool)> {
     let mut best: Option<(usize, V2, V3)> = None;
     for q in r.inners() {
         let p = r.surface.point(q);
@@ -41,17 +37,49 @@ pub(crate) fn fair(a: &Arrangement, face: usize, r: &Region, merge: Real) -> Mad
             break;
         }
     }
-    best.map(|b| (b.1, b.2)).ok_or_else(|| Refusal::Failed("a region with no inside".to_string()))
+    best.map(|b| (b.1, b.2, b.0 == 0)).ok_or_else(|| Refusal::Failed("a region with no inside".to_string()))
 }
 
 pub fn regions(c: &Candidates, tol: Tol) -> Made<Vec<(usize, V3, V3)>> {
     let a = arranged(c, tol)?;
-    let mut out = Vec::new();
+    let own = |f: &Found| {
+        let normal = |&i: &usize| {
+            let s = &a.faces[i].region.surface;
+            (i, f.at, s.normal(s.invert(f.at, None)))
+        };
+        f.on.iter().map(normal).collect::<Vec<(usize, V3, V3)>>()
+    };
+    Ok(found(&a, tol)?.iter().flat_map(own).collect())
+}
+
+#[derive(Drop)]
+struct Found {
+    on: Vec<usize>,
+    region: Region,
+    loops: Vec<Vec<Run>>,
+    at: V3,
+    normal: V3,
+    sure: bool,
+}
+
+fn found(a: &Arrangement, tol: Tol) -> Made<Vec<Found>> {
+    let mut out: Vec<Found> = Vec::new();
+    let mut seen: HashMap<Vec<usize>, Vec<usize>> = HashMap::new();
     for (i, f) in a.faces.iter().enumerate() {
         for loops in split(f, &a.pieces, &a.points, tol.merge)? {
             let region = Region::new(&f.region.surface, f.region.flip, paths(&loops, &a.pieces));
-            let (q, p) = fair(&a, i, &region, tol.merge)?;
-            out.push((i, p, region.surface.normal(q)));
+            let (q, at, sure) = fair(a, i, &region, tol.merge)?;
+            let mut key: Vec<usize> = loops.iter().flatten().map(|r| r.piece).collect();
+            key.sort_unstable();
+            let same = seen.entry(key).or_default();
+            match same.iter().find(|&&j| out[j].region.touches(at, tol.merge)) {
+                Some(&j) => out[j].on.push(i),
+                None => {
+                    same.push(out.len());
+                    let normal = region.surface.normal(q);
+                    out.push(Found { on: vec![i], region, loops, at, normal, sure });
+                }
+            }
         }
     }
     Ok(out)
@@ -67,36 +95,64 @@ fn arranged(c: &Candidates, tol: Tol) -> Made<Arrangement> {
 
 pub fn build(c: &Candidates, tol: Tol, oracle: &Oracle) -> Made<Body> {
     let a = arranged(c, tol)?;
-    let mut kept: Vec<Kept> = Vec::new();
     let all = a.boxes.iter().fold(Bounds::EMPTY, |b, x| b.join(x));
-    if a.faces.len() > 0 && oracle(all.grow(all.diagonal()).corners()[0], V3::X).is_some_and(|s| s[0] || s[1]) {
+    if a.faces.len() > 0 && oracle(all.grow(all.diagonal()).corners()[0], V3::X, &[]).is_some_and(|s| s[0] || s[1]) {
         return Err(Refusal::Failed("what is solid has no end".to_string()));
     }
-    let mut seen: HashMap<Vec<usize>, Vec<Region>> = HashMap::new();
-    for (i, f) in a.faces.iter().enumerate() {
-        for loops in split(f, &a.pieces, &a.points, tol.merge)? {
-            let region = Region::new(&f.region.surface, f.region.flip, paths(&loops, &a.pieces));
-            let (q, p) = fair(&a, i, &region, tol.merge)?;
-            let mut key: Vec<usize> = loops.iter().flatten().map(|r| r.piece).collect();
-            key.sort_unstable();
-            let same = seen.entry(key).or_default();
-            if same.iter().any(|r| r.lies(p, tol.merge) == Side::In) {
-                continue;
-            }
-            let Some([front, back]) = oracle(p, region.surface.normal(q)) else {
-                return Err(Refusal::Failed(format!("what is solid about {} cannot be told", brep::place(p))));
-            };
-            same.push(region);
-            if front == back {
-                continue;
-            }
-            let loops = if front == f.region.flip {
-                loops
-            } else {
-                loops.iter().map(|l| l.iter().rev().map(|r| r.back()).collect()).collect()
-            };
-            kept.push(Kept { face: i, flip: front, loops });
+    let mut asked: Vec<Asked> = Vec::new();
+    for f in found(&a, tol)? {
+        let Some([front, back]) = oracle(f.at, f.normal, &f.on) else {
+            return Err(Refusal::Failed(format!("what is solid about {} cannot be told", brep::place(f.at))));
+        };
+        let turn = if front == back { 0 } else if front == f.region.flip { 1 } else { -1 };
+        asked.push(Asked { face: f.on[0], flip: f.region.flip, loops: f.loops, turn, sure: f.sure });
+    }
+    close(&mut asked, a.pieces.len());
+    let keep = |x: Asked| {
+        let loops = if x.turn > 0 { x.loops } else { x.loops.iter().map(|l| l.iter().rev().map(|r| r.back()).collect()).collect() };
+        Kept { face: x.face, flip: if x.turn > 0 { x.flip } else { !x.flip }, loops }
+    };
+    let holds = |p: V3| oracle(p, V3::X, &[]).map(|s| s[0]);
+    sew(&a, asked.into_iter().filter(|x| x.turn != 0).map(keep).collect(), tol, &holds)
+}
+
+#[derive(Drop)]
+struct Asked {
+    face: usize,
+    flip: bool,
+    loops: Vec<Vec<Run>>,
+    turn: i32,
+    sure: bool,
+}
+
+fn close(asked: &mut [Asked], pieces: usize) {
+    let mut users: Vec<Vec<(usize, i32)>> = vec![Vec::new(); pieces];
+    for (i, x) in asked.iter().enumerate() {
+        for r in x.loops.iter().flatten() {
+            users[r.piece].push((i, if r.along { 1 } else { -1 }));
         }
     }
-    sew(&a, kept, tol)
+    let open = |turns: &[Option<i32>]| users.iter().any(|u| u.iter().map(|&(i, by)| turns[i].unwrap_or(0) * by).sum::<i32>() != 0);
+    let told: Vec<Option<i32>> = asked.iter().map(|x| Some(x.turn)).collect();
+    if !open(&told) {
+        return;
+    }
+    let mut turns: Vec<Option<i32>> = asked.iter().map(|x| if x.sure { Some(x.turn) } else { None }).collect();
+    loop {
+        let alone = users.iter().find_map(|u| {
+            let left = u.iter().filter(|x| turns[x.0].is_none()).fold((None, 0, true), |(one, by, alone), x| (Some(x.0), by + x.1, alone && one.is_none_or(|i| i == x.0)));
+            let (Some(i), 1 | -1, true) = left else { return None };
+            Some((i, -left.1 * u.iter().map(|&(i, by)| turns[i].unwrap_or(0) * by).sum::<i32>()))
+        });
+        let next = alone.or_else(|| turns.iter().position(|t| t.is_none()).map(|i| (i, asked[i].turn)));
+        match next {
+            Some((i, turn)) => turns[i] = Some(turn),
+            None => break,
+        }
+    }
+    if !open(&turns) && turns.iter().flatten().all(|t| t.abs() <= 1) {
+        for (x, turn) in asked.iter_mut().zip(turns) {
+            x.turn = turn.unwrap_or(x.turn);
+        }
+    }
 }

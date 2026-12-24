@@ -13,7 +13,6 @@ use nurbs::basis::{clamped, following, multiplicity};
 use shape::{Curve, Surface, TURN};
 use std::collections::HashMap;
 
-/// What a drawn surface keeps its distance from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     Face(usize),
@@ -28,17 +27,13 @@ pub struct Drawing {
     pub group: Vec<usize>,
     pub touch: Vec<[usize; 2]>,
     pub lies: Vec<[usize; 2]>,
-    /// Of each face drawn, the first ones being the body's own.
     pub origin: Vec<Origin>,
-    /// Of each face that the near points are taken from, whether it is to be drawn with more than its own outline.
     pub past: Vec<bool>,
     feet: HashMap<usize, usize>,
     lows: HashMap<usize, usize>,
-    /// Whether the faces that the near points are taken from are drawn too, first and under their own numbers.
     own: bool,
 }
 
-/// The degree that free-form offsets and pipes are fitted in: the kernel's own traces are quintics.
 pub const DEGREE: usize = 5;
 
 impl Drawing {
@@ -98,7 +93,6 @@ impl Drawing {
         Some(self.group.len() - 1)
     }
 
-    /// The surfaces of the open faces, where a wall goes on past them.
     pub fn openings(&mut self, near: &Near, outward: bool) {
         for f in 0..near.kept.len() {
             let past = |u: &Use| {
@@ -137,7 +131,6 @@ struct Arc {
     pipe: usize,
 }
 
-/// Candidates for what bounds the points near the faces kept, on one side of them.
 pub fn draw(near: &Near, behind: bool, d: &mut Drawing) -> Made<()> {
     let mut s = Side {
         near,
@@ -169,27 +162,27 @@ pub fn draw(near: &Near, behind: bool, d: &mut Drawing) -> Made<()> {
     Ok(())
 }
 
-/// A curve with each of its points moved by `by`, over the same range and the same way, unless that takes it to a point or
-/// turns it inside out.
 pub fn rail(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &dyn Fn() -> Vec<Real>, by: &dyn Fn(Real) -> V3) -> Option<Curve> {
     let at = |t: Real| c.point(t) + by(t);
     let first = by(range[0]);
     if near.together(range, &|t| [by(t), first]) {
         return Some(c.moved(&Affine::shift(first)).0);
     }
+    let start = at(range[0]);
+    if near.together(range, &|t| [at(t), start]) {
+        return None;
+    }
     if let Curve::Circle { f, .. } = c {
-        let x = f.local(at(range[0]));
+        let x = f.local(start);
         let (s, k) = range[0].sin_cos();
         let (r, g) = (x.x * k + x.y * s, f.at(f.point(0.0, 0.0, x.z)));
         if near.together(range, &|t| [at(t), g.point(r * t.cos(), r * t.sin(), 0.0)]) {
-            return if r > near.tol.merge { Some(Curve::Circle { f: g, r }) } else { None };
+            return Some(Curve::Circle { f: g, r });
         }
     }
     Some(Curve::spline(nurbs::fit_values(DEGREE, knots(), ring, near.tol.fit, &|t| nurbs::lift(at(t), 1.0))))
 }
 
-/// The surface of the straight lines that join two curves where their parameters are the same. The spline of an arc goes round
-/// at another pace, which only another arc keeps to.
 pub fn between(near: &Near, curves: [&Curve; 2], range: [Real; 2]) -> Surface {
     let paced = |c: &Curve, other: &Curve| match (c, other) {
         (Curve::Circle { .. } | Curve::Ellipse { .. }, Curve::Spline(o)) => {
@@ -221,15 +214,12 @@ impl<'a, 'b> Side<'a, 'b> {
         i
     }
 
-    /// The edge's curve moved by `far` along the face's normals, over the same range and the same way, if it is not turned
-    /// inside out by that.
     fn rail(&self, e: usize, f: usize, far: Real) -> Option<Curve> {
         let edge = &self.near.parts.edges[e];
         let by = |t: Real| self.out(f, edge.curve.point(t)) * far;
         rail(self.near, &edge.curve, edge.range, self.ring(e), &|| self.knots(e, &[f]), &by)
     }
 
-    /// Knots for a fit along an edge, with those of its curve and the places where it crosses the knots of the faces.
     fn knots(&self, e: usize, faces: &[usize]) -> Vec<Real> {
         let edge = &self.near.parts.edges[e];
         let [a, b] = edge.range;
@@ -271,7 +261,6 @@ impl<'a, 'b> Side<'a, 'b> {
         out
     }
 
-    /// Whether the edge closes on itself smoothly.
     fn ring(&self, e: usize) -> bool {
         let edge = &self.near.parts.edges[e];
         let [a, b] = edge.range.map(|t| edge.curve.tangent(t));
@@ -292,7 +281,6 @@ impl<'a, 'b> Side<'a, 'b> {
         found
     }
 
-    /// The sine of the angle by which two faces kept part along an edge on this side: above nought where they open.
     fn parting(&self, e: usize, t: Real) -> Real {
         let u = &self.near.users[e];
         if u.len() != 2 || !self.near.kept[u[0].0] || !self.near.kept[u[1].0] {
@@ -318,7 +306,6 @@ impl<'a, 'b> Side<'a, 'b> {
         a.dot(b) < 0.0 && (a + b).norm() * self.far <= self.near.tol.merge
     }
 
-    /// Whether the two faces run smoothly into each other all along the edge.
     fn smooth(&self, e: usize) -> bool {
         let u = &self.near.users[e];
         let edge = &self.near.parts.edges[e];
@@ -367,9 +354,10 @@ impl<'a, 'b> Side<'a, 'b> {
             let runs_on = match self.near.other(u.edge, f) {
                 _ if !self.near.ends(u.edge) => self.near.sharp && self.opens(u.edge),
                 Some(g) if !self.near.sheet => {
-                    let along = u.along;
-                    !self.near.within(range, [-self.near.tol.merge, INFINITY], &|t| {
-                        self.near.into(f, u.edge, along, t).dot(self.near.into(g, u.edge, !along, t)) * self.far
+                    !self.near.within(range, [-INFINITY, self.near.tol.merge], &|t| {
+                        let p = curve.point(t);
+                        let n = self.near.out(g, p);
+                        self.out(f, p).dot(n) * self.near.into(f, u.edge, u.along, t).dot(n) * self.far
                     })
                 }
                 _ => false,
@@ -554,7 +542,6 @@ impl<'a, 'b> Side<'a, 'b> {
         }
     }
 
-    /// Whether some directions lie behind every edge that leaves the vertex: those in which it is the nearest of the solid.
     fn pointed(&self, v: usize) -> bool {
         let mut ways: Vec<V3> = Vec::new();
         for &e in &self.near.meeting[v] {
@@ -608,7 +595,6 @@ impl<'a, 'b> Side<'a, 'b> {
         out
     }
 
-    /// The end of a pipe where a sheet ends: the flat sector between the two faces' normals.
     fn slice(&mut self, p: V3, a: &Arc, d: &mut Drawing) {
         let arc = d.parts.edges[a.edge].clone();
         let Curve::Circle { f, .. } = &arc.curve else { return };
@@ -622,7 +608,6 @@ impl<'a, 'b> Side<'a, 'b> {
         d.face(Surface::Plane(*f), false, loops);
     }
 
-    /// The flat end of a sheet, from its edge to that edge moved.
     fn wall(&mut self, e: usize, u: (usize, bool), d: &mut Drawing) {
         let edge = self.near.parts.edges[e].clone();
         let merge = self.near.tol.merge;
@@ -687,7 +672,6 @@ impl<'a, 'b> Side<'a, 'b> {
         d.face(s, left < 0.0, loops);
     }
 
-    /// A face that comes to a point has a corner there that no edge tells of.
     fn tips(&mut self, d: &mut Drawing) {
         for f in 0..self.near.kept.len() {
             let Some(m) = self.moved[f] else { continue };

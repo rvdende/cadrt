@@ -12,23 +12,21 @@ fn above(t: Real) -> Made<()> {
     if t > 0.0 { Ok(()) } else { Err(Refusal::Invalid("a thickness that is not above nought".to_string())) }
 }
 
-/// The points for which `rule` holds of whether they are near the faces kept and whether they are in the body.
 fn made(body: &Body, near: &Near, behind: bool, d: Drawing, rule: &dyn Fn(bool, bool) -> bool) -> Made<Body> {
     let mut d = d;
     draw(near, behind, &mut d)?;
     let solid = Solid::new(body, near.tol);
-    engine::build(&d.candidates(), near.tol, &|p, n| {
+    engine::build(&d.candidates(), near.tol, &|p, n, _| {
         let by = near.sides(p, n);
         let fixed = by.map(|x| if rule(x, true) == rule(x, false) { Some(rule(x, true)) } else { None });
         if let [Some(a), Some(b)] = fixed {
             return Some([a, b]);
         }
-        let own = solid.sides(p, n)?;
+        let own = solid.sides(p, n, &solid.touching(p))?;
         Some([0, 1].map(|k| rule(by[k], own[k])))
     })
 }
 
-/// Every point within `t` of the body, or with `sharp`, what its faces moved out by `t` and run on bound.
 pub fn grow(body: &Body, t: Real, sharp: bool) -> Made<Body> {
     above(t)?;
     let p = Parts::from(body);
@@ -43,7 +41,6 @@ pub fn shrink(body: &Body, t: Real, sharp: bool) -> Made<Body> {
     made(body, &near, true, Drawing::new(Parts::new()), &|near, own| own && !near)
 }
 
-/// The wall along the body's faces but for those that are open, outside the body or inside it.
 pub fn shell(body: &Body, open: &[usize], t: Real, outward: bool, sharp: bool) -> Made<Body> {
     above(t)?;
     let p = Parts::from(body);
@@ -53,7 +50,6 @@ pub fn shell(body: &Body, open: &[usize], t: Real, outward: bool, sharp: bool) -
     made(body, &near, !outward, d, &|near, own| near && own != outward)
 }
 
-/// Whether a shell of a body leaves room inside it: some face of the shell lies on none of the body's surfaces.
 pub fn hollows(body: &Body, shell: &Body) -> bool {
     let bounds = body.bounds();
     let (size, merge) = (bounds.diagonal(), Tol::of(bounds.diagonal(), bounds.reach()).merge);
@@ -67,7 +63,6 @@ pub fn hollow(body: &Body, t: Real) -> Made<Body> {
     shell(body, &[], t, false, false)
 }
 
-/// The sheet's points moved along its normals by up to `front`, and against them by up to `back`.
 pub fn thicken(sheet: &Parts, front: Real, back: Real, sharp: bool) -> Made<Body> {
     above(front.max(back))?;
     let near = Near::new(sheet, vec![true; sheet.faces.len()], [front, back], sharp, true);
@@ -77,5 +72,5 @@ pub fn thicken(sheet: &Parts, front: Real, back: Real, sharp: bool) -> Made<Body
             draw(&near, behind, &mut d)?;
         }
     }
-    engine::build(&d.candidates(), near.tol, &|p, n| Some(near.sides(p, n)))
+    engine::build(&d.candidates(), near.tol, &|p, n, _| Some(near.sides(p, n)))
 }

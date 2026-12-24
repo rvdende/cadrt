@@ -6,12 +6,12 @@ rattle_library(
     name = "measure",
     const_eval = True,
     test_deps = [
-        "//kernel/nurbs",
         "//kernel/make",
     ],
     deps = [
         "//kernel/numeric",
         "//kernel/geom",
+        "//kernel/nurbs",
         "//kernel/shape",
         "//kernel/brep",
         "@rattle//library/std",

@@ -16,12 +16,9 @@ pub struct Skin {
     pub normals: Vec<V3>,
     pub ids: Vec<Id>,
     pub triangles: Vec<[usize; 3]>,
-    /// The sides inside it that lead from one shared point to another.
     pub inner: Vec<[usize; 2]>,
 }
 
-/// The triangles of a face between its edges as they are drawn, or what to change of those. No side inside it leads from
-/// one shared point to another that a side in `taken` leads to: were it to, more than two triangles would meet there.
 pub fn skin(body: &Body, face: usize, r: &Region, threads: &[Thread], places: &[V3], [sag, merge]: [Real; 2], taken: &HashSet<[usize; 2]>) -> Result<Skin, Vec<Change>> {
     let s = &r.chart.surface;
     let (mut rings, passed) = border(body, face, r, threads, places, merge);

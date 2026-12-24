@@ -7,12 +7,6 @@ use crate::region::{Path, Region, Side};
 use crate::{Body, Edge, Face, Parts, Use};
 use geom::{Affine, Bounds, V3};
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Feature {
-    Face(usize),
-    Edge(usize),
-}
-
 impl Edge {
     pub fn at(&self, t: Real) -> V3 {
         self.curve.point(t)
@@ -108,54 +102,19 @@ impl Body {
         out
     }
 
-    pub fn nearest(&self, p: V3) -> Option<(V3, Feature)> {
-        let mut best: Option<(Real, V3, Feature)> = None;
-        for (i, e) in self.edges().iter().enumerate() {
-            let limit = best.map_or(INFINITY, |b| b.0);
-            if e.curve.bounds(e.range[0], e.range[1]).dist2(p).sqrt() >= limit {
-                continue;
-            }
-            let q = e.at(e.curve.nearest(p, e.range[0], e.range[1]));
-            if q.dist(p) < limit {
-                best = Some((q.dist(p), q, Feature::Edge(i)));
-            }
-        }
-        for i in 0..self.faces().len() {
-            let r = self.region(i);
-            let foot = r.surface.point(r.surface.invert(p, None));
-            if foot.dist(p) < best.map_or(INFINITY, |b| b.0) && r.has(foot) == Side::In {
-                best = Some((foot.dist(p), foot, Feature::Face(i)));
-            }
-        }
-        best.map(|b| (b.1, b.2))
-    }
-
-    pub fn face_at(&self, p: V3) -> Option<usize> {
-        let tol = self.tol().merge;
-        let rank = |i: usize| {
-            let r = self.region(i);
-            let q = r.surface.point(r.surface.invert(p, None));
-            let edge = r.nearest_edge(p).map_or(INFINITY, |e| e.0);
-            let inside = r.has(q) == Side::In;
-            let d = if inside { r.surface.off(p, None) } else { edge };
-            (d, if edge > tol { 0 } else { 1 })
-        };
-        let ranks: Vec<(Real, i32)> = (0..self.faces().len()).map(rank).collect();
-        (0..ranks.len()).min_by(|&i, &j| {
-            let (a, b) = (ranks[i], ranks[j]);
-            if (a.0 - b.0).abs() <= tol { a.1.cmp(&b.1) } else { a.0.total_cmp(&b.0) }
-        })
-    }
-
     pub fn moved(&self, m: &Affine) -> Body {
         let edge = |e: &Edge| {
             let (curve, [k, shift]) = e.curve.moved(m);
             (curve, e.range.map(|t| t * k + shift))
         };
-        let mirrored = m.det() < 0.0;
+        let (mirrored, alike) = (m.det() < 0.0, m.similarity().is_some());
         let face = |i: usize| {
-            let (f, region) = (&self.faces()[i], self.region(i));
-            let (u, v) = if m.similarity().is_some() || f.surface.is_plane() { ([ZERO, ONE], [ZERO, ONE]) } else { region.window() };
+            let f = &self.faces()[i];
+            if alike && !mirrored {
+                return (f.surface.moved(m, [ZERO, ONE], [ZERO, ONE]), f.flip);
+            }
+            let region = self.region(i);
+            let (u, v) = if alike || f.surface.is_plane() { ([ZERO, ONE], [ZERO, ONE]) } else { region.window() };
             let surface = f.surface.moved(m, u, v);
             let q = region.inner();
             let after = surface.normal(surface.invert(m.point(f.surface.point(q)), None));
@@ -190,5 +149,76 @@ impl Body {
             out[place[r]].push(i);
         }
         out
+    }
+}
+
+#[derive(Drop)]
+pub struct Look<'a> {
+    pub body: &'a Body,
+    pub regions: Vec<Region>,
+    pub sides: Vec<[usize; 2]>,
+    pub bounds: Bounds,
+    pub tol: Tol,
+    boxes: Vec<Bounds>,
+    spans: Vec<Bounds>,
+}
+
+impl<'a> Look<'a> {
+    pub fn new(body: &'a Body) -> Look<'a> {
+        let regions: Vec<Region> = (0..body.faces().len()).map(|i| body.region(i)).collect();
+        let boxes: Vec<Bounds> = regions.iter().map(|r| r.bounds()).collect();
+        let spans = body.edges().iter().map(|e| e.bounds()).collect();
+        let bounds = boxes.iter().fold(Bounds::EMPTY, |a, b| a.join(b));
+        Look { body, sides: body.sides(), tol: Tol::of(bounds.diagonal(), bounds.reach()), bounds, regions, boxes, spans }
+    }
+
+    pub fn nearest(&self, p: V3) -> Option<V3> {
+        let mut best: Option<(Real, V3)> = None;
+        for (e, b) in self.body.edges().iter().zip(&self.spans) {
+            if b.dist2(p).sqrt() < best.map_or(INFINITY, |b| b.0) {
+                let q = e.at(e.curve.nearest(p, e.range[0], e.range[1]));
+                best = best.filter(|b| b.0 <= q.dist(p)).or(Some((q.dist(p), q)));
+            }
+        }
+        for (r, b) in self.regions.iter().zip(&self.boxes) {
+            let limit = best.map_or(INFINITY, |b| b.0);
+            if b.dist2(p).sqrt() < limit {
+                let q = r.surface.point(r.surface.invert(p, None));
+                if q.dist(p) < limit && r.has(q) == Side::In {
+                    best = Some((q.dist(p), q));
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    pub fn face_at(&self, p: V3) -> Option<(usize, Real)> {
+        let mut best: Option<(usize, Real, bool)> = None;
+        for (i, r) in self.regions.iter().enumerate() {
+            let limit = best.map_or(INFINITY, |b| b.1 + self.tol.merge);
+            if self.boxes[i].dist2(p).sqrt() > limit {
+                continue;
+            }
+            let q = r.surface.point(r.surface.invert(p, None));
+            let edge = r.nearest_edge(p).map_or(INFINITY, |e| e.0);
+            let (off, rim) = (if r.has(q) == Side::In { q.dist(p) } else { edge }, edge <= self.tol.merge);
+            let ahead = |b: &(usize, Real, bool)| if (off - b.1).abs() <= self.tol.merge { b.2 && !rim } else { off < b.1 };
+            if best.as_ref().map_or(true, ahead) {
+                best = Some((i, off, rim));
+            }
+        }
+        best.map(|b| (b.0, b.1))
+    }
+
+    pub fn faces_at(&self, p: V3) -> Vec<usize> {
+        let merge = self.tol.merge;
+        (0..self.regions.len()).filter(|&i| self.boxes[i].dist2(p).sqrt() <= merge && self.regions[i].touches(p, merge)).collect()
+    }
+
+    pub fn split(&self, edge: usize) -> bool {
+        let [f, g] = self.sides[edge];
+        let (a, b) = (&self.regions[f], &self.regions[g]);
+        let at = self.body.edges()[edge].mid_point();
+        f != g && a.surface.same(&b.surface, at, self.bounds.diagonal(), self.tol.merge) == Some(a.flip == b.flip)
     }
 }

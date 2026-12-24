@@ -10,8 +10,6 @@ use geom::{v2, v3, Frame, V2, V3};
 use nurbs::{lift, Patch, H};
 use shape::{Curve, Sheet, Surface};
 
-/// A spline sheet that is tangent to a surface all along one of its sides, or two opposite ones: `way` goes from one to the
-/// other. What is told of it goes from nought to one that way.
 #[derive(Drop)]
 struct Graze<'a> {
     sheet: &'a Sheet,
@@ -21,12 +19,10 @@ struct Graze<'a> {
     held: [bool; 2],
     to: Field<'a>,
     size: Real,
-    /// As far from a side as rounding may tell in the slopes of what is left of the gap when that is divided out.
     near: Real,
     rule: Vec<(Real, Real)>,
 }
 
-/// A gap with its slopes along the sides and across, and how the last changes along and across.
 type Gap = [Real; 5];
 
 impl Graze<'_> {
@@ -47,7 +43,6 @@ impl Graze<'_> {
         [d, n.dot(p.u), n.dot(p.v), n.dot(p.uv) + turn(p.u, p.v), n.dot(p.vv) + turn(p.v, p.v)]
     }
 
-    /// The polynomial across that has the gap and its slope at the sides: they are nought but for how the sheet is fitted.
     fn held(&self, x: Real, t: Real) -> Gap {
         let side = |k: usize| if self.held[k] { Some(self.gap(x, if k == 0 { ZERO } else { ONE })) } else { None };
         let line = |g: Gap, t: Real| [g[0] + g[2] * t, g[1] + g[3] * t, g[2], g[3], ZERO];
@@ -75,7 +70,6 @@ impl Graze<'_> {
         if self.held[1 - k] { sum / (other * other) } else { sum }
     }
 
-    /// The gap over the square of how far each held side is, and its slopes.
     fn left(&self, x: Real, t: Real) -> (Real, V2) {
         for k in 0..2 {
             let from = if k == 0 { ZERO } else { ONE };
@@ -101,9 +95,6 @@ impl Graze<'_> {
     }
 }
 
-/// What a sheet shares with a face that it is tangent to along the sides given, other than those; nothing where they are
-/// not sides of it. The gap between the two has a square in it, of the way from each such side: what is left of it without
-/// that crosses nought where the two cross, however flat they do, and where a crossing comes to the side.
 pub fn grazed(a: &Region, b: &Region, rims: &[Path], points: &mut Vec<V3>, s: &Search) -> Option<Sections> {
     let Surface::Spline(sheet) = &a.surface else { return None };
     let window = [a.window().0, a.window().1];
@@ -172,8 +163,6 @@ pub fn grazed(a: &Region, b: &Region, rims: &[Path], points: &mut Vec<V3>, s: &S
     Some(out)
 }
 
-/// Where a function of the places in an upright rectangle from the origin is nought: the curves in the plane z = 0, and
-/// where one was lost. `off` is no more than how far from a place the nearest such is.
 pub fn contours(wide: [Real; 2], f: &dyn Fn(V2) -> (Real, V2), off: &dyn Fn(V2) -> Real, s: &Search) -> (Vec<Path>, Vec<V3>) {
     let corners = [v3(0.0, 0.0, 0.0), V3::X * wide[0], V3::X * wide[0] + V3::Y * wide[1], V3::Y * wide[1]];
     let side = |i: usize| {
@@ -198,7 +187,6 @@ pub fn contours(wide: [Real; 2], f: &dyn Fn(V2) -> (Real, V2), off: &dyn Fn(V2) 
     (out.arcs.into_iter().map(|a| Path { curve: a.curve, range: a.range, along: true }).collect(), out.lost)
 }
 
-/// A curve of the plane z = 0 as it lies on a sheet that is told over that.
 pub fn laid(p: &Path, at: &dyn Fn(V2) -> Patch, fit: Real) -> Curve {
     let jet = |x: Real| -> [H; 3] {
         let j = p.curve.jet(x, 2);

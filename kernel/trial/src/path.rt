@@ -24,7 +24,6 @@ fn placed(p: Vec<Path>) -> Vec<Step> {
     p.iter().map(|p| Step::Along(p.moved(&m))).collect()
 }
 
-/// A region drawn square to where a way starts.
 fn across(way: &[Step], l: Vec<Path>) -> Wire {
     let Step::Along(p) = &way[0] else { panic!() };
     let t = if p.along { p.range[0] } else { p.range[1] };

@@ -2,28 +2,36 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, INFINITY, ONE, PART, Real, ZERO, lerp};
+use numeric::{Elementary, HALF, ONE, Real, ZERO, lerp};
 use crate::arrange::{Cut, Piece, Run};
 use brep::{Made, Path, Refusal, Region, Side};
 use geom::V3;
-use shape::Surface;
+use shape::{Surface, TURN};
 use std::collections::HashMap;
 
-/// The loops that runs make on a surface, each turning at every vertex as far to the left as it can, so that nothing is
-/// to the left of a loop but one region. `flip` says that left is as seen from below the surface.
 pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Run>>> {
-    let mut out: HashMap<(usize, bool), Vec<(Real, usize)>> = HashMap::new();
-    let (reach, ends) = reach(runs, pieces);
-    let heading = |r: Run, end: usize| {
-        let v = r.end(pieces, end);
-        let p = &pieces[r.piece];
-        let from = if r.along == (end == 0) { 0 } else { 1 };
-        let (a, high) = surface.heading(points[v], beside(p, from, ends[&(r.piece, from)], reach[&v]));
-        (if flip { -a } else { a }, (v, high))
+    let reach = reach(runs, pieces);
+    let mut least: HashMap<usize, Real> = HashMap::new();
+    for (&(piece, end), r) in &reach {
+        let x = least.entry(pieces[piece].ends[end]).or_insert(r.1);
+        *x = x.min(r.1);
+    }
+    let way = |r: Run, end: usize| (r.piece, (r.along != (end == 0)) as usize);
+    let foot = |w: (usize, usize)| pieces[w.0].ends[w.1];
+    let heading = |w: (usize, usize), far: Real| {
+        let (a, high) = surface.heading(points[foot(w)], beside(&pieces[w.0], w.1, reach[&w].0, far));
+        (if flip { -a } else { a }, high)
     };
+    let turned = |(v, a): ((usize, usize), Real), (w, b): ((usize, usize), Real)| {
+        let d = shape::near(a - b, 0.0);
+        let far = reach[&v].1.min(reach[&w].1);
+        if d.abs() < SLIGHT * 4.0 && far > least[&foot(v)] { shape::near(heading(v, far).0 - heading(w, far).0, 0.0) } else { d }
+    };
+    let mut out: HashMap<(usize, bool), Vec<(Real, usize)>> = HashMap::new();
     for (i, &r) in runs.iter().enumerate() {
-        let (a, at) = heading(r, 0);
-        out.entry(at).or_default().push((a, i));
+        let w = way(r, 0);
+        let (a, high) = heading(w, least[&foot(w)]);
+        out.entry((foot(w), high)).or_default().push((a, i));
     }
     let mut used = vec![false; runs.len()];
     let mut loops = Vec::new();
@@ -39,17 +47,23 @@ pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], poin
             }
             used[i] = true;
             ring.push(runs[i]);
-            let (back, at) = heading(runs[i], 1);
-            let turn = |a: Real, j: usize| {
-                let t = shape::wrap(back - a, 0.0);
-                if runs[j] == runs[i].back() { shape::TURN } else { t }
-            };
-            let next = out.get(&at).and_then(|l| {
-                l.iter().filter(|w| !used[w.1] || w.1 == start).min_by(|a, b| turn(a.0, a.1).total_cmp(&turn(b.0, b.1)))
-            });
+            let back = way(runs[i], 1);
+            let (a, high) = heading(back, least[&foot(back)]);
+            let mut next: Option<(Real, Real, usize)> = None;
+            for &(b, j) in out.get(&(foot(back), high)).into_iter().flatten().filter(|w| !used[w.1] || w.1 == start) {
+                let on = (way(runs[j], 0), b);
+                let turn = if runs[j] == runs[i].back() { TURN } else { shape::wrap(turned((back, a), on), 0.0) };
+                let sooner = next.map_or(true, |(t, c, k)| {
+                    let d = turned(on, (way(runs[k], 0), c));
+                    if d.abs() < SLIGHT * 8.0 && (turn - t).abs() < SLIGHT * 16.0 { d > 0.0 } else { turn < t }
+                });
+                if sooner {
+                    next = Some((turn, b, j));
+                }
+            }
             match next {
-                Some(&(_, j)) if j == start => break,
-                Some(&(_, j)) => i = j,
+                Some((_, _, j)) if j == start => break,
+                Some((_, _, j)) => i = j,
                 None => return Err(Refusal::Failed("the curves on a face do not close".to_string())),
             }
         }
@@ -58,45 +72,38 @@ pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], poin
     Ok(loops)
 }
 
-/// How far from each vertex to look at the order of the curves about it, and how far along each curve from each of its ends
-/// that is at most. No two cross before their next vertex, so the order is the same at any distance that every curve
-/// passes only once: while it keeps within an eighth of a turn of how it sets out, it only goes farther off.
-fn reach(runs: &[Run], pieces: &[Piece]) -> (HashMap<usize, Real>, HashMap<(usize, usize), Real>) {
-    let mut out: HashMap<usize, Real> = HashMap::new();
-    let mut last: HashMap<(usize, usize), Real> = HashMap::new();
+/// How far a curve is followed from a vertex: while it keeps within this of how it sets out it only goes farther off, and
+/// what it turns by has no say in which of two is to the left.
+const SLIGHT: Real = Real::new(std::f64::consts::TAU / 32.0);
+
+fn reach(runs: &[Run], pieces: &[Piece]) -> HashMap<(usize, usize), (Real, Real)> {
+    let mut out: HashMap<(usize, usize), (Real, Real)> = HashMap::new();
     for r in runs {
         let p = &pieces[r.piece];
         for end in 0..2 {
-            if last.contains_key(&(r.piece, end)) {
+            if out.contains_key(&(r.piece, end)) {
                 continue;
             }
             let a = p.range[end];
             let way = p.curve.tangent(a);
             let mut b = HALF * (p.range[0] + p.range[1]);
-            while !p.curve.keeps_to(way, a.min(b), a.max(b)) {
+            while !p.curve.keeps_to(way, SLIGHT, a.min(b), a.max(b)) {
                 let mid = HALF * (a + b);
                 if mid == a || mid == b {
                     break;
                 }
                 b = mid;
             }
-            last.insert((r.piece, end), b);
-            let far = p.curve.point(b).dist(p.curve.point(a));
-            let x = out.entry(p.ends[end]).or_insert(far);
-            *x = x.min(far);
+            out.insert((r.piece, end), (b, p.curve.point(b).dist(p.curve.point(a))));
         }
     }
-    (out, last)
+    out
 }
 
 fn beside(p: &Piece, end: usize, last: Real, far: Real) -> V3 {
-    let o = p.curve.point(p.range[end]);
-    let (a, b) = (p.range[end], last);
-    let f = |s: Real| p.curve.point(lerp(a, b, s)).dist(o) - far;
-    if f(1.0) <= 0.0 {
-        return p.curve.point(b);
-    }
-    p.curve.point(lerp(a, b, numeric::roots::between(&f, 0.0, 1.0)))
+    let at = |s: Real| p.curve.point(lerp(p.range[end], last, s));
+    let f = |s: Real| at(s).dist(at(ZERO)) - far;
+    at(if f(1.0) <= 0.0 { ONE } else { numeric::roots::between(&f, 0.0, 1.0) })
 }
 
 pub fn paths(loops: &[Vec<Run>], pieces: &[Piece]) -> Vec<Vec<Path>> {
@@ -123,7 +130,6 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3], merge: Real) -> Made<Vec<
         let own = |r: &Run| loops[o].contains(r) || loops[o].contains(&r.back());
         let off = |x: V3| loops[o].iter().all(|r| pieces[r.piece].off(x) > merge);
         loops[i].iter().find(|r| !own(r)).is_some_and(|r| {
-            // It may touch the other loop, in the middle of a stretch too, but does not run along it.
             let p = &pieces[r.piece];
             let (mut at, mut part) = (p.mid(), HALF);
             while !off(at) && p.curve.point(lerp(p.range[0], p.range[1], part)).dist(p.curve.point(p.range[0])) > merge {

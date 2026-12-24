@@ -11,7 +11,7 @@ mod region;
 
 pub use body::{Body, Edge, Face, Fault, Use};
 pub use chart::{winding, Chart};
-pub use look::Feature;
+pub use look::Look;
 pub use parts::Parts;
 pub use refusal::{lost, place, Made, Refusal};
 pub use region::{Path, Region, Side};

@@ -44,6 +44,21 @@ impl Parts {
         self.faces.push(Face { surface, flip, loops });
     }
 
+    pub fn halve(&mut self, e: usize, t: Real) -> usize {
+        let Edge { curve, range: [lo, hi], ends: [a, b] } = self.edges[e].clone();
+        let v = self.vertex(curve.point(t));
+        self.edges[e] = Edge { curve: curve.clone(), range: [lo, t], ends: [a, v] };
+        let rest = self.edge(curve, [t, hi], [v, b]);
+        let both = |u: &Use| {
+            let o = Use { edge: rest, ..*u };
+            if u.edge != e { vec![*u] } else if u.along { vec![*u, o] } else { vec![o, *u] }
+        };
+        for l in self.faces.iter_mut().flat_map(|f| f.loops.iter_mut()) {
+            *l = l.iter().flat_map(both).collect();
+        }
+        v
+    }
+
     pub fn add(&mut self, p: &Parts) {
         let (nv, ne) = (self.vertices.len(), self.edges.len());
         self.vertices.extend(p.vertices.iter().copied());

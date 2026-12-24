@@ -8,14 +8,12 @@ use engine::{Place, Solid};
 use geom::V3;
 use meet::{hits, Field, Search};
 
-/// A body and a motion that it makes from where it stands.
 #[derive(Drop)]
 pub struct Pass {
     pub solid: Solid,
     pub way: Course,
 }
 
-/// Whether some body passes through what is in front of and behind `p`, along `n`.
 pub fn sides(all: &[Pass], p: V3, n: V3, s: &Search) -> Option<[bool; 2]> {
     let mut out = [false, false];
     for x in all {
@@ -29,8 +27,6 @@ pub fn sides(all: &[Pass], p: V3, n: V3, s: &Search) -> Option<[bool; 2]> {
 }
 
 impl Pass {
-    /// As the body sees it the point goes by. Where it is inside for a time, so is all about it. Where it only touches the
-    /// body, what is beside it on one side goes by as a line: that side is passed through if the line enters.
     fn sides(&self, p: V3, n: V3, s: &Search) -> Option<[bool; 2]> {
         let Some((c, range)) = self.way.seen(p, s.tol) else {
             return Some(match (self.solid.place(p)?, &self.way) {
@@ -66,7 +62,6 @@ impl Pass {
         }
         let mut out = [false, false];
         let mut known = touch.is_empty();
-        // What goes off from a surface at less than this may be along it, bent by the size of the body.
         let least = (s.tol.merge / self.solid.bounds.diagonal()).sqrt();
         for t in touch {
             let x = c.point(t);
@@ -81,8 +76,6 @@ impl Pass {
             let m = self.way.at(t).inverse().vector(n);
             let w = self.way.twist(t).at(x);
             let ends = [t == range[0], t == range[1]];
-            // Were it to go into the body here, what is next to this would be inside, and found so above. It goes less deep
-            // than we tell points apart by, and what it touches is told where it meets the other face there.
             let into = |d: V3| self.solid.touching(x).iter().all(|&f| self.solid.normal(f, x).dot(d) < -least * w.norm());
             if !ends[0] && into(w) || !ends[1] && into(-w) {
                 continue;
@@ -95,8 +88,6 @@ impl Pass {
         if known { Some(out) } else { None }
     }
 
-    /// Whether a line beside `x` enters the body, off along `n` from it and going the way opposite to `w`. At the start of the
-    /// motion what is against its way has not come by yet, and at its end what is along it is still to come.
     fn passed(&self, x: V3, n: V3, w: V3, [first, last]: [bool; 2]) -> Option<bool> {
         let lone = !self.way.round();
         let e = w - n * w.dot(n);
@@ -108,8 +99,6 @@ impl Pass {
         self.turned(x, V3::ZERO, n, e.unit(), range)
     }
 
-    /// Whether any of the directions `up + x cos a + y sin a`, over a range of `a`, enters the body at `p`. Between where one
-    /// is along a face there, all of them do or none.
     fn turned(&self, p: V3, up: V3, x: V3, y: V3, range: [Real; 2]) -> Option<bool> {
         let mut cuts = range.to_vec();
         for f in self.solid.touching(p) {

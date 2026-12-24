@@ -7,7 +7,6 @@ use make::{Drive, Screw};
 use numeric::{ONE, Real, Tol, ZERO};
 use shape::Curve;
 
-/// One rigid motion of the body.
 #[derive(Clone, Drop)]
 pub enum Course {
     Screw(Screw),
@@ -15,7 +14,6 @@ pub enum Course {
 }
 
 impl Course {
-    /// The way that a point of space goes as the body sees it, unless it stays where it is.
     pub fn seen(&self, p: V3, tol: Tol) -> Option<(Curve, [Real; 2])> {
         match self {
             Course::Screw(m) => m.seen(p, tol),
@@ -23,7 +21,6 @@ impl Course {
         }
     }
 
-    /// Where the body is when it sees a point at this place of its way.
     pub fn at(&self, t: Real) -> Affine {
         match self {
             Course::Screw(m) => m.at(m.share(t)),
@@ -31,7 +28,6 @@ impl Course {
         }
     }
 
-    /// How the body goes then, as it sees that itself.
     pub fn twist(&self, t: Real) -> Twist {
         match self {
             Course::Screw(m) => m.twist(),
@@ -39,12 +35,10 @@ impl Course {
         }
     }
 
-    /// Whether it ends where it starts and goes on as it began.
     pub fn round(&self) -> bool {
         if let Course::Screw(m) = self { m.round() } else { false }
     }
 
-    /// Everything that a box passes through.
     pub fn room(&self, b: &Bounds) -> Bounds {
         match self {
             Course::Screw(m) => m.room(b),

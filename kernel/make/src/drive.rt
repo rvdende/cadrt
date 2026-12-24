@@ -10,16 +10,12 @@ use numeric::Tol;
 use shape::Curve;
 use crate::{helical, trail};
 
-/// A part of a rigid motion, told over the time from nought to one.
 #[derive(Clone, Drop)]
 pub enum Stride {
-    /// Turning about an axis and rising along it, by polynomials of the time, the constant first.
     Turn { axis: Frame, angle: Vec<Real>, rise: Vec<Real> },
-    /// Standing upright on a curve and facing along it: what rides is drawn about the origin, facing x, with z up.
     Ride { path: Path, up: V3 },
 }
 
-/// A rigid motion of parts that go on at once: the first moves the body, the next moves all that, and so on.
 #[derive(Clone, Drop)]
 pub struct Drive {
     pub parts: Vec<Stride>,
@@ -29,7 +25,6 @@ fn power(c: &[Real], t: Real) -> [Real; 3] {
     c.iter().rev().fold([ZERO; 3], |[p, d, e], &x| [p * t + x, d * t + p, e * t + d * TWO])
 }
 
-/// The product of two maps that are the derivatives of these orders.
 fn times(a: &[Affine; 3], i: usize, b: &[Affine; 3], j: usize) -> Affine {
     let (m, n) = (&a[i], &b[j]);
     let t = m.vector(n.t) + if j == 0 { m.t } else { V3::ZERO };
@@ -85,7 +80,6 @@ impl Stride {
 }
 
 impl Drive {
-    /// Where the body is, with the two derivatives.
     pub fn at(&self, t: Real) -> [Affine; 3] {
         let none = Affine { x: V3::ZERO, y: V3::ZERO, z: V3::ZERO, t: V3::ZERO };
         self.parts.iter().fold([Affine::IDENTITY, none, none], |b, p| {
@@ -98,7 +92,6 @@ impl Drive {
         })
     }
 
-    /// Where the body sees a point of space, with the two derivatives.
     pub fn back(&self, t: Real) -> [Affine; 3] {
         let m = self.at(t);
         let r = [flipped(&m[0]), flipped(&m[1]), flipped(&m[2])];
@@ -110,7 +103,6 @@ impl Drive {
         ]
     }
 
-    /// How the body moves at a time as it sees that itself, and how that changes.
     pub fn twist(&self, t: Real) -> [Twist; 2] {
         let m = self.at(t);
         let spin = |i: usize, j: usize| geom::v3(m[i].z.dot(m[j].y), m[i].x.dot(m[j].z), m[i].y.dot(m[j].x));
@@ -147,7 +139,6 @@ impl Drive {
         out
     }
 
-    /// Everything that a box passes through: what is in it is a mean of its corners at every moment.
     pub fn room(&self, b: &Bounds) -> Bounds {
         let rule = Rule::new();
         let tol = Tol::of(b.diagonal(), b.reach());

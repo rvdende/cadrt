@@ -47,7 +47,6 @@ pub fn rectangle(a: V2, b: V2) -> Vec<Path> {
     polygon(&[a, v2(b.x, a.y), b, v2(a.x, b.y)])
 }
 
-/// The curve as paths that turn no corner, split where it does. Of a polynomial curve of degree one, each is a line.
 pub fn spline(c: &BCurve) -> Vec<Path> {
     let [a, b] = c.range();
     let mut ends = vec![a];
@@ -91,7 +90,6 @@ impl Wire {
         Ok(w.moved(&Affine::onto(frame)))
     }
 
-    /// Chains that need not close, for sheets.
     pub fn open(frame: &Frame, chains: Vec<Vec<Path>>) -> Made<Wire> {
         let w = Wire { frame: Frame::WORLD, outer: (0..chains.len()).collect(), loops: chains };
         let tol = w.tol().merge;
@@ -101,7 +99,6 @@ impl Wire {
         Ok(w.moved(&Affine::onto(frame)))
     }
 
-    /// The points that rails leave from: where each stretch starts, and where an open chain ends.
     pub fn posts(&self) -> Vec<Vec<V3>> {
         let tol = self.tol().merge;
         let open = |l: &Vec<Path>| l[0].from().dist(l[l.len() - 1].to()) > tol;
@@ -131,7 +128,6 @@ impl Wire {
         Ok(())
     }
 
-    /// Whether two of its curves, or two pieces of one, meet anywhere but where one follows the other.
     fn crosses(&self) -> bool {
         let fine = self.tol();
         let search = Search::new(fine);
@@ -173,9 +169,6 @@ impl Wire {
         false
     }
 
-    /// The path cut where its tangent has turned by a quarter turn or more, so that no piece turns by a half turn and
-    /// none can cross itself. A spline's span turns no further than the edges of its control polygon do, and is halved
-    /// until they lie on one side of a line through the origin, or the span is no longer than `merge`.
     fn unturned(&self, p: &Path, merge: Real) -> Vec<Path> {
         let [a, b] = p.range;
         let mut cuts = vec![a];
@@ -225,9 +218,6 @@ impl Wire {
         out
     }
 
-    /// Whether two of the ways the loops pass through `x` cross there: the ways each comes in and goes out by alternate
-    /// round it with another's. Ways that leave alike are told apart as far off as it takes the one that bends most to leave
-    /// its tangent by `merge`.
     fn crossing_at(loops: &[Vec<Path>], frame: &Frame, x: V3, merge: Real) -> bool {
         let mut passes: Vec<[(&Path, Real, Real); 2]> = Vec::new();
         for l in loops {
@@ -267,6 +257,25 @@ impl Wire {
         })
     }
 
+    pub fn laps(&self, by: V3) -> bool {
+        let merge = self.tol().merge;
+        let (plane, search) = (Surface::Plane(self.frame), Search::new(self.tol()));
+        let inside = Region::new(&plane, false, self.loops.clone());
+        let enters = |p: &Path| {
+            let within = p.bounds().grow(merge);
+            let mut at = p.range.to_vec();
+            for q in self.loops.iter().flatten().filter(|q| within.meets(&q.bounds())) {
+                let found = hits(&p.curve, p.range, &Field::Wall { curve: &q.curve, range: q.range, on: &plane }, &within, &search);
+                at.extend(found.at.into_iter().chain(found.along.into_iter().flatten()));
+            }
+            at.sort_by(|a, b| a.total_cmp(b));
+            at.windows(2).map(|w| p.curve.point(HALF * (w[0] + w[1]))).any(|x| {
+                inside.lies(x, merge) == Side::In && inside.nearest_edge(x).map_or(true, |e| e.0 > merge)
+            })
+        };
+        [by, -by].iter().any(|&by| self.moved(&Affine::shift(by)).loops.iter().flatten().any(enters))
+    }
+
     pub fn bounds(&self) -> Bounds {
         self.loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds()))
     }
@@ -289,7 +298,6 @@ impl Wire {
         Wire { frame: m.frame(&self.frame), loops, outer: self.outer.clone() }
     }
 
-    /// Whether `f` stays above `least` all along the region's border, or below its opposite, where it is only one.
     pub fn side(&self, f: &dyn Fn(V3) -> Real, least: Real) -> Option<bool> {
         let rule = numeric::cheb::Rule::new();
         let fit = self.tol().fit;
@@ -304,21 +312,28 @@ impl Wire {
         }
     }
 
-    /// Cuts the closed curves of the loops chosen in two.
     pub fn halved(&self, which: &[bool]) -> Wire {
         let tol = self.tol().merge;
-        let cut = |p: &Path| -> Vec<Path> {
-            if p.from().dist(p.to()) > tol {
+        self.parted(&|i, p| {
+            if !which[i] || p.from().dist(p.to()) > tol {
                 return vec![p.clone()];
             }
             let mid = HALF * (p.range[0] + p.range[1]);
-            let (a, b) = (Path { range: [p.range[0], mid], ..p.clone() }, Path { range: [mid, p.range[1]], ..p.clone() });
-            if p.along { vec![a, b] } else { vec![b, a] }
-        };
-        let each = |(l, &cuts): (&Vec<Path>, &bool)| if cuts { l.iter().flat_map(cut).collect() } else { l.clone() };
-        Wire { loops: self.loops.iter().zip(which).map(each).collect(), ..self.clone() }
+            vec![Path { range: [p.range[0], mid], ..p.clone() }, Path { range: [mid, p.range[1]], ..p.clone() }]
+        })
     }
 
+    pub fn parted(&self, parts: &dyn Fn(usize, &Path) -> Vec<Path>) -> Wire {
+        let run = |i: usize, p: &Path| {
+            let mut out = parts(i, p);
+            if !p.along {
+                out.reverse();
+            }
+            out
+        };
+        let loops = self.loops.iter().enumerate().map(|(i, l)| l.iter().flat_map(|p| run(i, p)).collect()).collect();
+        Wire { loops, ..self.clone() }
+    }
 }
 
 fn back(l: &[Path]) -> Vec<Path> {

@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, ONE, Real, TWO, ZERO};
+use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, TWO, ZERO};
 use crate::arrange::{Arrangement, Piece, Run};
 use crate::ask::Kept;
 use crate::split::trace;
@@ -12,13 +12,13 @@ use numeric::Tol;
 use shape::{Curve, Surface};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Body> {
+pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol, holds: &dyn Fn(V3) -> Option<bool>) -> Made<Body> {
     let faces = dissolve(a, kept, tol)?;
     let mut parts = Parts { vertices: a.points.clone(), edges: Vec::new(), faces: Vec::new() };
     let mut edge: HashMap<[usize; 3], usize> = HashMap::new();
     for (p, users) in users(&faces) {
         let piece = &a.pieces[p];
-        let couples = couples(a, &faces, piece, users, tol)?;
+        let couples = couples(a, &faces, p, users, tol, holds)?;
         for pair in couples {
             let e = parts.edge(piece.curve.clone(), piece.range, piece.ends);
             for u in pair {
@@ -37,13 +37,8 @@ pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Body> {
     Ok(parts.body()?)
 }
 
-/// The uses of a piece two by two, each two with the solid between them.
-///
-/// Where the solid touches itself along an edge, four or more faces meet there. Going round the piece, we come from a face
-/// into the solid behind it and leave by the next one. The faces are in the order they set out in. Those that set out alike
-/// are in the order they bend in, so we look at them where that can first be seen: as far off as it takes the one that
-/// bends the most to leave its tangent by what we tell points apart by.
-fn couples(a: &Arrangement, faces: &[Kept], p: &Piece, users: Vec<([usize; 3], bool)>, tol: Tol) -> Made<Vec<[[usize; 3]; 2]>> {
+fn couples(a: &Arrangement, faces: &[Kept], piece: usize, users: Vec<([usize; 3], bool)>, tol: Tol, holds: &dyn Fn(V3) -> Option<bool>) -> Made<Vec<[[usize; 3]; 2]>> {
+    let p = &a.pieces[piece];
     let ahead = users.iter().filter(|u| u.1).count();
     if 2 * ahead != users.len() {
         let p = p.mid();
@@ -69,24 +64,66 @@ fn couples(a: &Arrangement, faces: &[Kept], p: &Piece, users: Vec<([usize; 3], b
         .collect();
     let most = sides.iter().map(|s| s.2.abs()).fold(ZERO, Real::max);
     let far = if most > 0.0 { (TWO * tol.merge / most).sqrt() } else { ZERO };
-    let angle = |&(side, n, bend, u, along): &(V3, V3, Real, [usize; 3], bool)| {
+    let angle = |&(side, n, bend, u, along): &(V3, V3, Real, [usize; 3], bool)| -> Beside {
         let bent = side - n * (HALF * far * bend);
         (shape::wrap(bent.dot(f).atan2(bent.dot(e)), 0.0), u, along)
     };
-    let mut round: Vec<(Real, [usize; 3], bool)> = sides.iter().map(angle).collect();
+    let mut round: Vec<Beside> = sides.iter().map(angle).collect();
     round.sort_by(|a, b| a.0.total_cmp(&b.0));
     let n = round.len();
-    let mut out = Vec::new();
-    for i in 0..n {
-        if !round[i].2 {
-            let next = round[(i + 1) % n];
-            if !next.2 {
-                return Err(Refusal::Failed("the faces about an edge do not take turns".to_string()));
-            }
-            out.push([round[i].1, next.1]);
+    if (0..n).any(|i| round[i].2 == round[(i + 1) % n].2) {
+        let clear = |u: [usize; 3]| {
+            let others = faces[u[0]].loops.iter().flatten().filter(|r| r.piece != piece);
+            others.map(|r| a.pieces[r.piece].off(x)).fold(INFINITY, Real::min)
+        };
+        let clear: Vec<Real> = round.iter().map(|s| clear(s.1)).collect();
+        let gaps: Vec<Real> = (0..n).map(|i| shape::wrap(round[(i + 1) % n].0 - round[i].0, 0.0)).collect();
+        let wide: Vec<Real> = (0..n).map(|i| gaps[i] * clear[i].min(clear[(i + 1) % n])).collect();
+        let solid = |i: usize| {
+            let (t, half) = (round[i].0 + HALF * gaps[i], (HALF * gaps[i]).min(HALF * PI));
+            holds(x + (e * t.cos() + f * t.sin()) * (TWO * tol.merge / half.sin()))
+        };
+        let mut most: Vec<Real> = wide.iter().copied().filter(|&w| w <= TWO * tol.merge).collect();
+        most.sort_by(|a, b| a.total_cmp(b));
+        let told = most.into_iter().find_map(|most| turns(&round, &gaps, &|i| wide[i] <= most, &solid));
+        round = told.ok_or_else(|| Refusal::Failed("the faces about an edge do not take turns".to_string()))?;
+    }
+    Ok((0..n).filter(|&i| !round[i].2).map(|i| [round[i].1, round[(i + 1) % n].1]).collect())
+}
+
+type Beside = (Real, [usize; 3], bool);
+
+fn turns(round: &[Beside], gaps: &[Real], near: &dyn Fn(usize) -> bool, solid: &dyn Fn(usize) -> Option<bool>) -> Option<Vec<Beside>> {
+    let n = round.len();
+    let parted: Vec<usize> = (0..n).filter(|&i| !near(i)).collect();
+    let widest = parted.iter().copied().max_by(|&i, &j| gaps[i].total_cmp(&gaps[j]))?;
+    let order: Vec<usize> = (1..n + 1).map(|k| (widest + k) % n).collect();
+    let mut levels = vec![0i32];
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new()];
+    for &i in &order {
+        groups.last_mut()?.push(i);
+        if parted.contains(&i) {
+            let by: i32 = groups.last()?.iter().map(|&i| if round[i].2 { -1 } else { 1 }).sum();
+            levels.push(levels.last()? + by);
+            groups.push(Vec::new());
         }
     }
-    Ok(out)
+    let (low, high) = (levels.iter().min()?, levels.iter().max()?);
+    let first = match high - low {
+        0 => solid(widest)?,
+        1 => *low < 0,
+        _ => return None,
+    };
+    let mut out: Vec<Beside> = Vec::new();
+    let mut within = first;
+    for g in groups {
+        let [mut ends, mut begins] = [true, false].map(|along| g.iter().filter(|&&i| round[i].2 == along).copied().collect::<Vec<usize>>().into_iter());
+        for _ in 0..g.len() {
+            out.push(round[if within { ends.next()? } else { begins.next()? }]);
+            within = !within;
+        }
+    }
+    Some(out)
 }
 
 fn users(faces: &[Kept]) -> BTreeMap<usize, Vec<([usize; 3], bool)>> {
@@ -140,7 +177,6 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
         prune(&mut runs, &a.pieces);
         let surface = &a.faces[first.face].region.surface;
         let loops = trace(surface, first.flip, &runs, &a.pieces, &a.points)?;
-        // What closes both ways is laid out from a loop that goes round it and bounds the face on one side only.
         let rim = |l: &Vec<Run>| goes_round(surface, l, &a.pieces) && !l.iter().all(|r| runs.contains(&r.back()));
         if surface.periods().iter().all(|p| p.is_some()) && !loops.iter().any(rim) {
             out.extend(members);

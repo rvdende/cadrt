@@ -9,8 +9,6 @@ use geom::V3;
 use shape::{Curve, Surface};
 use std::collections::BTreeMap;
 
-/// Loose faces as one solid: corners within `within` of each other are one, as are edges between them that keep that
-/// close, and faces turn so that each edge runs both ways and the solid is inside.
 pub fn stitch(parts: Parts, within: Real) -> Made<Body> {
     let mut joined = mend(parts, within)?;
     turn_alike(&mut joined.faces)?;
@@ -19,8 +17,6 @@ pub fn stitch(parts: Parts, within: Real) -> Made<Body> {
     outward(body, tol)
 }
 
-/// Faces whose corners within `within` of each other are one, as are the edges between them that keep that close. Each
-/// corner is put where its faces meet, and a straight edge runs straight between its corners.
 pub fn mend(parts: Parts, within: Real) -> Made<Parts> {
     let all = parts.vertices.iter().fold(geom::Bounds::EMPTY, |b, &p| b.with(p));
     let tol = Tol::of(all.diagonal(), all.reach());
@@ -115,9 +111,6 @@ fn find(root: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// The point nearest all the surfaces, by projecting onto each in turn until a round would move it no more than they
-/// can tell apart, or no less than the last. A corner whose faces meet within `within` is no farther than that from where
-/// they meet: a foot farther off is on some other part of a surface, and the corner stays.
 fn meet(start: V3, surfaces: &[&Surface], within: Real, tol: Tol) -> V3 {
     let mut p = start;
     let mut last = INFINITY;
@@ -158,7 +151,6 @@ fn refit(e: &Edge, at: [V3; 2]) -> [Real; 2] {
     [start, shape::near(e.curve.nearest_whole(at[1]), start + e.range[1] - e.range[0])]
 }
 
-/// Faces turned so that the two that share an edge run it opposite ways, or nothing where no turning does that.
 fn turn_alike(faces: &mut [Face]) -> Made<()> {
     let mut by_edge: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
     for (i, f) in faces.iter().enumerate() {
@@ -208,7 +200,6 @@ fn turn_alike(faces: &mut [Face]) -> Made<()> {
     Ok(())
 }
 
-/// Each shell turned to face away from what it bounds, and inward where it is inside an odd number of others.
 fn outward(body: Body, tol: Tol) -> Made<Body> {
     let mut solids = Vec::new();
     for s in body.shells() {

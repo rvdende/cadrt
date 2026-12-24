@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use numeric::{real, Elementary, HALF, ONE, Real, ZERO};
+use geom::V3;
+use nurbs::basis::clamped;
+use nurbs::H;
+use shape::Curve;
+use skin::DEGREE;
+
+#[derive(Clone, Copy)]
+pub struct Across {
+    pub o: V3,
+    pub r: Real,
+    pub toward: [V3; 2],
+    pub ahead: V3,
+}
+
+impl Across {
+    pub fn new(o: V3, r: Real, toward: [V3; 2], ahead: V3, merge: Real) -> Across {
+        let n = toward[0].cross(toward[1]);
+        let ahead = if n.norm() * r <= merge {
+            ahead
+        } else if n.dot(ahead) < 0.0 {
+            -n.unit()
+        } else {
+            n.unit()
+        };
+        Across { o, r, toward, ahead }
+    }
+
+    pub fn sweep(&self) -> Real {
+        let [x, w] = self.toward;
+        w.dot(self.ahead.cross(x)).atan2(w.dot(x))
+    }
+
+    pub fn end(&self, k: usize) -> V3 {
+        self.o + self.toward[k] * self.r
+    }
+
+    pub fn point(&self, part: Real) -> V3 {
+        let a = self.sweep() * part;
+        self.o + (self.toward[0] * a.cos() + self.ahead.cross(self.toward[0]) * a.sin()) * self.r
+    }
+
+    pub fn row(&self) -> Vec<H> {
+        let x = self.toward[0];
+        let y = self.ahead.cross(x);
+        let part = self.sweep() / 4.0;
+        let point = |k: usize| {
+            let a = part * real(k);
+            let w = if k % 2 == 1 { part.cos() } else { ONE };
+            nurbs::lift(self.o + (x * a.cos() + y * a.sin()) * (self.r / w), w)
+        };
+        (0..5).map(point).collect()
+    }
+
+    pub fn knots() -> Vec<Real> {
+        clamped(&[ZERO, HALF, ONE], 2, 2)
+    }
+}
+
+pub fn knots(c: &Curve, range: [Real; 2]) -> Vec<Real> {
+    let mut breaks = vec![range[0]];
+    if let Curve::Spline(c) = c {
+        breaks.extend(c.breaks().into_iter().filter(|&t| t > range[0] && t < range[1]));
+    }
+    breaks.push(range[1]);
+    clamped(&breaks, DEGREE, 1)
+}

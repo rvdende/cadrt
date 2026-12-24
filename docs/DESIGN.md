@@ -27,7 +27,7 @@ result's boundary, the result is right, whatever the shapes. That last sentence 
 kernel needs no case analysis by shape.
 
 Blends are booleans in this scheme: the solid less the material between the ball's sweep and the edge, or the solid with
-the space there filled. Their tools' faces lie on the solid's own surfaces, so they meet it exactly.
+the space there filled ([below](#blends)). Their tools' faces lie on the solid's own surfaces, so they meet it exactly.
 
 ## Layers
 
@@ -70,6 +70,63 @@ things coincide, and no operation has a tolerance of its own.
 ball less a point go to a plane ring, with the angle round the axis as the angle and a length along it as the radius.
 Loops are then plane curves, regions are told apart by winding numbers, and neither a period nor a pole is a special case.
 The one closed surface with no such chart is a whole torus, which is made as two rings.
+
+## Things a hair apart
+
+Faces may lie nearer to each other than the tolerance without being one, or lean so little that rounding moves the line in
+which they cross sideways by more than the tolerance. Four rules keep the result right and closed there:
+
+1. **Each region is told by the exact side of its sample point.** The arrangement drawn is the exact one with points nearer
+   than the tolerance made one. If every region is asked about by where its sample point truly is, the regions kept close
+   up whatever was made one. A face counts as lying on a region only where the arrangement made the two one. That a face
+   passes within the tolerance of a sample point says nothing.
+2. **The line of two planes that lean by a hair is drawn first**, by a formula that is as good at any slant, and edges are
+   cut where they cross that line. Each edge struck on the other plane by itself would give points off the line.
+3. **Points joined along stretches shorter than the tolerance are one place**, and what never leaves such a place goes.
+4. **About an edge, faces too near each other for their order to be read off their directions** are put in the order in which
+   solid and none take turns. Where two orders fit, the solid is asked.
+
+Checked on 6000 random pairs of boxes from 10⁻¹² to 10⁻⁴ apart: the volumes of all three booleans agree with rational
+arithmetic to within the tolerance times the area.
+
+## Blends
+
+A fillet is what a ball leaves out that rolls along an edge touching both of its faces: inside the solid at an edge that
+stands out, whose round takes away what the ball does not reach, and outside it at an inside corner, whose round fills
+what the ball cannot enter. `blend` has no case for any shape of face. It finds where the ball goes.
+
+- **Creases** (`crease.rt`). An edge stands out, is an inside corner, or is one at which its faces run on into each other,
+  and those are one face to the ball. A chain goes on through a vertex to the edge bent the same way that leaves nearest to
+  the way it came in, if the two differ by no more than 5°.
+- **Ways** (`way.rt`). The centre of the ball is a radius from whatever it touches, so it goes where offsets of faces and pipes
+  about edges cross. These are the candidates that `skin` draws for an offset solid, and the engine arranges them. A *way*
+  is a stretch on which the ball cuts into nothing it heeds, with what it touches there. The ball starts beside the
+  chosen edges and is followed from way to way: onto faces that theirs run on into, along the rims of ledges narrower than
+  itself, about the ends of sharp edges.
+- **Patches** (`patch.rt`, `round.rt`). Along a way the ball leaves a pipe, where it swings about a corner part of a ring, where
+  it comes to rest part of itself. A patch stands for the points in front of it, up to the faces at the edge and no
+  farther from the ball than the edges it rounds. The solid less the points of all patches, or with them, is then built
+  like any other: arrange, ask, sew.
+- **Turns tighter than the ball** (`tight.rt`). The widest ball that fits goes round them, and to either side its radius grows
+  back to the full one as a cubic does. So the round has no crease.
+- **Radii that change** (`vary.rt`, `course.rt`). The radius is a law along the chain. The ball that a place of the chain sets has
+  its centre in the plane square to the chain there.
+- **Chamfers** (`bevel.rt`). A strip between the lines on which it meets the faces, each its width from the edge, measured
+  straight in the plane square to the edge. The section is a line, an arc, a conic or a quartic. A strip is cut into parts
+  along each of which it meets one face on either side. Where several meet, each runs on to the others, or a plane closes
+  the corner.
+
+These rules hold for all of them:
+
+- A result is refused if a ball does not fit the faces at the edges named, if the solid touches itself along such an edge, or if
+  an edge of the result still goes through the middle of an edge that was to be blended.
+- Where a pipe is tangent to a face, the direction of their line comes from the way of the ball. The cross product of the
+  two normals is nothing but rounding there.
+- Where a contact slides along an edge and turns back, the pipe would lie folded on itself. It is cut there.
+- Across a turn of θ, pipes of radius `r` differ by about `rθ²`. Where that is within the fitting tolerance they share one
+  section and nothing is put between them.
+- Where texts differ on the result, both are offered. `Crossing` says whether two rounds that cross at a corner each run on
+  into the face across, or end with their edges.
 
 ## The boundary
 

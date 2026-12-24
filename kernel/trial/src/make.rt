@@ -7,7 +7,7 @@ use brep::{Body, Side};
 use shape::TURN;
 use geom::{v2, v3, Affine, Frame, V3};
 use measure::mass;
-use numeric::{Elementary, ONE, PI, Real, TWO};
+use numeric::{Elementary, HALF, ONE, PI, Real, TWO};
 
 fn skew() -> Frame {
     Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 0.0, 1.0), v3(1.0, 1.0, 0.0))
@@ -34,6 +34,31 @@ fn turned_about_any_axis() {
     let across = on(&m, rectangle(v2(-1.0, 0.0), v2(1.0, 1.0)));
     assert!(revolve(&across, &f, TURN).is_err());
     holds(revolve(&on(&m, rectangle(v2(-2.0, 0.0), v2(-1.0, 1.0))), &f, TURN), PI * 3.0);
+}
+
+#[test]
+fn a_profile_that_touches_its_axis() {
+    let f = skew();
+    let m = Frame { o: f.o, x: f.x, y: f.z, z: -f.y };
+    let (third, k) = (TWO * PI / 3.0, HALF * Real::new(3.0).sqrt());
+    let round = |from: Real, by: Real| arc(v2(1.0, 0.0), 1.0, from, by);
+    let whole = round(third, third);
+    let bend = brep::Path { curve: shape::Curve::spline(whole.curve.to_spline(whole.range[0], whole.range[1])), ..whole };
+    let past = Real::new(6e-7);
+    let hair = vec![round(third, PI - third + past), round(PI + past, PI - third - past)];
+    for touching in [vec![whole], vec![bend], hair] {
+        let mut l = vec![line(v2(0.5, -k), v2(0.5, k))];
+        l.extend(touching);
+        let w = on(&m, l);
+        for part in [0.25, 0.5, 0.75].map(Real::new) {
+            let a = TURN * part;
+            let got = mass(&revolve(&w, &f, a).unwrap());
+            let (volume, area) = (a * (HALF * third - k), (a + 1.0) * (third - k));
+            let close = numeric::Tol::of(TWO, f.o.norm()).merge * area;
+            assert!((got.volume - volume).abs() <= close, "{} not {volume}", got.volume);
+            assert!((got.area - area).abs() <= close, "{} not {area}", got.area);
+        }
+    }
 }
 
 #[test]

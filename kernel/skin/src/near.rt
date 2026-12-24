@@ -2,15 +2,11 @@
 
 #![dialect(Rust)]
 
-use numeric::cheb::Rule;
-use numeric::{Elementary, INFINITY, Real, Tol, ZERO};
+use numeric::cheb::{contacts, pieces, smooth, Rule};
+use numeric::{Elementary, HALF, INFINITY, PI, Real, Tol, ZERO};
 use brep::{Parts, Path, Region, Side, Use};
 use geom::{Bounds, V3};
 
-/// The points whose nearest place on the faces kept is within `thick[0]` in front of it or `thick[1]` behind it.
-///
-/// Where a face kept meets one that is not, a solid's runs on to the other's surface, and a sheet's ends square to itself.
-/// With `sharp`, what is nearest to an edge or a corner is judged by the faces there, each run on.
 #[derive(Drop)]
 pub struct Near<'a> {
     pub parts: &'a Parts,
@@ -24,7 +20,6 @@ pub struct Near<'a> {
     pub users: Vec<Vec<(usize, bool)>>,
     pub meeting: Vec<Vec<usize>>,
     pub bounds: Bounds,
-    /// How far out surfaces are drawn.
     pub room: Bounds,
     boxes: Vec<Bounds>,
 }
@@ -76,7 +71,6 @@ impl<'a> Near<'a> {
         self.rule.within(range, bounds, self.tol.fit, f)
     }
 
-    /// Whether two moving points are one all along a range.
     pub fn together(&self, range: [Real; 2], f: &dyn Fn(Real) -> [V3; 2]) -> bool {
         let merge = self.tol.merge;
         self.rule.within(range, [-merge * merge, merge * merge], merge * self.tol.fit, &|t| {
@@ -85,11 +79,15 @@ impl<'a> Near<'a> {
         })
     }
 
+    pub fn noughts(&self, range: [Real; 2], f: &dyn Fn(Real) -> Real) -> Vec<Real> {
+        let found = pieces(&self.rule, &range, self.tol.fit, &|_, _| false, &|t| smooth(f(t)));
+        contacts(&found, self.tol.merge).iter().map(|k| k.at).collect()
+    }
+
     pub fn out(&self, f: usize, p: V3) -> V3 {
         self.parts.faces[f].normal(p)
     }
 
-    /// The way into face `f` from its edge `e`, at the point of it with this parameter.
     pub fn into(&self, f: usize, e: usize, along: bool, t: Real) -> V3 {
         let c = &self.parts.edges[e].curve;
         let d = c.tangent(t);
@@ -101,12 +99,23 @@ impl<'a> Near<'a> {
         if u.len() != 2 { None } else if u[0].0 == f { Some(u[1].0) } else { Some(u[0].0) }
     }
 
-    /// Whether the faces kept end at this edge.
+    pub fn touched(&self, e: usize) -> bool {
+        let (edge, merge) = (&self.parts.edges[e], self.tol.merge);
+        let ([a, b], within) = (edge.range, edge.bounds().grow(merge));
+        let on = |p: &V3| Some(edge.curve.nearest(*p, a, b)).filter(|&t| edge.curve.point(t).dist(*p) <= merge);
+        let mut at: Vec<Real> = self.parts.vertices.iter().filter(|p| within.has(**p)).filter_map(on).chain([a, b]).collect();
+        at.sort_by(|s, t| s.total_cmp(t));
+        at.windows(2).any(|w| {
+            let x = edge.curve.point(HALF * (w[0] + w[1]));
+            let other = |f: usize| !self.users[e].iter().any(|u| u.0 == f) && self.boxes[f].grow(merge).has(x) && self.regions[f].touches(x, merge);
+            edge.curve.point(w[0]).dist(x) > merge && (0..self.regions.len()).any(other)
+        })
+    }
+
     pub fn ends(&self, e: usize) -> bool {
         self.users[e].iter().filter(|u| self.kept[u.0]).count() == 1
     }
 
-    /// What keeps a point at `p` on the same side of the other face's surface as `f` is there.
     fn gate(&self, f: usize, e: usize, t: Real, p: V3, n: V3) -> [bool; 2] {
         let merge = self.tol.merge;
         let along = self.users[e].iter().find(|u| u.0 == f).is_some_and(|u| u.1);
@@ -160,12 +169,16 @@ impl<'a> Near<'a> {
                 };
                 let mut past = false;
                 let mut round = false;
+                let hollow = corner.is_some() && r.rim(x).is_some_and(|c| c.1 > PI);
+                if hollow {
+                    sides = [false, false];
+                }
                 for &k in &here {
-                    if self.ends(k) {
-                        let g = self.gate(f, k, place(k), p, n);
-                        sides = [sides[0] && g[0], sides[1] && g[1]];
-                        past = true;
-                    } else if !inside {
+                    let ends = self.ends(k);
+                    let g = if ends { self.gate(f, k, place(k), p, n) } else { [true, true] };
+                    sides = [0, 1].map(|i| if hollow { sides[i] || g[i] } else { sides[i] && g[i] });
+                    past = past || ends;
+                    if !ends && !inside {
                         let along = self.users[k].iter().find(|u| u.0 == f).is_some_and(|u| u.1);
                         round = round || (q - x).dot(self.into(f, k, along, place(k))) < -merge;
                     }
@@ -194,7 +207,6 @@ impl<'a> Near<'a> {
         }
     }
 
-    /// Whether the points just in front of a surface at `p`, whose normal there is `n`, belong, and those just behind it.
     pub fn sides(&self, p: V3, n: V3) -> [bool; 2] {
         let merge = self.tol.merge;
         let most = if self.sharp { INFINITY } else { self.thick[0].max(self.thick[1]) + merge };

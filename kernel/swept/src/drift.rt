@@ -15,20 +15,16 @@ use nurbs::basis::clamped;
 use nurbs::{fit_surface, lift, Patch};
 use shape::{Sheet, Surface, TURN};
 
-/// The degree that these sheets are fitted in: the kernel's own traces are quintics.
 const DEGREE: usize = 5;
 
-/// Places of what a face leaves behind: by one number in a range, and by the time in another.
 #[derive(Drop)]
 struct Chart<'a> {
     across: [Real; 2],
     spell: [Real; 2],
     at: Box<dyn Fn(Real, Real) -> Option<V3> + Drop + 'a>,
-    /// The way out of the body there, or into it.
     out: Box<dyn Fn(Real, Real) -> V3 + Drop + 'a>,
 }
 
-/// A face drawn of a chart, which is told by its number and spell, and the middles of its sides.
 #[derive(Drop)]
 struct Drawn {
     of: (usize, [Real; 2]),
@@ -37,19 +33,14 @@ struct Drawn {
     rims: [V3; 4],
 }
 
-/// A part of an edge that does not close, and the body's faces there.
 #[derive(Drop)]
 struct Rib {
     path: Path,
     on: [usize; 2],
-    /// Whether the two faces run on into each other all along it.
     smooth: bool,
 }
 
 impl Walls {
-    /// Draws what a motion that changes as it goes adds: the body at its start and its end, what its edges sweep where
-    /// they stand out, and what its faces leave behind where they slip along themselves. Where a contact goes over from a
-    /// face to its edge, what the two leave is tangent.
     pub fn drift(&mut self, b: &Body, m: &Drive, room: &Bounds) -> Made<Solid> {
         let tol = self.search.tol;
         let solid = Solid::new(b, tol);
@@ -61,7 +52,6 @@ impl Walls {
         let rule = Rule::new();
         let speed = |t: Real| b.bounds().corners().iter().map(|&p| m.twist(t)[0].at(p).norm()).fold(ZERO, Real::max);
         let rate = spells.iter().map(|w| rule.extent(*w, tol.fit, &speed)[1]).fold(ZERO, Real::max) / size;
-        // Faces on one surface leave one sheet behind, if what is drawn of it for the one reaches the other.
         let mut on: Vec<usize> = (0..b.faces().len()).collect();
         for f in 0..on.len() {
             for g in 0..f {
@@ -130,7 +120,6 @@ impl Walls {
                             continue;
                         }
                         let Some(face) = self.whole(&s, room) else { continue };
-                        // The middles of its sides: the next part of the same sheet has one of them too, and is tangent there.
                         let rims = [(across[0], mid[1]), (across[1], mid[1]), (mid[0], spell[0]), (mid[0], spell[1])].map(|(a, t)| whole.point(a, t));
                         for d in &drawn {
                             let sits = |q: &V2, r: &[[Real; 2]; 2]| (q.x - r[0][0]) * (q.x - r[0][1]) <= 0.0 && (q.y - r[1][0]) * (q.y - r[1][1]) <= 0.0;
@@ -145,7 +134,6 @@ impl Walls {
                             self.touch.extend(tangent.into_iter().map(|d| [d, face]));
                             self.lies.push([e, face]);
                         }
-                        // Where the motion starts and where it stops what a face leaves behind is tangent to it.
                         for (k, t) in [ZERO, ONE].into_iter().enumerate() {
                             if spell[k] != t {
                                 continue;
@@ -167,7 +155,6 @@ impl Walls {
         Ok(solid)
     }
 
-    /// Draws all of a surface that there is room for, unless that is drawn already.
     fn whole(&mut self, s: &Surface, room: &Bounds) -> Option<usize> {
         let face = self.parts.faces.len();
         let merge = self.search.tol.merge;
@@ -191,7 +178,6 @@ impl Walls {
         Some(face)
     }
 
-    /// Whether what is on one surface slides along that all the time.
     fn stays(&self, on: &[Region], m: &Drive, spells: &[[Real; 2]], rate: Real) -> bool {
         let tol = self.search.tol;
         let s = &on[0].surface;
@@ -204,8 +190,6 @@ impl Walls {
         spells.iter().all(|w| self.search.rule.within(*w, [-INFINITY, tol.merge], tol.fit, &most))
     }
 
-    /// The curves along which a contact goes over from a face of an edge to the edge, over a spell, each with which face;
-    /// and whether the edge sweeps anything then.
     fn goes_over(&mut self, b: &Body, r: &Rib, m: &Drive, w: [Real; 2], rate: Real, still: [bool; 2]) -> Made<(Vec<(usize, usize)>, bool)> {
         let tol = self.search.tol;
         let size = b.bounds().diagonal();
@@ -265,7 +249,6 @@ impl Walls {
         Ok((out, live))
     }
 
-    /// A sheet through the places of a chart, unless it has none in some of them.
     fn fitted(&self, c: &Chart) -> Option<Sheet> {
         let known = |a: Real| self.search.rule.nodes.iter().all(|&x| (c.at)(a, lerp(c.spell[0], c.spell[1], x)).is_some());
         if !self.search.rule.nodes.iter().all(|&x| known(lerp(c.across[0], c.across[1], x))) {
@@ -276,7 +259,6 @@ impl Walls {
         Some(Sheet::new(fit_surface([DEGREE; 2], knots, [false; 2], self.search.tol.fit, &at)))
     }
 
-    /// Where a face slips along itself in a spell.
     fn charts<'a>(&self, on: &[Region], m: &'a Drive, w: [Real; 2], rate: Real, size: Real) -> Made<Vec<Chart<'a>>> {
         let tol = self.search.tol;
         let mut out: Vec<Chart> = Vec::new();
@@ -296,7 +278,6 @@ impl Walls {
                     let go = m.twist(t)[0];
                     (f.z.dot(go.at(f.o)), f.z.cross(go.spin))
                 };
-                // The line of it that slips comes no nearer to its middle than this is above nought.
                 let past = |t: Real| {
                     let (a, n) = line(t);
                     (a.abs() - n.norm() * far) / rate
@@ -369,7 +350,6 @@ impl Walls {
     }
 }
 
-/// The parts of a range where a function is not above nought.
 fn below(rule: &Rule, range: [Real; 2], tol: Tol, f: &dyn Fn(Real) -> Real) -> Vec<[Real; 2]> {
     let found = cheb::pieces(rule, &range, tol.fit, &|_, _| false, &|t| smooth(f(t)));
     let mut cuts: Vec<Real> = cheb::contacts(&found, tol.merge).iter().map(|k| k.at).chain(range).collect();
@@ -377,7 +357,6 @@ fn below(rule: &Rule, range: [Real; 2], tol: Tol, f: &dyn Fn(Real) -> Real) -> V
     cuts.windows(2).filter(|w| w[1] - w[0] > numeric::PART && f(HALF * (w[0] + w[1])) < 0.0).map(|w| [w[0], w[1]]).collect()
 }
 
-/// The edges that stand out, or where one face runs on into the next, in parts that do not close.
 fn ribs_of(b: &Body, tol: Tol) -> Made<Vec<Rib>> {
     let rule = Rule::new();
     let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); b.edges().len()];
@@ -390,7 +369,6 @@ fn ribs_of(b: &Body, tol: Tol) -> Made<Vec<Rib>> {
     let mut out = Vec::new();
     for (e, u) in b.edges().iter().zip(&users) {
         let [(f, along), (g, _)] = u[..] else { continue };
-        // Above nought where the second face turns away from the first.
         let opens = |t: Real| {
             let (p, d) = (e.at(t), e.curve.tangent(t));
             -b.faces()[g].normal(p).dot(b.faces()[f].normal(p).cross(if along { d } else { -d })) * size

@@ -25,12 +25,6 @@ struct Half {
     new: Option<Surface>,
 }
 
-/// The solid whose faces are `body`'s with those changes made, the others running on or back until they meet.
-///
-/// What bounds the new solid near the changes are the surfaces of the faces changed and of those beside them, where those
-/// that touch count as one. Every face tells that there is solid on one side of it and none on the other, and so do the
-/// points next to it for every place among those surfaces that looks the same. The places that the change leaves as they
-/// were are as they were.
 pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
     let tol = body.tol();
     let s = Search::new(tol);
@@ -109,8 +103,6 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
         cover(&mut own, &h.old, &within);
         group.resize(own.faces.len(), group.len() + 1);
     }
-    // Between the fences of a face that is gone it was that face that bounded the solid. What was seen there goes with it, but
-    // for what is solid outside of it as well, or is not even inside.
     let gone: Vec<Piece> = were.iter().flatten().filter(|s| halves[of[s.face]].new.is_none()).filter_map(|s| {
         let kept = |f: usize| halves[of[f]].new.is_some();
         let fences: Vec<(usize, bool)> = s.fences.iter().copied().filter(|x| parts[x.0].iter().any(|&f| kept(f))).collect();
@@ -121,7 +113,7 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
     let mut beyond: [Vec<(Place, bool)>; 2] = [Vec::new(), Vec::new()];
     for (i, p, n) in engine::regions(&Candidates::new(&own, &group), tol)? {
         let Some(&face) = active.get(i) else {
-            for (k, solid) in old.sides(p, n).into_iter().flatten().enumerate() {
+            for (k, solid) in old.sides(p, n, &old.touching(p)).into_iter().flatten().enumerate() {
                 beyond[0].push((before(&were, p, n, k == 0), solid));
                 beyond[1].push((after(p, n, k == 0), solid));
             }
@@ -155,8 +147,8 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
         all.edge(f.curve.clone(), f.range, if closed { [ends[0]; 2] } else { ends });
     }
     let tell = |k: usize, at: &Place| solid(&seen[k], at).or_else(|| known(&beyond[k], at));
-    let out = engine::build(&Candidates::new(&all, &group), tol, &|p, n| {
-        let was = old.sides(p, n)?;
+    let out = engine::build(&Candidates::new(&all, &group), tol, &|p, n, _| {
+        let was = old.sides(p, n, &old.touching(p))?;
         let mut out = was;
         for k in 0..2 {
             let now = tell(1, &after(p, n, k == 0));
@@ -166,7 +158,6 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
         }
         Some(out)
     })?;
-    // A face that lies where one was faces the way that one did: else the change turned the body inside out there.
     let size = within.diagonal();
     let facing = |i: usize, t: &Surface, flip: bool| {
         let f = &out.faces()[i];
@@ -180,7 +171,6 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
     Ok(out)
 }
 
-/// A face as a part of a surface made of some that touch: it counts on its own side of the fences that part it from them.
 #[derive(Clone, Drop)]
 struct Piece {
     face: usize,
@@ -189,7 +179,6 @@ struct Piece {
 
 type Sheet = Vec<Piece>;
 
-/// The surfaces that faces make, where those that touch are one, and where nothing parts them those of one half.
 fn together(faces: &[usize], of: &[usize], joins: &[(usize, [usize; 2])]) -> Vec<Sheet> {
     let mut sheets: Vec<Sheet> = Vec::new();
     for &face in faces {
@@ -210,17 +199,12 @@ fn together(faces: &[usize], of: &[usize], joins: &[(usize, [usize; 2])]) -> Vec
     sheets
 }
 
-/// Whether a point is inside a surface made of some that touch, which the nearest of them tells of those on whose side of
-/// the fences it is.
 fn nearest(sheet: &Sheet, left: &dyn Fn(usize) -> bool, inner: &dyn Fn(usize) -> (Real, bool)) -> Option<bool> {
     let there = sheet.iter().filter(|p| p.fences.iter().all(|&(i, side)| left(i) == side));
     there.map(|p| inner(p.face)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
 }
 
-/// How far a point is from a surface, and whether it is inside. On the surface itself the side looked at tells.
 fn inner(s: &Surface, flip: bool, p: V3, n: V3, front: bool, merge: Real) -> (Real, bool) {
-    // A free-form surface has a side as far as its own tangent planes tell one: run on past its edges, its polynomials
-    // turn anywhere.
     let q = s.invert(p, None);
     let m = s.normal(q);
     let gap = s.gap(p).unwrap_or_else(|| (p - s.point(q)).dot(m));

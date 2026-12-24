@@ -17,8 +17,6 @@ pub struct Chart {
 #[derive(Clone, Copy)]
 enum Kind {
     Flat,
-    /// Round a ring. `turn` and `out` are the rows of a matrix that takes the parameters, each in units of its period
-    /// where it has one, to whole turns and to the way out from the ring's middle.
     Ring { turn: [Real; 2], out: [Real; 2], lo: Real, hi: Real, core: Real, cyclic: bool },
 }
 
@@ -114,14 +112,10 @@ impl Chart {
         }
     }
 
-    /// Whether the rings lie about a pole.
     pub fn middle(&self) -> bool {
         matches!(self.kind, Kind::Ring { core, .. } if core == 0.0)
     }
 
-    /// The parameters within a stray of the ways through the chart that go round a region, by their stretches. `held` says
-    /// whether the region has the chart's middle, where that is a pole, and its rim. A direction that closes may go on past
-    /// its end. Nothing where the region has it all.
     pub fn reach(&self, ways: &[Vec<(V2, V2, Real)>], held: [bool; 2]) -> Option<[[Real; 2]; 2]> {
         let with = |r: [Real; 2], x: Real, stray: Real| [r[0].min(x - stray), r[1].max(x + stray)];
         let (mut p, mut q) = ([INFINITY, -INFINITY], [INFINITY, -INFINITY]);
@@ -148,7 +142,6 @@ impl Chart {
                 q = with(with(q, near, ZERO), a.norm().max(b.norm()), stray);
                 round = round || !(near > 0.0);
                 let to = at + a.cross(b).atan2(a.dot(b)) / TURN;
-                // An arc is no longer than π/2 of its sine.
                 p = with(with(p, at, stray / near / 4.0), to, stray / near / 4.0);
                 at = to;
             }
@@ -252,9 +245,6 @@ fn track(s: &Surface, points: &[V3], unit: [Real; 2]) -> Vec<V2> {
     out
 }
 
-/// The ring that a region of a torus makes. Its loops that go round the torus all go round it alike, `a` times one way
-/// and `b` the other, and the ring's angle has to follow them: any whole numbers with `a c + b d = 1` give one. The
-/// way out then closes on itself too, and is cut where the region is not.
 fn torus(tracks: &[Vec<V2>]) -> Kind {
     let wind = |t: &Vec<V2>| {
         let d = t[t.len() - 1] - t[0];

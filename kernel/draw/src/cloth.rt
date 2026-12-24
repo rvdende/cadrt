@@ -8,10 +8,8 @@ use numeric::{real, whole, Elementary, Real, DRAWN, HALF, INFINITY, ONE, TWO, ZE
 use shape::Surface;
 use std::collections::HashSet;
 
-/// Of as many steps as this round something that closes, each still tells which way it goes.
 pub const THIRDS: usize = 3;
 
-/// What the cosine of `drawn_turn` is short of one.
 const TURNED: Real = DRAWN * 2.0 * (TWO - DRAWN);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -90,10 +88,7 @@ pub struct Point {
     pub id: Id,
     pub at: V3,
     pub normal: V3,
-    /// At a pole, the way in which it has every place.
     pub free: Option<usize>,
-    /// How many sides as long as they may be a step in the parameters takes: the square each way, and what the two have in
-    /// common. Nothing where the surface has no curvature.
     scale: [Real; 3],
 }
 
@@ -111,7 +106,6 @@ pub struct Cloth<'a> {
     middles: Vec<Spot>,
 }
 
-/// A point of a surface and the normal there.
 type Stand = (V3, V3);
 
 impl<'a> Cloth<'a> {
@@ -142,15 +136,11 @@ impl<'a> Cloth<'a> {
         self.points.push(Point { id, at, normal, free, scale: if scale.iter().all(|x| x.is_finite()) { scale } else { [ZERO; 3] } });
     }
 
-    /// One by the square of how long a side may be where the surface has this curvature along it, or of how large the face is
-    /// where it may be longer than that.
     fn fine(&self, bend: Real) -> Real {
         let turn = (bend * bend / (TURNED * 2.0)).min(ONE / (self.sag * self.sag));
         ONE / (self.size * self.size) + if bend.is_finite() { (bend.abs() / (self.sag * 8.0)).max(turn) } else { ZERO }
     }
 
-    /// Whether a point is at this place of the parameters too, but for what the tolerance makes of it: a surface that comes back
-    /// to itself has it at others.
     pub fn is_at(&self, v: usize, own: Spot, p: Spot) -> bool {
         let half = |k: usize| own[k] + (if self.grid.closes[k] { (p[k] - own[k] + ROUND / 2 & (ROUND - 1)) - ROUND / 2 } else { p[k] - own[k] }) / 2;
         own == p || self.points[v].free.is_none() && self.stand([half(0), half(1)]).0.dist(self.points[v].at) <= self.merge
@@ -167,8 +157,6 @@ impl<'a> Cloth<'a> {
         }
     }
 
-    /// How far a point is over the surface about a spot, where chords this long are drawn. If the surface there does not come
-    /// under it, then how far it is from the spot, which is no less.
     fn stray(&self, x: V3, spot: Spot, long: Real) -> Real {
         if let Some(d) = self.surface.gap(x) {
             return d;
@@ -181,7 +169,6 @@ impl<'a> Cloth<'a> {
             let up = d.dot(n);
             let aside = (d - n * up).norm2();
             first = first.min(d.norm());
-            // The height over the tangent plane is the distance but for the square of how far aside that touches.
             if aside * 4.0 <= long * long * DRAWN {
                 return up;
             }
@@ -219,7 +206,6 @@ impl<'a> Cloth<'a> {
                 self.new_point(p);
                 return self.keep(flat.insert(p, &Level(self, true)));
             }
-            // One narrower than what may be strayed has no direction of its own.
             let wide = (b.at - a.at).cross(c.at - a.at).norm() > long[0].max(long[1]).max(long[2]) * self.sag;
             if wide && self.leans(corners) > 1.0 {
                 side = worst([0, 1, 2].map(|k| {
@@ -299,7 +285,6 @@ impl<'a> Cloth<'a> {
             if levels.len() == level {
                 levels.push(Vec::new());
             }
-            // How far a chord strays goes with the square of its length.
             let parts = if ways[k] > 4.0 && ways[k] <= 9.0 && long > 2 { 3 } else { 2 };
             let (mut a, mut b) = (lo, hi);
             for n in 1..parts + 1 {
@@ -413,8 +398,6 @@ impl Cell {
     }
 }
 
-/// By the shapes that triangles have where a side as long as it may be, by the surface at their corners, is one. That does
-/// not change with what is put in beside them, so that putting in more ends. How far sides stray is told if asked for.
 pub struct Level<'a, 'b>(pub &'a Cloth<'b>, pub bool);
 
 impl Worth for Level<'_, '_> {
@@ -423,7 +406,6 @@ impl Worth for Level<'_, '_> {
         if self.1 && a.id != b.id { self.0.stray(a.at.lerp(b.at, HALF), between(spots[0], spots[1]), a.at.dist(b.at)) } else { ZERO }
     }
 
-    /// The square of the sine of the least angle.
     fn worth(&self, corners: [usize; 3], spots: [Spot; 3]) -> Real {
         let of = corners.map(|c| self.0.points[c].scale);
         let [e, f, g] = [0, 1, 2].map(|i| of[0][i] + of[1][i] + of[2][i]);
@@ -440,8 +422,6 @@ fn turns(m: V3, n: V3) -> Real {
     (ONE - m.dot(n)) / TURNED
 }
 
-/// How much of each corner of a triangle the point has where a quadratic strays most over it whose corners are on it, by how
-/// far it does at the middles of the sides from each corner to the next.
 fn peak([ab, bc, ca]: [Real; 3]) -> [Real; 3] {
     let parts = [bc * (ca + ab - bc), ca * (ab + bc - ca), ab * (bc + ca - ab)];
     let sum = parts[0] + parts[1] + parts[2];

@@ -12,7 +12,6 @@ use meet::{hits, slips, Field, Search, Tail};
 use numeric::Tol;
 use shape::{Curve, Surface, TURN};
 
-/// What may bound the solid that a body passes through, as it is drawn.
 #[derive(Drop)]
 pub struct Walls {
     pub parts: Parts,
@@ -24,12 +23,9 @@ pub struct Walls {
     pub onward: Vec<([usize; 2], Vec<Tail>)>,
     kin: Vec<usize>,
     pub search: Search,
-    /// Of the faces drawn, the first on each surface that is drawn whole.
     pub still: Vec<usize>,
 }
 
-/// A curve on the body that parts what goes ahead of it from what trails, and the body's faces it is on. It sweeps a wall
-/// where what is there is outside just before and just after.
 #[derive(Drop)]
 struct Ridge {
     path: Path,
@@ -37,7 +33,6 @@ struct Ridge {
     sweeps: bool,
 }
 
-/// A wall as it is drawn, and the curve that tells which ways are in it.
 #[derive(Drop)]
 struct Drawn {
     face: usize,
@@ -46,8 +41,6 @@ struct Drawn {
 }
 
 impl Drawn {
-    /// The point of the ridge that goes the way that `q` stands for. Its ends come first: where it goes along its way there,
-    /// the place between them is less sure.
     fn at(&self, q: V3, merge: Real) -> Option<V3> {
         let [a, b] = self.path.range;
         let t = [a, b, self.flat.nearest(q, a, b)].into_iter().find(|&t| self.flat.point(t).dist(q) <= merge)?;
@@ -65,8 +58,6 @@ impl Walls {
         engine::build(&c, self.search.tol, oracle)
     }
 
-    /// Draws what one motion adds: the body where it starts, unless it stands there already, the body where it ends, and the
-    /// walls between. Gives back the first face of the body at the end.
     pub fn leg(&mut self, b: &Body, m: &Screw, last: Option<usize>) -> Made<(Solid, Option<usize>)> {
         let solid = Solid::new(b, self.search.tol);
         let ends = if m.round() { [last; 2] } else { [Some(last.unwrap_or_else(|| self.stand(b))), Some(self.stand(&b.moved(&m.at(1.0))))] };
@@ -105,8 +96,6 @@ impl Walls {
         first
     }
 
-    /// The curves where the body neither moves into what is beside it nor leaves it: in its faces, and those of its edges that
-    /// stand out between a face that does the one and a face that does the other.
     fn ridges(&self, b: &Body, m: &Screw) -> Made<Vec<Ridge>> {
         let (s, merge) = (&self.search, self.search.tol.merge);
         let way = m.twist();
@@ -151,7 +140,6 @@ impl Walls {
                 let [n, k] = [f, g].map(|f| b.faces()[f].normal(p));
                 let w = way.at(p) / rate;
                 let side = |n: V3| if n.dot(w).abs() <= merge { ZERO } else if n.dot(w) < 0.0 { -ONE } else { ONE };
-                // Above nought where the second face turns away from the first.
                 let out_ = -k.dot(n.cross(if along { d } else { -d })) * bounds.diagonal();
                 if out_ >= -merge && side(n) == 0.0 && side(k) == 0.0 {
                     let [one, other] = [f, g].map(|f| Field::slip(&b.faces()[f].surface, way, rate));
@@ -170,9 +158,6 @@ impl Walls {
         Ok(out)
     }
 
-    /// The parts of a curve along which the faces that it is on neither move into what is beside it nor leave it, and where
-    /// what is there is outside just before and just after: how fast the slip grows along the way tells, and it is nought
-    /// where the curve goes the way that it is carried and what it sweeps turns back.
     fn lasting(&self, c: &Curve, range: [Real; 2], slips: &[(&Field, bool)], way: &Twist) -> Vec<(Path, bool)> {
         let tol = self.search.tol;
         let grows = |&(f, flip): &(&Field, bool), t: Real| {
@@ -184,7 +169,6 @@ impl Walls {
         for f in slips {
             let found = pieces(&self.search.rule, &breaks, tol.fit, &|_, _| false, &|t| smooth(grows(f, t)));
             for k in contacts(&found, tol.merge) {
-                // Where it only touches nought its place is less sure than where the curve is cut already.
                 let level = |t: Real| grows(f, t).abs() <= tol.merge;
                 if !cuts.iter().any(|&t| level(t) && level(HALF * (t + k.at))) {
                     cuts.push(k.at);
@@ -206,7 +190,6 @@ impl Walls {
         out
     }
 
-    /// Draws a ridge that sweeps nothing, on the body where it starts and where it ends.
     fn mark(&mut self, r: &Ridge, m: &Screw, ends: [Option<usize>; 2]) {
         for (stands, at) in ends.into_iter().zip([ZERO, ONE]) {
             let Some(s) = stands else { continue };
@@ -217,14 +200,12 @@ impl Walls {
         }
     }
 
-    /// Draws the way of a point in a motion whose edges are those from `leg` on. Two ways are either one or apart.
     fn way(&mut self, curve: Curve, range: [Real; 2], ends: [usize; 2], leg: usize) -> usize {
         self.kin.extend(self.kin.len()..self.parts.edges.len());
         self.kin.push(leg);
         self.parts.edge(curve, range, ends)
     }
 
-    /// Draws where two walls of one motion meet: along whole ways of it, each from where both are there to where one ends.
     fn cross(&mut self, a: &Drawn, b: &Drawn, m: &Screw, leg: usize) {
         let (s, tol) = (&self.search, self.search.tol);
         let plane = Surface::Plane(Frame::WORLD);
@@ -250,7 +231,6 @@ impl Walls {
         }
     }
 
-    /// Draws what a ridge sweeps.
     fn wall(&mut self, low: &Path, faces: &[usize], surface: &Surface, m: &Screw, ends: [Option<usize>; 2], leg: usize) {
         let tol = self.search.tol;
         let t = HALF * (low.range[0] + low.range[1]);

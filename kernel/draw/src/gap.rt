@@ -40,10 +40,6 @@ struct Jet {
     bends: Vec<Vec<V3>>,
 }
 
-/// The least distance between two solids, nought where they share a point.
-///
-/// The triangles they are drawn with tell which faces and edges come nearest, as no point of either is farther from its
-/// triangles than those are fine. The places themselves are then found on those faces and edges.
 pub fn gap(a: &Body, b: &Body) -> Made<Real> {
     if a.is_empty() || b.is_empty() {
         return Err(Refusal::Invalid("no distance to a solid that is empty".to_string()));
@@ -69,7 +65,6 @@ pub fn gap(a: &Body, b: &Body) -> Made<Real> {
     if best <= tol.merge {
         return Ok(ZERO);
     }
-    // Where solids overlap by little, how deep they do is also a distance that no step from there makes less.
     let search = Search::new(tol);
     let mut asked = HashSet::new();
     let close = pairs.iter().filter(|p| p.0 <= 0.0).map(|p| (a.triangles[p.1].face, b.triangles[p.2].face)).filter(|&x| asked.insert(x));
@@ -95,8 +90,6 @@ fn holds(a: &Body, b: &Body, tol: Tol) -> Made<bool> {
     Ok(false)
 }
 
-/// The pairs of triangles among which are those of the nearest places, with how near the bodies may come there and a place on
-/// the second, the nearest first, and a distance that the bodies are no farther apart than.
 fn near(a: &Drawn, b: &Drawn) -> (Vec<(Real, usize, usize, V3)>, Real) {
     let tree = Tree::new(b.triangles.iter().enumerate().map(|(j, t)| (Bounds::of(&t.at), j)).collect());
     let rough = b.triangles.iter().map(|t| t.off).fold(ZERO, Real::max);
@@ -284,7 +277,6 @@ fn on_triangle(p: V3, t: &[V3; 3]) -> V3 {
     best
 }
 
-/// The nearest points of two lines where neither is an end, and otherwise two points of theirs.
 fn between(a: [V3; 2], b: [V3; 2]) -> (V3, V3) {
     let (d, e) = (a[1] - a[0], b[1] - b[0]);
     let n = d.cross(e);

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The solid that a body passes through as it moves.
-
 #![targets("x86_64-linux")]
 
 mod course;
@@ -21,10 +19,6 @@ use course::Course;
 use pass::Pass;
 use walls::Walls;
 
-/// The solid that `body` passes through on its way, one motion after another: each starts where the last one ended.
-///
-/// What bounds it is on the body where a motion starts or ends, or on what the curves sweep where the body, at some moment,
-/// neither moves into what is beside it nor leaves it.
 pub fn swept(body: &Body, way: &[Screw]) -> Made<Body> {
     let mut place = Affine::IDENTITY;
     let mut legs = Vec::new();
@@ -43,10 +37,9 @@ pub fn swept(body: &Body, way: &[Screw]) -> Made<Body> {
         last = start;
         passes.push(Pass { solid, way: Course::Screw(m) });
     }
-    out.build(&|p, n| pass::sides(&passes, p, n, &search))
+    out.build(&|p, n, _| pass::sides(&passes, p, n, &search))
 }
 
-/// The same for one motion of any kind.
 pub fn driven(body: &Body, way: &Drive) -> Made<Body> {
     let all = way.room(&body.bounds());
     let tol = Tol::of(all.diagonal(), all.reach());
@@ -54,5 +47,5 @@ pub fn driven(body: &Body, way: &Drive) -> Made<Body> {
     let mut out = Walls::new(Parts::new(), tol);
     let solid = out.drift(body, way, &all)?;
     let passes = [Pass { solid, way: Course::Drive(way.clone()) }];
-    out.build(&|p, n| pass::sides(&passes, p, n, &search))
+    out.build(&|p, n, _| pass::sides(&passes, p, n, &search))
 }

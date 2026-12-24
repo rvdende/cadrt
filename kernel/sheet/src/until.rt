@@ -11,16 +11,12 @@ use make::{Screw, Wire};
 use meet::{hits, Field, Search};
 use shape::{Curve, TURN};
 
-/// What a region goes up to.
 #[derive(Drop)]
 pub enum Stop<'a> {
-    /// The next face of these solids.
     Next(&'a [&'a Body]),
-    /// The surface of a face of a solid, run on past the face.
     Face(&'a Body, usize),
 }
 
-/// Which way a region goes.
 #[derive(Drop)]
 pub enum Toward {
     Along(V3),
@@ -48,9 +44,6 @@ pub fn up_to(w: &Wire, toward: &Toward, stop: &Stop) -> Made<Body> {
     until(w, &way, &sheet)
 }
 
-/// What a region sweeps until it meets a sheet. `way` has to go past it.
-///
-/// A point is in it where the way back from there meets the region before it meets the sheet.
 fn until(w: &Wire, way: &Screw, stop: &Parts) -> Made<Body> {
     let long = if way.angle == 0.0 {
         make::extrude(w, way.axis.z * way.rise)
@@ -73,7 +66,6 @@ fn until(w: &Wire, way: &Screw, stop: &Parts) -> Made<Body> {
     let s = Search::new(tol);
     let boxes: Vec<Bounds> = regions.iter().map(|r| r.bounds().grow(tol.merge)).collect();
     let back = Screw::helix(&way.axis, -way.angle, -way.rise);
-    // The first meeting along a curve: how far on, and with what, if that is clear.
     let first = |c: &Curve, range: [Real; 2], counts: &dyn Fn(usize) -> bool| {
         let mut found: Option<(Real, Option<usize>)> = None;
         for i in (0..regions.len()).filter(|&i| counts(group[i])) {
@@ -87,7 +79,6 @@ fn until(w: &Wire, way: &Screw, stop: &Parts) -> Made<Body> {
                 if far <= tol.merge || !edge && r.lies(x, tol.merge) != Side::In {
                     continue;
                 }
-                // Where the sheet is on the region itself it stops nothing yet.
                 let (near, level) = found.map_or((true, false), |f| (far < f.0 - tol.merge, far <= f.0 + tol.merge));
                 if near || level && group[i] == 0 {
                     found = Some((far, if edge || !sure { None } else { Some(group[i]) }));
@@ -112,11 +103,10 @@ fn until(w: &Wire, way: &Screw, stop: &Parts) -> Made<Body> {
         }
         None
     };
-    let body = build(&Candidates::new(&parts, &group), tol, &|p, n| Some([inside(p, n)?, inside(p, -n)?]))?;
+    let body = build(&Candidates::new(&parts, &group), tol, &|p, n, _| Some([inside(p, n)?, inside(p, -n)?]))?;
     if body.is_empty() {
         return invalid("a region that stops where it starts");
     }
-    // A wall would be missing where the sheet turns away from the way. Where it leaves nowhere but at the sheet, and enters nowhere but at the region, all the ways from there are whole.
     let twist = way.twist();
     let rate = bounds.corners().iter().map(|&p| twist.at(p).norm()).fold(ZERO, Real::max);
     for i in 0..body.faces().len() {

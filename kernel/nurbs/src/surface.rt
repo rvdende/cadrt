@@ -27,7 +27,6 @@ pub struct BSurface {
     pub points: Vec<H>,
 }
 
-/// A line of a surface in one span, as control points of it and of how it changes to its side.
 #[derive(Drop)]
 pub struct Strip<'a> {
     knots: &'a [Real],
@@ -36,7 +35,6 @@ pub struct Strip<'a> {
 }
 
 impl Strip<'_> {
-    /// The point, and its derivatives to the side and along.
     pub fn at(&self, y: Real) -> [V3; 3] {
         let q = self.points.len() - 1;
         if q < COMMON { self.sums::<COMMON>(y) } else { self.sums::<ANY>(y) }
@@ -129,7 +127,6 @@ impl BSurface {
         Patch { p: s, u: su, v: sv, uu: suu, uv: suv, vv: svv }
     }
 
-    /// The line where the parameter of one way is `x`, within the span of the other that has `y`.
     pub fn strip(&self, way: usize, x: Real, y: Real) -> Strip<'_> {
         let [p, q] = [self.degree[way], self.degree[1 - way]];
         let s = [span(&self.knots[way], p, x), span(&self.knots[1 - way], q, y)];
@@ -161,7 +158,6 @@ impl BSurface {
         [of(0, u), of(1, v)]
     }
 
-    /// A box that holds the piece: that of its control points, as the weights are positive.
     pub fn bounds(&self, u: [Real; 2], v: [Real; 2]) -> Bounds {
         let whole = |k: usize, r: [Real; 2]| self.knots[k].contains(&r[0]) && self.knots[k].contains(&r[1]);
         if !(whole(0, u) && whole(1, v)) {
@@ -229,7 +225,6 @@ impl BSurface {
         self.near([u, v]).each(0, &|c| c.between(u[0], u[1])).each(1, &|c| c.between(v[0], v[1]))
     }
 
-    /// The part of the net that a stretch of the surface hangs on.
     fn near(&self, ranges: [[Real; 2]; 2]) -> BSurface {
         let spans = [0, 1].map(|k| ranges[k].map(|x| span(&self.knots[k], self.degree[k], x)));
         let first = [0, 1].map(|k| spans[k][0] - self.degree[k]);
@@ -242,14 +237,11 @@ impl BSurface {
         BSurface { degree: self.degree, size, knots, points }
     }
 
-    /// The surface run on past its edges, unless its weights do not stay above nought there.
     pub fn past(&self, u: [Real; 2], v: [Real; 2]) -> Option<BSurface> {
         let s = self.each(0, &|c| c.past(u[0], u[1])).each(1, &|c| c.past(v[0], v[1]));
         BSurface::new(s.degree, s.knots, s.points)
     }
 
-    /// The ends of the longest stretches between knots, of those that halving gives, that one polynomial tells to `fit`. It is
-    /// held against each piece that it goes over, so a stretch hides nothing from a rule of that order.
     pub fn stretches(&self, way: usize, fit: Real) -> Vec<Real> {
         if way == 0 {
             return self.swapped().stretches(1, fit);
@@ -294,7 +286,6 @@ impl BSurface {
         out
     }
 
-    /// As fast as a point moves at most as one of its parameters goes on, where all weights are one; else no bound is told.
     pub fn speed(&self, way: usize) -> Real {
         let (p, t) = (self.degree[way], &self.knots[way]);
         let next = if way == 0 { self.size[1] } else { 1 };

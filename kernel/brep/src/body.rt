@@ -27,7 +27,6 @@ pub struct Face {
     pub loops: Vec<Vec<Use>>,
 }
 
-/// A bounded solid, in any number of pieces and with any voids, by its boundary. No faces at all is the empty one.
 #[derive(Clone, Drop)]
 pub struct Body {
     vertices: Vec<V3>,
@@ -78,7 +77,6 @@ impl Body {
         Body { vertices: Vec::new(), edges: Vec::new(), faces: Vec::new() }
     }
 
-    /// The body with this boundary, if it is closed, and otherwise what is wrong with it.
     pub fn new(vertices: Vec<V3>, edges: Vec<Edge>, faces: Vec<Face>) -> Result<Body, Fault>
         ensures {
             elim result [
@@ -128,7 +126,6 @@ impl Body {
         Body { vertices: self.vertices.clone(), edges: self.edges.clone(), faces }
     }
 
-    /// The same boundary with other shapes for its vertices, its edges and its faces.
     pub fn reshaped(
         &self,
         vertex: &(dyn Fn(V3) -> V3 + Unconditional),

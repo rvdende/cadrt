@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use numeric::{nears, Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO};
+use crate::course::{bent, placed, too_big};
+use crate::crease::{far, gone, Chain, Place, Stretch};
+use crate::patch::Patch;
+use crate::round::{At, Roll};
+use crate::way::Way;
+use brep::Made;
+use engine::Piece;
+use geom::{Frame, V3};
+use meet::{hits, Field, Search};
+use shape::Surface;
+use skin::{Drawing, Origin};
+use std::cell::Cell;
+
+#[derive(Drop)]
+pub(crate) struct Bend {
+    pub corner: usize,
+    pub chain: usize,
+    pub span: [Real; 2],
+    feet: [Real; 2],
+    ends: [Place; 2],
+    tight: Vec<Stretch>,
+    least: Real,
+    top: [Real; 2],
+}
+
+impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
+    pub(crate) fn beside(&self, p: &Piece, touched: &[Origin], chosen: &[usize]) -> Option<usize> {
+        let both = |e: &usize| self.near.users[*e].iter().all(|u| touched.contains(&Origin::Face(u.0)));
+        let off = |e: usize| far(self.near, e, p.mid());
+        chosen.iter().copied().filter(both).min_by(|&x, &y| off(x).total_cmp(&off(y)))
+    }
+
+    fn bending(&self, s: &Stretch, t: Real, r: Real) -> Option<Real> {
+        Some(bent(self.near, self.up, s.sides, &placed(self.near, self.up, s.edge, s.sides, t, &|_| r)?))
+    }
+
+    fn fitting(&self, chain: &Chain, ends: [Place; 2]) -> Option<(Vec<Stretch>, Real)> {
+        let near = self.near;
+        let (mut r, mut last) = (ZERO, INFINITY);
+        loop {
+            let (way, _) = self.course(chain, ends, &|_, _| r)?;
+            let lost = Cell::new(false);
+            let bent = |s: &Stretch, t: Real| self.bending(s, t, r).unwrap_or_else(|| {
+                lost.set(true);
+                ZERO
+            });
+            let most = way.iter().map(|s| near.rule.extent(s.span, near.tol.fit / (self.r * self.r), &|t| bent(s, t))[1]).fold(ONE / self.r, Real::max);
+            let off = (ONE / most - r).abs();
+            if lost.get() || off > near.tol.fit && !nears(off, last) {
+                return None;
+            }
+            if off <= near.tol.fit {
+                return if self.r - r > near.tol.fit { Some((way, r)) } else { None };
+            }
+            (r, last) = (ONE / most, off);
+        }
+    }
+
+    fn tightest(&self, way: &[Stretch], r: Real) -> Option<(Vec<Stretch>, [Place; 2])> {
+        let near = self.near;
+        let mut found: Vec<(usize, Place)> = Vec::new();
+        for (i, s) in way.iter().enumerate() {
+            let over = |t: Real| (self.bending(s, t, r).unwrap_or(ZERO) * self.r - ONE) * self.r;
+            let mut cuts = vec![s.span[0]];
+            cuts.extend(near.noughts(s.span, &over));
+            cuts.push(s.span[1]);
+            let tight = cuts.windows(2).filter(|w| over(HALF * (w[0] + w[1])) > near.tol.fit).flat_map(|w| [w[0], w[1]]);
+            let mut tight: Vec<Real> = tight.collect();
+            if !s.along {
+                tight.reverse();
+            }
+            found.extend(tight.into_iter().map(|t| (i, Place { link: s.link, t })));
+        }
+        let [(i, first), .., (j, last)] = found[..] else { return None };
+        let mut tight = way[i..=j].to_vec();
+        let n = tight.len();
+        let [k, l] = [!tight[0].along as usize, tight[n - 1].along as usize];
+        tight[0].span[k] = first.t;
+        tight[n - 1].span[l] = last.t;
+        let before = if i > 0 && first.t == way[i].places()[0].t { way[i - 1].places()[1] } else { first };
+        let after = if j + 1 < way.len() && last.t == way[j].places()[1].t { way[j + 1].places()[0] } else { last };
+        Some((tight, [before, after]))
+    }
+
+    fn leaves(&self, chain: &Chain, from: Real, to: Real, q: V3, far: Real) -> Option<Real> {
+        let near = self.near;
+        let ball = Surface::Sphere { f: Frame::WORLD.at(q), r: far };
+        let mut found: Vec<Real> = Vec::new();
+        for s in chain.stretches(near, [from.min(to), from.max(to)]) {
+            let edge = &near.parts.edges[s.edge];
+            let at = hits(&edge.curve, s.span, &Field::of(&ball), &near.bounds, &Search::new(near.tol)).at;
+            found.extend(at.into_iter().map(|t| s.at(gone(edge, t))));
+        }
+        found.into_iter().min_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()))
+    }
+
+    pub(crate) fn bends(&self, points: &[V3], ways: &[Way], chosen: &[usize]) -> (Vec<Chain>, Vec<Bend>) {
+        let (near, merge) = (self.near, self.near.tol.merge);
+        let beside: Vec<Option<usize>> = ways.iter().map(|w| self.beside(&w.piece, &w.touched, chosen)).collect();
+        let mut chains: Vec<Chain> = Vec::new();
+        let mut found: Vec<(Bend, V3, Real)> = Vec::new();
+        for (v, &q) in points.iter().enumerate() {
+            let mut before: Vec<(usize, Place, V3)> = Vec::new();
+            let mut after: Vec<(usize, Place, V3)> = Vec::new();
+            for (w, e) in ways.iter().zip(&beside) {
+                let p = &w.piece;
+                for j in (0..2).filter(|&j| p.ends[j] == v) {
+                    let Some(e) = *e else { continue };
+                    let known = chains.iter().position(|c| c.links.iter().any(|l| l.0 == e));
+                    let c = known.unwrap_or_else(|| {
+                        chains.push(Chain::new(self.creases, e));
+                        chains.len() - 1
+                    });
+                    let (Some(foot), Some(from)) = (chains[c].foot(near, e, q), chains[c].foot(near, e, p.mid())) else { continue };
+                    let away = p.curve.tangent(p.range[j]).unit() * if j == 0 { ONE } else { -ONE };
+                    let ahead = chains[c].gone(near, foot) - chains[c].gone(near, from);
+                    if ahead > merge {
+                        before.push((c, foot, away));
+                    } else if -ahead > merge {
+                        after.push((c, foot, away));
+                    }
+                }
+            }
+            if before.len() != 1 || after.len() != 1 || before[0].0 != after[0].0 {
+                continue;
+            }
+            let ((chain, mut first, x), (_, mut last, y)) = (before[0], after[0]);
+            let c = &chains[chain];
+            if c.closed {
+                let n = c.links.len();
+                last.link += if c.gone(near, last) < c.gone(near, first) { n * 2 } else { n };
+                first.link += n;
+            }
+            let feet = [first, last].map(|p| c.gone(near, p));
+            if feet[1] - feet[0] <= merge || (x + y).norm() * near.bounds.diagonal() <= merge {
+                continue;
+            }
+            let Some((way, least)) = self.fitting(c, [first, last]) else { continue };
+            let Some((tight, ends)) = self.tightest(&way, least) else { continue };
+            let half = (HALF * (ONE - x.dot(y))).sqrt();
+            found.push((Bend { corner: v, chain, span: feet, feet, ends, tight, least, top: [self.r; 2] }, q, self.r * (ONE + ONE / half)));
+        }
+        found.sort_by(|x, y| x.0.chain.cmp(&y.0.chain).then(x.0.feet[0].total_cmp(&y.0.feet[0])));
+        let feet: Vec<(usize, [Real; 2], Real)> = found.iter().map(|(b, ..)| (b.chain, b.feet, b.least)).collect();
+        let mut out = Vec::new();
+        for (i, (mut b, q, reach)) in found.into_iter().enumerate() {
+            let c = &chains[b.chain];
+            for k in 0..2 {
+                let from = b.feet[k];
+                let ahead = |x: Real| if k == 0 { from - x } else { x - from };
+                // The most that a cubic rises over a straight line between its ends is an eighth of the line's own rise.
+                let next = feet
+                    .iter()
+                    .enumerate()
+                    .filter(|x| x.1.0 == b.chain)
+                    .flat_map(|(j, x)| c.rounds().into_iter().filter(move |&by| j != i || by != 0.0).map(move |by| (x.1[1 - k] + by, x.2)))
+                    .filter(|x| ahead(x.0) > 0.0)
+                    .min_by(|x, y| ahead(x.0).total_cmp(&ahead(y.0)));
+                let to = match next {
+                    Some((x, _)) => HALF * (from + x),
+                    None => if k == 0 { ZERO } else { c.long() },
+                };
+                match (self.leaves(c, from, to, q, reach), next) {
+                    (Some(s), _) => b.span[k] = s,
+                    (None, Some((_, least))) => {
+                        b.span[k] = to;
+                        b.top[k] = (self.r * 8.0 + b.least.min(least)) / 9.0;
+                    }
+                    (None, None) => b.span[k] = to,
+                }
+            }
+            if c.gone(near, b.ends[0]) - b.span[0] > merge && b.span[1] - c.gone(near, b.ends[1]) > merge {
+                out.push(b);
+            }
+        }
+        (chains, out)
+    }
+
+    pub(crate) fn left(&self, w: &Way, p: &Piece, chosen: &[usize], (chains, bends): (&[Chain], &[Bend])) -> Option<([Real; 2], [At; 2])> {
+        let near = self.near;
+        let whole = Some((p.range, p.ends.map(At::Place)));
+        let Some(e) = self.beside(p, &w.touched, chosen) else { return whole };
+        let Some(i) = chains.iter().position(|c| c.links.iter().any(|l| l.0 == e)) else { return whole };
+        let c = &chains[i];
+        let [Some(a), Some(b)] = p.range.map(|t| Some(c.gone(near, c.foot(near, e, p.curve.point(t))?))) else { return whole };
+        let (mut range, mut ends) = (p.range, p.ends.map(At::Place));
+        for bend in bends.iter().filter(|b| b.chain == i) {
+            for by in c.rounds() {
+                let [x, y] = bend.span.map(|s| s + by);
+                let within = |s: Real| s - x >= -near.tol.merge && y - s >= -near.tol.merge;
+                if within(a) && within(b) {
+                    return None;
+                }
+                for (j, s, other) in [(0, a, b), (1, b, a)] {
+                    if !within(s) || (s - other).abs() <= near.tol.merge {
+                        continue;
+                    }
+                    let cut = c.place(near, bend.span[if s < other { 1 } else { 0 }]);
+                    let sides = c.sides(near, cut.link);
+                    if let Some(ball) = placed(near, self.up, e, sides, cut.t, &|_| self.r).filter(|_| c.link(cut.link).0 == e) {
+                        range[j] = p.curve.nearest(ball.o, p.range[0], p.range[1]);
+                        ends[j] = At::Open;
+                    }
+                }
+            }
+        }
+        if range[1] > range[0] && p.curve.length(range[0], range[1]) > near.tol.merge { Some((range, ends)) } else { None }
+    }
+
+    pub(crate) fn eased(&mut self, chains: &[Chain], bends: &[Bend], out: &mut Drawing) -> Made<Vec<Patch>> {
+        let (near, up) = (self.near, self.up);
+        let mut made = Vec::new();
+        for b in bends {
+            let chain = &chains[b.chain];
+            let cut = b.span.map(|s| chain.place(near, s));
+            let widens = |u: Real, top: Real| {
+                let u = u.max(ZERO).min(ONE);
+                b.least + (top - b.least) * u * u * (Real::new(3.0) - u * TWO)
+            };
+            let laws: [&dyn Fn(Real) -> Real; 3] = [&|u| widens(ONE - u, b.top[0]), &|_| b.least, &|u| widens(u, b.top[1])];
+            let eased = |ends: [Place; 2], law: &dyn Fn(Real) -> Real| self.course(chain, ends, &|u, _| law(u));
+            let ways = [eased([cut[0], b.ends[0]], laws[0]), Some((b.tight.clone(), ONE)), eased([b.ends[1], cut[1]], laws[2])];
+            for (law, way) in laws.into_iter().zip(ways) {
+                let Some((way, long)) = way else { return Err(too_big()) };
+                for s in way {
+                    let part = |t: Real| s.at(gone(&near.parts.edges[s.edge], t)) / long;
+                    made.push(self.strip(&s, &|t| placed(near, up, s.edge, s.sides, t, &|_| law(part(t))), [INFINITY; 2], self.reach, out)?);
+                }
+            }
+        }
+        Ok(made)
+    }
+}

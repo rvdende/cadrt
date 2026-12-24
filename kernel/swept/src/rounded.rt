@@ -7,7 +7,6 @@ use brep::{Body, Made, Path};
 use geom::{Affine, Frame, V3};
 use make::{Law, Step, Way, Wire};
 
-/// What a region passes through that is carried along a way, and turned about each corner from one heading to the next.
 pub fn rounded(w: &Wire, way: &[Step]) -> Made<Body> {
     let laid = Way::new(w, way, &Law::PLAIN, false)?;
     let mut parts = Vec::new();
@@ -18,7 +17,6 @@ pub fn rounded(w: &Wire, way: &[Step]) -> Made<Body> {
         let z = a.cross(b);
         let side = b.cross(z).unit();
         let angle = z.norm().atan2(a.dot(b));
-        // The section that sets out again is turned back, each side of the axis on its own.
         let next = laid.section(k + 1);
         for out in [side, -side] {
             if let Some(part) = half(&next, o, out, b)? {
@@ -34,7 +32,6 @@ pub fn rounded(w: &Wire, way: &[Step]) -> Made<Body> {
     engine::join(&all)
 }
 
-/// The part of a region on the side of a line in its plane, through `o`, that `out` points to.
 fn half(w: &Wire, o: V3, out: V3, up: V3) -> Made<Option<Wire>> {
     let around = w.bounds();
     let far = TWO * (around.diagonal() + around.middle().dist(o));

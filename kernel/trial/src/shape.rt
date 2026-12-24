@@ -83,7 +83,6 @@ fn curves_with_a_full_break_written_alike() {
     assert!(x.point(0.25).dist(v3(0.5, 0.0, 0.0)) < 1e-12);
 }
 
-/// The box of a face and its window of parameters hold it all.
 #[test]
 fn boxes_and_windows_of_faces() {
     let f = crate::engine::skew();

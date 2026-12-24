@@ -4,7 +4,6 @@ use numeric::{Elementary, Real, INFINITY};
 use std::marker::Unconditional;
 use crate::{Bounds, V3};
 
-/// Things in boxes, parted at the median along the longest way until each is alone.
 #[derive(Drop)]
 pub enum Tree<T> {
     Nothing,
@@ -35,8 +34,20 @@ impl<T: Copy> Tree<T> {
         }
     }
 
-    /// Shows what may be nearer to `p` than `far`, the square of a distance, the nearer half first. Each time `see` tells how
-    /// far to look from then on.
+    pub fn all(&self, good: &(dyn Fn(&Bounds) -> bool + Unconditional), out: &mut Vec<T>) {
+        match self {
+            Tree::Nothing => {}
+            Tree::One(b, x) => if good(b) {
+                out.push(*x);
+            },
+            Tree::Two(b, halves) => if good(b) {
+                let [a, b] = &**halves;
+                a.all(good, out);
+                b.all(good, out);
+            },
+        }
+    }
+
     pub fn nearest<F: FnMut(T) -> Real + Unconditional>(&self, p: V3, far: Real, see: &mut F) -> Real {
         match self {
             Tree::Nothing => far,

@@ -2,10 +2,10 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, PI, Real, TWO};
-use crate::{grow, hollow, shell, shrink};
+use numeric::{Elementary, PI, Real, TWO, ZERO};
+use crate::{grow, hollow, shell, shrink, thicken};
 use brep::{Body, Made, Refusal};
-use geom::{v3, Frame, V3};
+use geom::{v2, v3, Frame, V2, V3};
 use measure::mass;
 
 fn near(b: Made<Body>, volume: Real, faces: usize) {
@@ -36,11 +36,11 @@ fn blocks() {
 fn cup() {
     let f = Frame::WORLD;
     let c = make::cylinder(&f, 5.0, 10.0).unwrap();
-    let top = c.face_at(v3(0.0, 0.0, 10.0)).unwrap();
+    let top = brep::Look::new(&c).face_at(v3(0.0, 0.0, 10.0)).unwrap().0;
     near(shell(&c, &[top], 1.0, false, false), PI * 106.0, 5);
     near(shell(&c, &[top], 1.0, true, true), PI * 146.0, 5);
     let cone = make::cone(&f, 6.0, 0.0, 8.0).unwrap();
-    let base = cone.face_at(V3::ZERO).unwrap();
+    let base = brep::Look::new(&cone).face_at(V3::ZERO).unwrap().0;
     near(shell(&cone, &[base], 1.0, false, false), PI * 6965.0 / 144.0, 3);
 }
 
@@ -51,4 +51,46 @@ fn notch() {
     let l = engine::cut(&b, &[&c]).unwrap();
     let flat = Real::new(64.0) - 25.0 + 1.0 - PI / 4.0;
     near(shrink(&l, 1.0, false), flat * TWO, 9);
+}
+
+fn within(corners: &[V2]) -> Real {
+    let o = corners[0];
+    corners.windows(2).fold(ZERO, |a, w| a + (w[0] - o).cross(w[1] - o) / 2.0)
+}
+
+fn prism(f: &Frame, corners: &[V2], deep: Real) -> Body {
+    make::extrude(&make::Wire::on(f, vec![make::polygon(corners)]).unwrap(), f.z * deep).unwrap()
+}
+
+#[test]
+fn step_open_under_a_wall() {
+    let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
+    let (wide, step, high, deep, t) = (Real::new(10.0), Real::new(3.0), Real::new(6.0), Real::new(6.0), Real::new(0.75));
+    for degrees in [40.0, 65.0, 90.0, 120.0, 135.0].map(Real::new) {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let foot = Real::new(4.5);
+        let on = |x: Real, y: Real| v2(x + (y - step) * cos / sin, y);
+        let outline = [v2(0.0, 0.0), v2(wide, 0.0), v2(wide, step), on(foot, step), on(foot, high), v2(0.0, high)];
+        let l = prism(&f, &outline, deep);
+        let look = brep::Look::new(&l);
+        let top = look.face_at(f.point((foot + wide) / 2.0, step, deep / 2.0)).unwrap().0;
+        let inner = foot - t / sin;
+        let room = [v2(t, t), v2(wide - t, t), v2(wide - t, step), on(inner, step), on(inner, high - t), v2(t, high - t)];
+        near(shell(&l, &[top], t, false, true), within(&outline) * deep - within(&room) * (deep - t * 2.0), 16);
+    }
+}
+
+#[test]
+fn slabs_that_share_an_edge() {
+    let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
+    let l = prism(&f, &[v2(0.0, 0.0), v2(9.0, 0.0), v2(9.0, 3.0), v2(3.0, 3.0), v2(3.0, 8.0), v2(0.0, 8.0)], 5.0);
+    let look = brep::Look::new(&l);
+    let both = [v3(6.0, 3.0, 2.5), v3(3.0, 5.5, 2.5)].map(|p| look.face_at(f.point(p.x, p.y, p.z)).unwrap().0);
+    let sheet = l.parts(&both);
+    let round = PI * 5.0 / 4.0;
+    for sharp in [true, false] {
+        near(thicken(&sheet, 1.0, 0.0, sharp), 50.0, 8);
+        let (volume, faces) = if sharp { (Real::new(60.0), 8) } else { (Real::new(55.0) + round, 9) };
+        near(thicken(&sheet, 0.0, 1.0, sharp), volume, faces);
+    }
 }

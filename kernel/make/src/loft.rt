@@ -9,7 +9,6 @@ use geom::{Bounds, V3};
 use nurbs::{basis::clamped, fit_all, lift, through, BCurve, BSurface, H};
 use shape::{Curve, Surface};
 
-/// The least degree whose curvature runs on across its knots.
 const CUBIC: usize = 3;
 
 #[derive(Clone, Drop)]

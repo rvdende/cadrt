@@ -2,26 +2,25 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, ONE, Real, TWO, ZERO};
+use numeric::{Elementary, HALF, ONE, Real, Tol, TWO, ZERO};
 use crate::{Field, Search};
 use geom::Bounds;
 use numeric::cheb::{self, Contact};
-use shape::Curve;
+use shape::{Curve, Sheet, Surface};
 
 #[derive(Clone, Default, Drop)]
 pub struct Hits {
     pub at: Vec<Real>,
-    /// Of each of those, how far along the curve the two count as one there: its place is no surer than that.
     pub over: Vec<[Real; 2]>,
     pub along: Vec<[Real; 2]>,
 }
 
-/// The meetings within `within`. Points closer than the model's tolerance are one.
-///
-/// A curve's pieces between its knots and a surface are analytic, so where one stays in the other for any length it does
-/// so for the whole piece, between where its feet pass a pole or from one piece of the surface to the next. A contact that
-/// is shorter is a point, however long the two take to part to the tolerance.
 pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search) -> Hits {
+    if let (Curve::Line { .. }, Field::Surface(on @ Surface::Spline(sheet), _)) = (c, to) {
+        if let Some(found) = pierced(c, range, on, sheet, &s.tol) {
+            return found;
+        }
+    }
     let within = within.grow(s.tol.merge);
     let mut breaks = vec![range[0]];
     if let Curve::Spline(b) = c {
@@ -49,7 +48,6 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
         let m = part.middle();
         to.off(m) > HALF * part.diagonal() + s.tol.merge
     };
-    // A stretch longer than what it is looked for in could pass it between two of a rule's nodes.
     let mut fine = vec![range[0]];
     let mut todo: Vec<[Real; 2]> = breaks.windows(2).rev().map(|w| [w[0], w[1]]).collect();
     while let Some([a, b]) = todo.pop() {
@@ -65,8 +63,11 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
     for k in cheb::contacts(&pieces, s.tol.merge) {
         let mut breaks = breaks.clone();
         if c.length(k.range[0], k.range[1]) > TWO * s.tol.merge {
-            if let Field::Surface(on @ shape::Surface::Spline(sheet), _) = to {
-                breaks.extend(on.passes(c, k.range, [sheet.stretches(0), sheet.stretches(1)], s.tol.fit, &s.rule));
+            if let Field::Surface(on @ Surface::Spline(sheet), _) = to {
+                let [from, till] = k.range;
+                let inner = breaks.iter().copied().filter(|&t| t > from && t < till);
+                let own: Vec<Real> = [from].into_iter().chain(inner).chain([till]).collect();
+                breaks.extend(on.passes(c, &own, [sheet.stretches(0), sheet.stretches(1)]));
             }
             breaks.sort_by(|a, b| a.total_cmp(b));
         }
@@ -95,31 +96,44 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
     out
 }
 
-/// Where a contact is: a crossing where the distance changes its sign, and a touch where it turns back. Where the curve
-/// ends in the contact and on the surface, as near as anything is fitted, it is at that end.
+fn pierced(c: &Curve, range: [Real; 2], on: &Surface, sheet: &Sheet, tol: &Tol) -> Option<Hits> {
+    let d = c.tangent(range[0]);
+    let mut all = Vec::new();
+    for (q, t) in sheet.crossed(c.point(range[0]), d)? {
+        let (t, bend) = (range[0] + t, on.curvature(q));
+        let slope = on.normal(q).dot(d).abs();
+        let wide = tol.merge / slope;
+        if t + wide < range[0] || t - wide > range[1] {
+            continue;
+        }
+        let ends = [-wide, wide].map(|w| t + w < range[0] || t + w > range[1] || sheet.ends(q, d * w));
+        if !(bend.most.abs().max(bend.least.abs()) * wide * wide <= tol.merge) || ends == [true; 2] && wide > tol.merge * TWO {
+            return None;
+        }
+        let end = range.into_iter().find(|x| (t - *x).abs() * slope <= tol.fit);
+        all.push((end.unwrap_or(t.max(range[0]).min(range[1])), [(t - wide).max(range[0]), (t + wide).min(range[1])]));
+    }
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if all.windows(2).any(|w| w[1].1[0] <= w[0].1[1]) {
+        return None;
+    }
+    let (at, over) = all.into_iter().unzip();
+    Some(Hits { at, over, along: Vec::new() })
+}
+
 fn settle(c: &Curve, to: &Field, k: &Contact, fit: Real) -> Real {
     let gap = |t: Real| to.gap(c.point(t));
-    let slope = |t: Real| to.slope(c.point(t), c.jet(t, 1)[1]);
-    let [lo, hi] = k.range;
     if let Some(i) = (0..2).find(|&i| k.signs[i] == 0.0 && gap(k.range[i]).abs() <= fit) {
         return k.range[i];
     }
-    let crosses = k.signs[0] * k.signs[1] < 0.0;
-    let both: [&dyn Fn(Real) -> Real; 2] = if crosses { [&gap, &slope] } else { [&slope, &gap] };
-    for f in both {
-        if f(lo) * f(hi) < 0.0 {
-            return numeric::roots::between(&|t| f(t), lo, hi);
-        }
-    }
-    k.at
+    k.settled(&gap, &|t| to.slope(c.point(t), c.jet(t, 1)[1]))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use geom::{v3, Frame, V3};
-    use numeric::Tol;
-    use shape::{Surface, TURN};
+    use shape::TURN;
 
     #[test]
     fn lines_through_narrow_sheets() {

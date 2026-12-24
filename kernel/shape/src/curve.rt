@@ -48,8 +48,8 @@ impl Curve {
         if t < HALF * (a + b) { c.between(t, b).leaves() } else { c.between(a, t).arrives() }
     }
 
-    pub fn keeps_to(&self, way: V3, a: Real, b: Real) -> bool {
-        let near = |d: V3| d.dot(way) >= d.norm() * way.norm() * HALF.sqrt();
+    pub fn keeps_to(&self, way: V3, angle: Real, a: Real, b: Real) -> bool {
+        let near = |d: V3| d.dot(way) >= d.norm() * way.norm() * angle.cos();
         match self {
             Curve::Line { d, .. } => near(*d),
             Curve::Circle { .. } | Curve::Ellipse { .. } => b - a <= PI && near(self.tangent(a)) && near(self.tangent(b)),
@@ -71,6 +71,13 @@ impl Curve {
         match self {
             Curve::Spline(c) => Some(c.range()),
             _ => None,
+        }
+    }
+
+    pub fn past(&self, [a, b]: [Real; 2]) -> Curve {
+        match self {
+            Curve::Spline(c) if a < c.range()[0] || b > c.range()[1] => Curve::spline(c.past(a, b)),
+            _ => self.clone(),
         }
     }
 
@@ -103,7 +110,6 @@ impl Curve {
         }
     }
 
-    /// The nearest to `p` of an arc's ends and of those of the angles `at` that are on it.
     fn least(&self, at: &[Real], p: V3, a: Real, b: Real) -> Real {
         let on = at.iter().map(|&t| wrap(t, a)).filter(|&t| t <= b);
         let mut best = (a, INFINITY);
@@ -136,7 +142,7 @@ impl Curve {
 
     pub fn refine(&self, p: V3, guess: Real) -> Real {
         match self {
-            Curve::Spline(c) => spline::foot(c, p, guess),
+            Curve::Spline(c) => spline::foot(c, p, guess, [-INFINITY, INFINITY]),
             Curve::Line { .. } => self.nearest(p, -INFINITY, INFINITY),
             _ => near(self.nearest(p, 0.0, TURN), guess),
         }
@@ -192,7 +198,6 @@ impl Curve {
                 }
                 breaks.push(b);
                 let rule = numeric::quad::gauss(numeric::ORDER);
-                // The derivative is made of differences of points, which are as rough as the points are far out.
                 let size = self.bounds(a, b).reach();
                 breaks.windows(2).map(|w| spline::integral(&rule, w[0], w[1], size, &|t| self.jet(t, 1)[1].norm())).fold(ZERO, |a, b| a + b)
             }

@@ -15,10 +15,12 @@ pub fn combine(bodies: &[&Body], rule: &dyn Fn(&[bool]) -> bool) -> Made<Body> {
     for b in bodies {
         parts.add(&Parts::from(*b));
     }
-    let group: Vec<usize> = bodies.iter().enumerate().flat_map(|(i, b)| vec![i; b.faces().len()]).collect();
+    let owner: Vec<[usize; 2]> = bodies.iter().enumerate().flat_map(|(i, b)| (0..b.faces().len()).map(move |f| [i, f])).collect();
+    let group: Vec<usize> = owner.iter().map(|o| o[0]).collect();
     let solids: Vec<Solid> = bodies.iter().map(|b| Solid::new(b, tol)).collect();
-    build(&Candidates::new(&parts, &group), tol, &|p, n| {
-        let sides: Vec<[bool; 2]> = solids.iter().map(|s| s.sides(p, n)).collect::<Option<Vec<[bool; 2]>>>()?;
+    build(&Candidates::new(&parts, &group), tol, &|p, n, on| {
+        let own = |i: usize| on.iter().map(|&f| owner[f]).filter(|o| o[0] == i).map(|o| o[1]).collect::<Vec<usize>>();
+        let sides: Vec<[bool; 2]> = solids.iter().enumerate().map(|(i, s)| s.sides(p, n, &own(i))).collect::<Option<Vec<[bool; 2]>>>()?;
         Some([0, 1].map(|k| rule(&sides.iter().map(|s| s[k]).collect::<Vec<bool>>())))
     })
 }

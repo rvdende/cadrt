@@ -4,8 +4,8 @@
 
 use brep::Path;
 use geom::{v3, Frame, V3};
-use meet::{grazed, hits, sections, Field, Search, Sections};
-use numeric::{lerp, real, Real, Tol, ONE, TWO, ZERO};
+use meet::{grazed, hits, leaning, sections, Field, Search, Sections};
+use numeric::{lerp, real, Elementary, Real, Tol, ONE, TWO, ZERO};
 use nurbs::lift;
 use shape::{Curve, Surface};
 
@@ -58,6 +58,32 @@ fn cylinders() {
 }
 
 #[test]
+fn planes_that_lean_by_a_hair() {
+    let f = Frame::toward(v3(0.1, 0.2, 0.3), v3(1.0, 2.0, 2.0), V3::X);
+    let a = make::block(&f, [4.0, 5.0, 1.0]).unwrap();
+    let s = Search::new(a.tol());
+    let slack = numeric::tol::noise(a.bounds().reach());
+    for k in 4..9 {
+        let (sin, cos) = Real::new(0.1).powi(k).sin_cos();
+        let d = (f.x * 0.3 + f.y).unit();
+        let side = d.cross(f.z);
+        let g = Frame { o: f.point(1.0, 0.5, 0.0), x: d, y: side * cos + f.z * sin, z: f.z * cos - side * sin };
+        let b = make::block(&g.at(g.point(-2.0, -3.0, 0.0)), [8.0, 6.0, 1.0]).unwrap();
+        let low = |b: &brep::Body, f: &Frame| (0..6).map(|i| b.region(i)).find(|r| r.surface.normal(r.inner()).cross(f.z).norm() < 1e-12 && r.surface.off(f.o, None) < 1e-12).unwrap();
+        let (p, q) = (low(&a, &f), low(&b, &g));
+        let Some((line, range)) = leaning(&p, &q, &s) else {
+            assert!(sin * s.tol.fit > slack, "{k}");
+            continue;
+        };
+        for t in range {
+            let x = line.point(t);
+            assert!(f.local(x).z.abs() <= slack * 2.0 && g.local(x).z.abs() <= slack * 2.0, "{k}");
+            assert!((x - g.o).cross(d).norm() <= slack * 4.0 / sin, "{k}");
+        }
+    }
+}
+
+#[test]
 fn balls_and_rings() {
     let f = Frame::toward(v3(0.1, 0.2, 0.3), v3(1.0, 2.0, 2.0), V3::X);
     let a = make::ball(&f, 2.0).unwrap();
@@ -79,8 +105,6 @@ fn balls_and_rings() {
     assert!(circles >= 4, "{circles}");
 }
 
-/// The sheet z = x²(x + y) / 4 over the square about the origin: it is tangent to the ground along x = 0, and crosses it
-/// along x + y = 0.
 #[test]
 fn crosses_beside_where_it_touches() {
     let s = Search::new(Tol::of(4.0, 4.0));

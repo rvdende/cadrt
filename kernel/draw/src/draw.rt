@@ -23,7 +23,6 @@ pub struct Line {
     pub places: Vec<V3>,
     pub(crate) ids: Vec<usize>,
     pub faces: [usize; 2],
-    /// The least and the greatest turn from one face's normal to the other's, more than nothing where the edge stands out.
     pub turns: Option<[Real; 2]>,
 }
 

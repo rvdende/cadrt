@@ -39,7 +39,6 @@ fn a_ring_slid() {
     let ring = made(torus(&f, a, r));
     let whole = PI * PI * a * r * r * 2.0;
     holds(swept(&ring, &[Screw::slide(f.z * 3.0)]), whole + PI * a * r * 4.0 * 3.0);
-    // Past its hole it fills what lies between the planes that its top and bottom circles are in.
     let filled = PI * a * a * r * 2.0 + whole / 2.0 + PI * r.powi(3) * 4.0 / 3.0;
     holds(swept(&ring, &[Screw::slide(f.x * 11.0)]), filled + (a * r * 4.0 + PI * r * r) * 11.0);
 }
@@ -72,8 +71,6 @@ fn a_bar_turned() {
     holds(swept(&bar, &[Screw::turn(&f, TAU)]), PI * (top - r * r) * h);
 }
 
-/// Across the axis, so that its ends are balls' skins where it swings, and the hole it leaves is round its nearer end. At
-/// each height it is a bar.
 #[test]
 fn a_pin_swung() {
     let f = skew();
@@ -93,7 +90,6 @@ fn a_pin_swung() {
     }
 }
 
-/// One motion after another, the second from where the first one ended.
 #[test]
 fn a_prism_slid_twice() {
     let f = skew();
@@ -102,13 +98,11 @@ fn a_prism_slid_twice() {
     holds(swept(&one, &[Screw::slide(f.x * 5.0), Screw::slide(f.y * 6.0)]), Real::new(4.0) * 31.0);
 }
 
-/// Across its axis past a rod, so that its walls are tangent to it all along where they start.
 #[test]
 fn a_rod_grooved_by_a_ring_slid_along_it() {
     let f = skew();
     let ring = made(torus(&Frame::toward(f.point(11.5, ZERO, -9.0), f.y, f.x), Real::new(6.0), Real::new(2.0)));
     let groove = made(swept(&ring, &[Screw::slide(f.z * 38.0)]));
-    // Its shadow is a bar with round ends.
     let whole = PI * PI * 6.0 * 4.0 * 2.0;
     let filled = PI * 36.0 * 4.0 + whole / 2.0 + PI * 8.0 * 4.0 / 3.0;
     holds(Ok(groove), filled + (PI * 4.0 + 48.0) * 38.0);

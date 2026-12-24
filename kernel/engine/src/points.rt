@@ -10,8 +10,6 @@ use std::collections::HashMap;
 pub struct Points {
     pub all: Vec<V3>,
     merge: Real,
-    /// The points by the cube of a grid they are in. Its cubes are as wide as the tolerance, so a point's near ones are
-    /// in its own cube or one next to it.
     grid: HashMap<[i64; 3], Vec<usize>>,
 }
 

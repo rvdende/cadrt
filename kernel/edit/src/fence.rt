@@ -38,8 +38,6 @@ pub fn smooth(a: &Surface, b: &Surface, curve: &Curve, range: [Real; 2], within:
     }
 }
 
-/// Where two surfaces touch that touched along `range` of a fence before they moved, each from the first of its pair to the
-/// second, if that is a line or a circle.
 pub fn moved(old: &Fence, range: [Real; 2], a: [&Surface; 2], b: [&Surface; 2], within: Bounds, s: &Search) -> Option<Fence> {
     let pair = Pair::new(a[1], b[1], within, s);
     let at = |t: Real| {

@@ -62,7 +62,6 @@ pub fn view(body: &Body, on: &Frame, sag: Real) -> Made<View> {
     Ok(out)
 }
 
-/// Parted so that the shadow of each goes one way across and one way up, and thus never crosses itself.
 fn strokes(body: &Body, on: &Frame, s: &Search) -> Made<Vec<Stroke>> {
     let down = |v: V3| v3(v.x, v.y, ZERO);
     let m = Affine::from(on);
@@ -126,7 +125,6 @@ fn lines(body: &Body, up: V3, s: &Search) -> Made<Vec<(Curve, [Real; 2])>> {
                 (body.faces()[f].normal(p), s.bend(q, n.cross(e.curve.tangent(mid))).abs(), s.bend(q, up).abs())
             });
             let [(m, a, over), (n, b, under)] = faces;
-            // A face that is out of place by a length turns by that over the radius that it bends with.
             let slack = merge * a.max(b).max(rate);
             let sharp = m.cross(n).norm() > slack;
             let outline = m.dot(up).abs().max(n.dot(up).abs()) <= slack && over.max(under) > merge * rate * rate;

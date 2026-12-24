@@ -5,6 +5,7 @@
 use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, ONE, PART, PI, Real, TWO, ZERO, lerp, real, whole};
 use brep::{Body, Region};
 use geom::{v2, v3, Affine, V2, V3};
+use nurbs::Patch;
 use shape::{Curve, Surface, TURN};
 
 #[derive(Clone, Copy)]
@@ -18,33 +19,67 @@ pub struct Mass {
 const N: usize = 11;
 type Sums = [Real; N];
 
-/// The points of the rule used both ways. A quarter turn of a cosine is then exact to rounding, its error being
-/// (π/2)^(2n+1) (n!)⁴ / ((2n+1) (2n)!³), below 2⁻⁵³ from n = 8 on; the moments have up to fourth powers of cosines, each
-/// doubling the angle's reach, for which 16 suffice.
+/// The most points of the rules used both ways. A quarter turn of a cosine is exact to rounding with half of them, the error
+/// of `n` points being (π/2)^(2n+1) (n!)⁴ / ((2n+1) (2n)!³), below 2⁻⁵³ from n = 8 on; the moments have up to fourth powers of
+/// cosines, each doubling the angle's reach, for which 16 suffice.
 const POINTS: usize = 16;
 
-#[derive(Drop)]
-struct Rule {
-    nodes: Vec<(Real, Real)>,
-    tail: Vec<[Real; 2]>,
+type Rule = Vec<(Real, Real, [Real; 4])>;
+
+fn rules() -> [Rule; 2] {
+    [POINTS / 2, POINTS].map(|n| {
+        let nodes = numeric::quad::gauss(n);
+        let tail = numeric::quad::tail(&nodes);
+        nodes.into_iter().zip(tail).map(|((x, w), tail)| (x, w, tail)).collect()
+    })
 }
 
-impl Rule {
-    fn new() -> Rule {
-        let nodes = numeric::quad::gauss(POINTS);
-        Rule { tail: numeric::quad::tail(&nodes), nodes }
+struct Sum {
+    part: Sums,
+    tail: [[Real; 4]; N],
+    blur: Sums,
+    doubt: Sums,
+}
+
+impl Sum {
+    fn none() -> Sum {
+        Sum { part: [ZERO; N], tail: [[ZERO; 4]; N], blur: [ZERO; N], doubt: [ZERO; N] }
+    }
+
+    fn add(&mut self, f: &Sums, [by, blur]: [Real; 2], w: Real, tail: &[Real; 4]) {
+        for k in 0..N {
+            let x = f[k] * by;
+            self.part[k] += x * w;
+            for i in 0..4 {
+                self.tail[k][i] += x * tail[i];
+            }
+            self.blur[k] += (f[k] * blur * (tail[2].abs() + tail[3].abs())).abs();
+        }
+    }
+
+    fn rough(&self, rule: &Rule, times: Real, fine: &Sums) -> bool {
+        let off = |k: usize| numeric::quad::off(rule.len(), self.tail[k]);
+        (0..N).any(|k| off(k) * times > fine[k] + self.blur[k] || self.doubt[k] > fine[k])
+    }
+
+    fn best(rules: &[Rule; 2], times: Real, fine: &Sums, by: &dyn Fn(&Rule) -> Sum) -> (Sums, bool) {
+        let first = by(&rules[0]);
+        if !first.rough(&rules[0], times, fine) {
+            return (first.part, true);
+        }
+        let last = by(&rules[1]);
+        (last.part, !last.rough(&rules[1], times, fine))
     }
 }
 
 pub fn mass(b: &Body) -> Mass {
-    let o = b.bounds().middle();
-    let o = if b.is_empty() { V3::ZERO } else { o };
+    let bounds = b.bounds();
+    let (o, size) = if b.is_empty() { (V3::ZERO, ZERO) } else { (bounds.middle(), bounds.diagonal()) };
     let here = b.moved(&Affine::shift(-o));
-    let size = here.bounds().diagonal();
-    let rule = Rule::new();
+    let rules = rules();
     let mut sum = [ZERO; N];
     for i in 0..here.faces().len() {
-        let s = face(&here.region(i), size, &rule);
+        let s = face(&here.region(i), size, &rules);
         for k in 0..N {
             sum[k] += s[k];
         }
@@ -63,7 +98,7 @@ pub fn area(r: &Region) -> Real {
     let m = Affine::shift(-r.bounds().middle());
     let loops = r.loops.iter().map(|l| l.iter().map(|p| p.moved(&m)).collect()).collect();
     let here = Region::new(&r.surface.moved(&m, [ZERO, ONE], [ZERO, ONE]), r.flip, loops);
-    face(&here, here.bounds().diagonal(), &Rule::new())[0]
+    face(&here, here.bounds().diagonal(), &rules())[0]
 }
 
 fn add(a: &mut Sums, b: &Sums, w: Real) {
@@ -72,7 +107,6 @@ fn add(a: &mut Sums, b: &Sums, w: Real) {
     }
 }
 
-/// What is summed over the face's parameters: by the divergence theorem, `∭ x dV` is `∬ x² / 2 n_x dA`, and so on.
 fn density([p, u, v]: [V3; 3]) -> Sums {
     let n = u.cross(v);
     [
@@ -97,6 +131,7 @@ struct Rows {
     low: Real,
     cyclic: bool,
     unit: [Real; 2],
+    long: Real,
 }
 
 impl Rows {
@@ -105,7 +140,7 @@ impl Rows {
     }
 }
 
-fn face(r: &Region, size: Real, rule: &Rule) -> Sums {
+fn face(r: &Region, size: Real, rules: &[Rule; 2]) -> Sums {
     let s = &r.chart.surface;
     let unit = s.periods().map(|p| p.unwrap_or(ONE));
     let mut high = ZERO;
@@ -114,10 +149,10 @@ fn face(r: &Region, size: Real, rule: &Rule) -> Sums {
             high = top;
             let det = turn[0] * out[1] - turn[1] * out[0];
             let both = s.periods()[0].is_some() && s.periods()[1].is_some();
-            Rows { a: turn.map(|x| x * det), b: out, low, cyclic: both, unit }
+            Rows { a: turn.map(|x| x * det), b: out, low, cyclic: both, unit, long: ONE }
         }
         None => {
-            let upright = Rows { a: [ONE, ZERO], b: [ZERO, ONE], low: ZERO, cyclic: false, unit };
+            let upright = Rows { a: [ONE, ZERO], b: [ZERO, ONE], low: ZERO, cyclic: false, unit, long: ONE };
             match s {
                 Surface::Spline(s) if s.s.breaks(0).len() < s.s.breaks(1).len() => {
                     Rows { a: [ZERO, ONE], b: [-ONE, ZERO], low: -s.range(0)[1] / unit[0], ..upright }
@@ -128,8 +163,16 @@ fn face(r: &Region, size: Real, rule: &Rule) -> Sums {
         }
     };
     let mut rows = rows;
+    rows.long = match s {
+        Surface::Plane(_) => size,
+        Surface::Spline(sheet) => {
+            let way = if rows.b[1] != 0.0 { 0 } else { 1 };
+            let [lo, hi] = sheet.range(way);
+            (hi - lo) / unit[way]
+        }
+        _ => ONE,
+    };
     if !rows.cyclic && !r.centred() {
-        // Where no pole is held the columns may start anywhere. Starting at the region keeps what they sum to its size.
         if let Some(p) = r.loops.iter().flatten().next() {
             let q = s.invert(p.from(), None);
             rows.low = rows.b[0] * q.x / unit[0] + rows.b[1] * q.y / unit[1];
@@ -141,22 +184,33 @@ fn face(r: &Region, size: Real, rule: &Rule) -> Sums {
     for k in 0..N {
         fine[k] = size.powi(powers[k]) * HALF * real(POINTS) * EPSILON;
     }
-    let (tol, smooth) = (numeric::Tol::of(size, r.bounds().reach()), numeric::cheb::Rule::new());
     let mut all = [ZERO; N];
     let per = [rows.a[0] / rows.unit[0], rows.a[1] / rows.unit[1]];
     let foot = |q: V2| per[0] * q.x + per[1] * q.y;
-    let up = |q: V2| inward(s, &rows, q, &fine, rule);
-    let straight = |x: V2, y: V2| {
-        let y = r.turned(x, y);
+    let up = |q: V2| inward(s, &rows, q, &fine, rules);
+    let line = |x: V2, y: V2| {
         let by = foot(y) - foot(x);
-        let sum = |a: Real, b: Real| {
-            let mut out = [ZERO; N];
-            for &(k, w) in &rule.nodes {
-                add(&mut out, &up(x.lerp(y, lerp(a, b, k))), by * w * (b - a));
+        let sum = |a: Real, b: Real, rule: &Rule| {
+            let mut out = Sum::none();
+            for (k, w, tail) in rule {
+                out.add(&up(x.lerp(y, lerp(a, b, *k))), [by * (b - a), ZERO], *w, tail);
             }
-            [out, [ZERO; N]]
+            out
         };
-        if by == 0.0 { [ZERO; N] } else { halved(&sum, &|_, _| None, &[ZERO, ONE], &fine) }
+        if by == 0.0 { [ZERO; N] } else { halved(rules, &sum, &|_, _| None, &[ZERO, ONE], &fine) }
+    };
+    let straight = |x: V2, y: V2| line(x, r.turned(x, y));
+    let blurred = |d: &Patch| {
+        let one = |k: usize| if per[k] == 0.0 { ZERO } else { per[k].abs() / [d.u, d.v][k].norm2() };
+        EPSILON * size * (one(0) + one(1))
+    };
+    let unsure = |q: V2| {
+        let (d, e) = (s.patch(q.x, q.y, 2), EPSILON * size);
+        let one = |k: usize| {
+            let (slope, bend) = ([d.u, d.v][k].norm(), [d.uu, d.vv][k].norm());
+            if per[k] == 0.0 { ZERO } else { per[k].abs() * TWO * e / (slope + (slope * slope + TWO * bend * e).sqrt()) }
+        };
+        (one(0) + one(1)).min(1.0)
     };
     for (i, l) in r.loops.iter().enumerate() {
         for (j, p) in l.iter().enumerate() {
@@ -167,14 +221,15 @@ fn face(r: &Region, size: Real, rule: &Rule) -> Sums {
             }
             if let Surface::Spline(sheet) = s {
                 let [a, b] = [0, 1].map(|way| sheet.s.breaks(way));
-                breaks.extend(s.passes(&p.curve, p.range, [&a, &b], tol.fit, &smooth));
+                breaks.extend(s.passes(&p.curve, &breaks, [&a, &b]));
                 breaks.sort_by(|a, b| a.total_cmp(b));
             }
-            let sum = |a: Real, b: Real| {
-                let mut out = [[ZERO; N]; 2];
+            let sum = |a: Real, b: Real, rule: &Rule| {
+                let mut out = Sum::none();
                 let ends = [r.along(i, j, a), r.along(i, j, b)];
                 let mut left = foot(r.turned(ends[0], ends[1])) - foot(ends[0]);
-                for &(k, w) in &rule.nodes {
+                let mut places = Vec::with_capacity(rule.len() + 2);
+                for &(k, w, ref tail) in rule {
                     let t = lerp(a, b, k);
                     let x = p.curve.jet(t, 1);
                     let q = r.along(i, j, t);
@@ -182,18 +237,32 @@ fn face(r: &Region, size: Real, rule: &Rule) -> Sums {
                     let off = d.p - x[0];
                     let (e, g, h) = (d.u.norm2() + off.dot(d.uu), d.u.dot(d.v) + off.dot(d.uv), d.v.norm2() + off.dot(d.vv));
                     let rate = numeric::solve::two(e, g, g, h, [x[1].dot(d.u), x[1].dot(d.v)]).unwrap_or([ZERO, ZERO]);
-                    let by = (per[0] * rate[0] + per[1] * rate[1]) * w * (b - a);
-                    if by != 0.0 {
-                        // Near a pole a point that is off by a rounding is off by that much more in its angle, and so is the rate.
-                        let blur = EPSILON * size * x[1].norm() * (per[0].abs() / d.u.norm2() + per[1].abs() / d.v.norm2());
-                        let column = up(q);
-                        left -= by;
-                        add(&mut out[0], &column, by);
-                        add(&mut out[1], &column.map(|x| x.abs()), blur * w * (b - a));
+                    let by = (per[0] * rate[0] + per[1] * rate[1]) * (b - a);
+                    let blur = blurred(&d) * x[1].norm() * (b - a);
+                    places.push((blur.min(1.0) * w, q, HALF));
+                    if by != 0.0 && blur < 1.0 {
+                        left -= by * w;
+                        out.add(&up(q), [by, blur], w, tail);
                     }
                 }
-                if !numeric::negligible(left, ONE) {
-                    add(&mut out[0], &up(r.along(i, j, HALF * (a + b))), left);
+                if !numeric::negligible(left, rows.long) {
+                    places.extend([0, 1].map(|k| (unsure(ends[k]), ends[k], real(k))));
+                    let first = places[0];
+                    let (most, at, share) = places.iter().copied().fold(first, |a, b| if b.0 > a.0 { b } else { a });
+                    let all = places.iter().map(|p| (p.0 / most).powi(2)).fold(ZERO, |a, b| a + b);
+                    let beyond = ONE - places.iter().map(|p| p.0).fold(ZERO, |a, b| a + b) / left.abs();
+                    let [before, after] = [-share, ONE - share].map(|k| rows.at(left * k, ZERO));
+                    add(&mut out.part, &line(at + before, at + after), ONE);
+                    let there = up(at);
+                    for &(unsure, q, _) in &places {
+                        let weight = ((unsure / most).powi(2) / all).max(beyond);
+                        if weight > EPSILON {
+                            let other = up(q);
+                            for k in 0..N {
+                                out.doubt[k] += (left * (other[k] - there[k])).abs() * weight;
+                            }
+                        }
+                    }
                 }
                 out
             };
@@ -201,7 +270,7 @@ fn face(r: &Region, size: Real, rule: &Rule) -> Sums {
                 let long = p.curve.point(a).dist(p.curve.point(b));
                 if long.powi(3) <= fine[0] * size { Some(straight(r.along(i, j, a), r.along(i, j, b))) } else { None }
             };
-            add(&mut all, &halved(&sum, &last, &breaks, &fine), if p.along { -ONE } else { ONE });
+            add(&mut all, &halved(rules, &sum, &last, &breaks, &fine), if p.along { -ONE } else { ONE });
         }
     }
     for [x, y] in r.jumps() {
@@ -221,14 +290,14 @@ fn face(r: &Region, size: Real, rule: &Rule) -> Sums {
             _ => ZERO,
         };
         let sign = if rows.a[0] + rows.a[1] > 0.0 { ONE } else { -ONE };
-        let sum = |a: Real, b: Real| {
-            let mut out = [ZERO; N];
-            for &(k, w) in &rule.nodes {
-                add(&mut out, &column(s, &rows, start + sign * lerp(a, b, k), high, &fine, rule), w * (b - a));
+        let sum = |a: Real, b: Real, rule: &Rule| {
+            let mut out = Sum::none();
+            for (k, w, tail) in rule {
+                out.add(&column(s, &rows, start + sign * lerp(a, b, *k), high, &fine, rules), [b - a, ZERO], *w, tail);
             }
-            [out, [ZERO; N]]
+            out
         };
-        add(&mut out, &halved(&sum, &|_, _| None, &breaks, &fine), r.base());
+        add(&mut out, &halved(rules, &sum, &|_, _| None, &breaks, &fine), r.base());
     }
     for k in 1..N {
         out[k] *= turned;
@@ -236,17 +305,17 @@ fn face(r: &Region, size: Real, rule: &Rule) -> Sums {
     out
 }
 
-fn inward(s: &Surface, r: &Rows, q: V2, fine: &Sums, rule: &Rule) -> Sums {
+fn inward(s: &Surface, r: &Rows, q: V2, fine: &Sums, rules: &[Rule; 2]) -> Sums {
     let x = v2(q.x / r.unit[0], q.y / r.unit[1]);
     let a = r.a[0] * x.x + r.a[1] * x.y;
     let mut b = r.b[0] * x.x + r.b[1] * x.y;
     if r.cyclic {
         b -= (b - r.low).floor();
     }
-    column(s, r, a, b, fine, rule)
+    column(s, r, a, b, fine, rules)
 }
 
-fn column(s: &Surface, r: &Rows, a: Real, b: Real, fine: &Sums, rule: &Rule) -> Sums {
+fn column(s: &Surface, r: &Rows, a: Real, b: Real, fine: &Sums, rules: &[Rule; 2]) -> Sums {
     let mut out = [ZERO; N];
     let mut breaks = vec![r.low];
     match s {
@@ -275,15 +344,6 @@ fn column(s: &Surface, r: &Rows, a: Real, b: Real, fine: &Sums, rule: &Rule) -> 
     let area = r.unit[0] * r.unit[1];
     let (first, last) = (r.low, b);
     let turned = if last < first { -ONE } else { ONE };
-    // How far the columns go, for what one of them is off by to tell in the whole.
-    let long = match s {
-        Surface::Spline(sheet) => {
-            let way = if r.b[1] != 0.0 { 0 } else { 1 };
-            let [lo, hi] = sheet.range(way);
-            Some((hi - lo) / r.unit[way])
-        }
-        _ => None,
-    };
     let mut todo: Vec<[Real; 2]> = breaks.windows(2).rev().map(|k| [k[0], k[1]]).collect();
     while let Some(k) = todo.pop() {
         let h = k[1] - k[0];
@@ -301,64 +361,57 @@ fn column(s: &Surface, r: &Rows, a: Real, b: Real, fine: &Sums, rule: &Rule) -> 
             }
             _ => None,
         };
-        let mut part = [ZERO; N];
-        let mut tail = [[ZERO; N]; 2];
-        let mut most = [ZERO; N];
-        for (&(y, wy), last) in rule.nodes.iter().zip(&rule.tail) {
-            let q = r.at(a, k[0] + h * y);
-            let place = match &strip {
-                Some((way, shift, line)) => {
-                    let [p, side, along] = line.at(if *way == 0 { q.y + shift.y } else { q.x + shift.x });
-                    if *way == 0 { [p, side, along] } else { [p, along, side] }
-                }
-                None => {
-                    let j = s.patch(q.x, q.y, 1);
-                    [j.p, j.u, j.v]
-                }
-            };
-            let f = density(place);
-            add(&mut part, &f, wy);
-            if long.is_some() {
-                add(&mut tail[0], &f, last[0]);
-                add(&mut tail[1], &f, last[1]);
-                add(&mut most, &f.map(|x| x.abs()), wy);
+        let sum = |rule: &Rule| {
+            let mut out = Sum::none();
+            for &(y, w, ref tail) in rule {
+                let q = r.at(a, k[0] + h * y);
+                let place = match &strip {
+                    Some((way, shift, line)) => {
+                        let [p, side, along] = line.at(if *way == 0 { q.y + shift.y } else { q.x + shift.x });
+                        if *way == 0 { [p, side, along] } else { [p, along, side] }
+                    }
+                    None => {
+                        let j = s.patch(q.x, q.y, 1);
+                        [j.p, j.u, j.v]
+                    }
+                };
+                out.add(&density(place), [h * area, ZERO], w, tail);
             }
-        }
-        let rough = |long: Real| {
-            let size = h * area * long;
-            (0..N).any(|i| (tail[0][i].powi(2) + tail[1][i].powi(2)) * size > fine[i] * most[i])
+            out
         };
-        if h > (b - r.low).abs() * PART && long.is_some_and(rough) {
+        let (part, does) = Sum::best(rules, r.long, fine, &sum);
+        if does || !matches!(s, Surface::Spline(_)) || h <= (b - r.low).abs() * PART {
+            add(&mut out, &part, turned);
+        } else {
             let mid = HALF * (k[0] + k[1]);
             todo.push([mid, k[1]]);
             todo.push([k[0], mid]);
-        } else {
-            add(&mut out, &part, h * area * turned);
         }
     }
     out
 }
 
-fn halved(sum: &dyn Fn(Real, Real) -> [Sums; 2], last: &dyn Fn(Real, Real) -> Option<Sums>, breaks: &[Real], fine: &Sums) -> Sums {
+type Part<'a> = &'a dyn Fn(Real, Real, &Rule) -> Sum;
+
+fn halved(rules: &[Rule; 2], sum: Part<'_>, last: &dyn Fn(Real, Real) -> Option<Sums>, breaks: &[Real], fine: &Sums) -> Sums {
     let mut total = [ZERO; N];
     let least = (breaks[breaks.len() - 1] - breaks[0]).abs() * PART;
+    let mut todo: Vec<[Real; 2]> = Vec::with_capacity(breaks.len());
     for w in breaks.windows(2) {
-        let mut todo = vec![(w[0], w[1], sum(w[0], w[1]))];
-        while let Some((a, b, whole)) = todo.pop() {
+        match todo.last_mut() {
+            Some(before) if (w[1] - w[0]).abs() <= least => before[1] = w[1],
+            _ => todo.push([w[0], w[1]]),
+        }
+    }
+    while let Some([a, b]) = todo.pop() {
+        let (part, does) = Sum::best(rules, ONE, fine, &|rule| sum(a, b, rule));
+        if does || (b - a).abs() <= least {
+            add(&mut total, &part, ONE);
+        } else if let Some(end) = last(a, b) {
+            add(&mut total, &end, ONE);
+        } else {
             let mid = HALF * (a + b);
-            let (x, y) = (sum(a, mid), sum(mid, b));
-            let mut both = x[0];
-            add(&mut both, &y[0], ONE);
-            if !(0..N).any(|k| (both[k] - whole[0][k]).abs() > fine[k] + whole[1][k]) {
-                add(&mut total, &both, ONE);
-            } else if let Some(end) = last(a, b) {
-                add(&mut total, &end, ONE);
-            } else if (b - a).abs() <= least {
-                add(&mut total, &both, ONE);
-            } else {
-                todo.push((a, mid, x));
-                todo.push((mid, b, y));
-            }
+            todo.extend([[a, mid], [mid, b]]);
         }
     }
     total
@@ -457,7 +510,6 @@ mod tests {
         }
     }
 
-    /// The frame of a plane and the tip of a cone may lie anywhere, however far off.
     #[test]
     fn far_frames() {
         let b = block(&Frame::WORLD, [1.0, 1.0, 1.0]).unwrap();

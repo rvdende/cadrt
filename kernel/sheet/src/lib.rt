@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Sheets: patches, flat pieces and whole surfaces with their borders, and the solids that they close.
-
 #![targets("x86_64-linux")]
 
 mod loft;

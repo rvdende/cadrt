@@ -4,7 +4,7 @@
 
 use brep::{Body, Made, Path, Refusal};
 use engine::{common, cut, join};
-use geom::{v2, v3, Affine, Frame, V3};
+use geom::{v2, v3, Affine, Frame, V2, V3};
 use make::{arc, ball, block, circle, cone, cylinder, extrude, line, polygon, pyramid, revolve, torus, Wire};
 use measure::mass;
 use numeric::{Elementary, HALF, ONE, PI, Real, TWO, ZERO, real};
@@ -34,18 +34,15 @@ pub fn on(f: &Frame, l: Vec<Path>) -> Wire {
     Wire::on(f, vec![l]).unwrap()
 }
 
-/// The frame of a plane through the axis of `f`.
 fn meridian(f: &Frame) -> Frame {
     Frame { o: f.o, x: f.x, y: f.z, z: -f.y }
 }
 
-/// A box about the half of space ahead of the plane through `o` square to `n`, as far as `far`.
 pub fn half(o: V3, n: V3, far: Real) -> Body {
     let f = Frame::on(o, n);
     block(&f.at(f.point(-far, -far, 0.0)), [far * 2.0, far * 2.0, far]).unwrap()
 }
 
-/// Solids that stand on a face along an edge, so that the edge is a slit in the face.
 #[test]
 fn standing_on_an_edge() {
     let f = skew();
@@ -60,7 +57,6 @@ fn standing_on_an_edge() {
     }
 }
 
-/// Cuts by a plane through the axis, which meet the surface in curves through its poles.
 #[test]
 fn halves_through_the_axis() {
     let f = skew();
@@ -93,7 +89,6 @@ fn halves_through_the_axis() {
     holds(revolve(&on(&m, lens), &f, PI), volume(&lemon) / 2.0);
 }
 
-/// A torus that touches itself at its middle, where both its poles are one point.
 #[test]
 fn parts_of_a_torus_that_touches_itself() {
     let f = skew();
@@ -106,7 +101,6 @@ fn parts_of_a_torus_that_touches_itself() {
     holds(common(&[&b, &x]), whole / 2.0);
     holds(common(&[&b, &up, &x]), whole / 4.0);
     holds(common(&[&b, &up, &x, &y]), whole / 8.0);
-    // Within a cylinder over the tube's middle only what is nearer to the axis is left.
     let core = cylinder(&f, 1.5, 3.0).unwrap();
     let inner = PI * Real::new(1.5).powi(3) * (PI / 2.0 - TWO / 3.0);
     holds(common(&[&b, &core]), inner);
@@ -124,7 +118,6 @@ fn oblique_cone_through_its_tip() {
     assert!((volume(&made(a)) + volume(&made(b)) - PI).abs() < 1e-8);
 }
 
-/// A cylinder cut aslant, then stretched: its side becomes a spline that has to reach its highest edge.
 #[test]
 fn cut_aslant_and_stretched() {
     let c = cylinder(&Frame::WORLD, 5.0, 20.0).unwrap();
@@ -141,7 +134,6 @@ fn cut_aslant_and_stretched() {
     }
 }
 
-/// A long bar with one round side lies along the edge of a block, with only that edge in common.
 #[test]
 fn touching_along_an_edge_with_a_round_side() {
     let b = block(&Frame::WORLD, [10.0, 100.0, 10.0]).unwrap();
@@ -157,7 +149,6 @@ fn touching_along_an_edge_with_a_round_side() {
     holds(join(&[&b, &seg.moved(&Affine::turn(f.o, V3::Y, -ONE))]), area * 100.0 + 1e4);
 }
 
-/// A profile whose curve sets out with no speed.
 #[test]
 fn cut_of_a_side_that_stalls() {
     let p = [v2(0.0, 0.0), v2(0.0, 0.0), v2(0.0, 4.0), v2(4.0, 4.0)].map(|p| nurbs::lift(p.flat(), 1.0)).to_vec();
@@ -167,10 +158,10 @@ fn cut_of_a_side_that_stalls() {
     let b = extrude(&on(&skew(), l), skew().z * 3.0).unwrap();
     let f = skew();
     let tool = half(f.point(0.0, 0.0, 1.0), f.z, 30.0);
-    holds(cut(&b, &[&tool]), volume(&b) / 3.0);
+    holds(Ok(b.clone()), 38.4);
+    holds(cut(&b, &[&tool]), 12.8);
 }
 
-/// Two faces at an angle too small to see along the short edge between them, and plain over their own length.
 #[test]
 fn slight_kink_over_a_short_edge() {
     let f = skew();
@@ -193,8 +184,6 @@ fn overlap_with_part_of_a_side() {
     holds(join(&[&b, &under]), volume(&b) + 10.0);
 }
 
-/// Solids that touch along a curve and are otherwise apart: joined they are still two, and cut through where they touch, what
-/// is left of the two is what is left of each.
 #[test]
 fn solids_that_touch_along_a_curve() {
     let f = skew();
@@ -225,7 +214,6 @@ fn solids_that_touch_along_a_curve() {
     }
 }
 
-/// A block whose bore reaches one side, extruded from a profile that touches itself and cut from a block.
 #[test]
 fn bores_that_reach_a_side() {
     let f = skew();
@@ -248,4 +236,89 @@ fn bores_that_reach_a_side() {
         holds(cut(&one, &[&tool]), whole - part);
         holds(cut(&other, &[&tool]), whole - part);
     }
+}
+
+fn shared(a: &[V2], b: &[V2]) -> Real {
+    let mut left = a.to_vec();
+    for (i, &p) in b.iter().enumerate() {
+        let d = b[(i + 1) % b.len()] - p;
+        let mut next = Vec::new();
+        for (j, &x) in left.iter().enumerate() {
+            let y = left[(j + 1) % left.len()];
+            let (h, k) = (d.cross(x - p), d.cross(y - p));
+            if h >= 0.0 {
+                next.push(x);
+            }
+            if h * k < 0.0 {
+                next.push(x + (y - x) * (h / (h - k)));
+            }
+        }
+        left = next;
+    }
+    (1..left.len().max(2) - 1).fold(ZERO, |sum, i| sum + (left[i] - left[0]).cross(left[i + 1] - left[0]) / 2.0)
+}
+
+#[test]
+fn boxes_a_hair_apart() {
+    let size = [3.0, 5.0, 2.0].map(Real::new);
+    let corners = [(0.0, 0.0), (3.0, 0.0), (3.0, 5.0), (0.0, 5.0)].map(|(x, y)| v2(Real::new(x), Real::new(y)));
+    for (i, f) in [Frame::WORLD, skew()].into_iter().enumerate() {
+        let a = block(&f, size).unwrap();
+        let whole = volume(&a);
+        let slack = mass(&a).area * a.tol().merge;
+        for k in 0..18 {
+            let hair = Real::new(0.1).powi(4 + k / 2);
+            let (turn, by) = [(hair, ZERO), (ZERO, hair), (hair, hair), (-hair, hair)][(i + k as usize) % 4];
+            let (sin, cos) = turn.sin_cos();
+            let moved = |p: V2| v2(p.x * cos - p.y * sin + by, p.x * sin + p.y * cos - by * 0.5);
+            let o = moved(corners[0]);
+            let b = block(&Frame { o: f.point(o.x, o.y, by * 0.25), x: f.x * cos + f.y * sin, y: f.y * cos - f.x * sin, z: f.z }, size).unwrap();
+            let both = shared(&corners, &corners.map(moved)) * (size[2] - by * 0.25);
+            for (got, want) in [(common(&[&a, &b]), both), (join(&[&a, &b]), whole * 2.0 - both), (cut(&a, &[&b]), whole - both)] {
+                let got = volume(&made(got));
+                assert!((got - want).abs() <= slack, "{i} {k}: {got} not {want}");
+            }
+        }
+    }
+}
+
+#[test]
+fn boxes_tipped_by_a_hair() {
+    let f = skew();
+    let size = [4.0, 1.5, 2.5].map(Real::new);
+    let a = block(&f, size).unwrap();
+    let whole = volume(&a);
+    let slack = mass(&a).area * a.tol().merge;
+    let middle = f.point(2.0, 0.75, 1.25);
+    for k in 0..12 {
+        let axis = v3(real(k % 5) - 2.0, real(k % 3) - 0.5, real(k % 4) - 1.5).unit();
+        let b = a.moved(&Affine::turn(middle, axis, Real::new(0.1).powf(real(k) * 0.7 + 4.0)));
+        let [both, all, less, more] = [common(&[&a, &b]), join(&[&a, &b]), cut(&a, &[&b]), cut(&b, &[&a])].map(|x| volume(&made(x)));
+        assert!((both + all - whole * 2.0).abs() <= slack * 2.0, "{k}");
+        assert!((less + both - whole).abs() <= slack * 2.0 && (more + both - whole).abs() <= slack * 2.0, "{k}");
+        assert!(both <= whole + slack && less >= -slack && more >= -slack);
+    }
+}
+
+#[test]
+fn spheroids_on_themselves() {
+    let f = skew();
+    let (wide, high) = (Real::new(6.0), Real::new(3.0));
+    let quarter = |c: V2, from: V2, to: V2| nurbs::BCurve::bezier(vec![nurbs::lift(from.flat(), 1.0), nurbs::lift(c.flat(), HALF.sqrt()), nurbs::lift(to.flat(), 1.0)]);
+    let mut l = make::spline(&quarter(v2(wide, -high), v2(0.0, -high), v2(wide, 0.0)));
+    l.extend(make::spline(&quarter(v2(wide, high), v2(wide, 0.0), v2(0.0, high))));
+    l.push(line(v2(0.0, high), v2(0.0, -high)));
+    let a = revolve(&on(&meridian(&f), l), &f, TURN).unwrap();
+    let whole = PI * 4.0 / 3.0 * wide * wide * high;
+    holds(Ok(a.clone()), whole);
+    for turn in [0.0, 1e-9, 0.4, 2.0].map(Real::new) {
+        let b = a.moved(&Affine::turn(f.o, f.z, turn));
+        holds(join(&[&a, &b]), whole);
+        holds(common(&[&a, &b]), whole);
+        assert!(volume(&made(cut(&a, &[&b]))).abs() <= whole * 1e-9);
+    }
+    let above = a.moved(&Affine::shift(f.z * (high * 2.0)));
+    holds(join(&[&a, &above]), whole * 2.0);
+    assert!(made(common(&[&a, &above])).is_empty());
+    holds(cut(&a, &[&above]), whole);
 }

@@ -15,7 +15,7 @@ fn near(a: Real, b: Real) {
 fn blocks() {
     let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
     let b = make::block(&f, [4.0, 3.0, 2.0]).unwrap();
-    let top = b.face_at(f.point(2.0, 1.5, 2.0)).unwrap();
+    let top = brep::Look::new(&b).face_at(f.point(2.0, 1.5, 2.0)).unwrap().0;
     near(mass(&move_faces(&b, &[top], &Affine::shift(f.z)).unwrap()).volume, 36.0);
     near(mass(&push(&b, &[(top, -ONE)]).unwrap()).volume, 12.0);
     let all: Vec<(usize, Real)> = (0..6).map(|i| (i, HALF)).collect();
@@ -31,10 +31,10 @@ fn drilled() {
     let b = make::block(&Frame::WORLD, [4.0, 4.0, 2.0]).unwrap();
     let hole = make::cylinder(&Frame::WORLD.at(v3(2.0, 2.0, -1.0)), 1.0, 4.0).unwrap();
     let d = engine::cut(&b, &[&hole]).unwrap();
-    let wall = d.face_at(v3(3.0, 2.0, 1.0)).unwrap();
+    let wall = brep::Look::new(&d).face_at(v3(3.0, 2.0, 1.0)).unwrap().0;
     near(mass(&delete(&d, &[wall]).unwrap()).volume, 32.0);
     near(mass(&push(&d, &[(wall, -HALF)]).unwrap()).volume, Real::new(32.0) - Real::new(4.5) * PI);
-    let end = d.face_at(v3(4.0, 0.5, 1.0)).unwrap();
+    let end = brep::Look::new(&d).face_at(v3(4.0, 0.5, 1.0)).unwrap().0;
     near(mass(&move_faces(&d, &[end], &Affine::shift(v3(-2.0, 0.0, 0.0))).unwrap()).volume, Real::new(16.0) - PI);
 }
 
@@ -43,7 +43,7 @@ fn ring() {
     let t = make::torus(&Frame::WORLD, 10.0, 4.0).unwrap();
     let b = make::block(&Frame::WORLD.at(v3(-20.0, -20.0, 0.0)), [40.0, 40.0, 10.0]).unwrap();
     let h = engine::common(&[&t, &b]).unwrap();
-    let flat = h.face_at(v3(10.0, 0.0, 0.0)).unwrap();
+    let flat = brep::Look::new(&h).face_at(v3(10.0, 0.0, 0.0)).unwrap().0;
     let m = move_faces(&h, &[flat], &Affine::shift(v3(0.0, 0.0, -2.0))).unwrap();
     // Twice pi times the ring's radius, times the part of the tube's circle of radius 4 above a chord 2 below its middle.
     let part = Real::new(16.0) * (PI - (HALF).acos()) + TWO * Real::new(12.0).sqrt();

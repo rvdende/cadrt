@@ -8,10 +8,12 @@ use crate::{flat, hits, levels, planes, Field, Search};
 use brep::{Path, Region, Side};
 use geom::{v2, Bounds, Frame, Twist, V2, V3};
 use numeric::cheb::{turns, Rect};
+use numeric::tol::noise;
 use shape::{Curve, Surface, TURN};
 
 #[derive(Clone, Drop)]
 pub struct Arc {
+    pub line: usize,
     pub curve: Curve,
     pub range: [Real; 2],
     pub ends: [usize; 2],
@@ -20,7 +22,6 @@ pub struct Arc {
 #[derive(Clone, Default, Drop)]
 pub struct Sections {
     pub arcs: Vec<Arc>,
-    /// Where each curve was lost that could not be followed.
     pub lost: Vec<V3>,
 }
 
@@ -49,11 +50,8 @@ pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, both: &[Path], s: 
     out
 }
 
-/// A place where a sheet that goes on smoothly begins to pass through itself, and the way that the crossing leaves it.
 pub type Tail = (V3, V3);
 
-/// What two faces share that go on smoothly into each other along a side, but for that. Past it either is the other, so that
-/// no gap between them tells a crossing: those are followed from the tails on it and from the points known.
 pub fn parted(a: &Region, b: &Region, points: &mut Vec<V3>, both: &[Path], tails: &[Tail], s: &Search) -> Sections {
     let within = overlap(&a.bounds().grow(s.tol.merge), &b.bounds().grow(s.tol.merge));
     let mut out = Sections::default();
@@ -61,8 +59,6 @@ pub fn parted(a: &Region, b: &Region, points: &mut Vec<V3>, both: &[Path], tails
     out
 }
 
-/// Where a face that moves neither meets what is before it nor leaves it: the curves in it where its normal is square to its
-/// way. `rate` is the speed of the body over its size.
 pub fn slips(a: &Region, way: &Twist, rate: Real, points: &mut Vec<V3>, s: &Search) -> Sections {
     let within = a.bounds().grow(s.tol.merge);
     let mut out = Sections::default();
@@ -81,12 +77,10 @@ pub fn slips(a: &Region, way: &Twist, rate: Real, points: &mut Vec<V3>, s: &Sear
     out
 }
 
-/// Those curves in closed form. The normals of a round surface all pass through its axis, so that only how the axis moves
-/// matters there.
 fn silhouette(on: &Surface, way: &Twist, rate: Real, within: &Bounds, s: &Search) -> Option<Vec<Curve>> {
     let (at, size, merge) = (within.middle(), within.diagonal(), s.tol.merge);
     let nought = |w: V3| w.norm() <= rate * merge;
-    let across = |o: V3, n: V3| flat(&Frame::on(o, n), on, at, size, merge, 0.0);
+    let across = |o: V3, n: V3| flat(&Frame::on(o, n), on, at, size, &s.tol, 0.0);
     match on {
         Surface::Plane(f) => {
             let slope = f.z.cross(way.spin);
@@ -124,7 +118,6 @@ fn silhouette(on: &Surface, way: &Twist, rate: Real, within: &Bounds, s: &Search
     }
 }
 
-/// What a face shares with another, or with where it slips, where that has to be searched for.
 pub fn traced<'a>(
     a: &'a Region,
     b: Option<&Region>,
@@ -139,8 +132,9 @@ pub fn traced<'a>(
     let near = |x: V3| a.touches(x, s.tol.merge) && b.map_or(true, |b| b.touches(x, s.tol.merge));
     let apart = onward.is_none();
     let shared = if apart { overlaps(a, &field(), &within, s) } else { Vec::new() };
-    let theirs = b.filter(|_| apart).map_or(Vec::new(), |b| rims(&b.surface, &overlaps(b, &Field::of(&a.surface), &within, s)));
-    for c in rims(&a.surface, &shared).into_iter().chain(theirs) {
+    let theirs = b.filter(|_| apart).map_or(Vec::new(), |b| overlaps(b, &Field::of(&a.surface), &within, s));
+    let both_ways = || [(Some(a), &shared), (b, &theirs)].into_iter().filter_map(|(r, cells)| Some((&r?.surface, cells)));
+    for c in both_ways().flat_map(|(on, cells)| rims(on, cells)).collect::<Vec<Curve>>() {
         for p in c.range().unwrap_or_default().map(|t| c.point(t)) {
             if near(p) && !points.iter().any(|&q| s.same(p, q)) {
                 points.push(p);
@@ -152,8 +146,14 @@ pub fn traced<'a>(
     let wanted = |x: V3| inside(a, x, s) && b.map_or(true, |b| inside(b, x, s));
     let to = field();
     let off = |p: &Path, x: V3| p.curve.point(p.curve.nearest(x, p.range[0], p.range[1]));
+    let rails: Vec<&Path> = both.iter().filter(|p| pair.touch(p)).collect();
+    let on_rail = |x: V3| {
+        rails.iter().any(|p| {
+            let ends = p.range.map(|t| p.curve.point(t));
+            s.same(off(p, x), x) && (s.same(ends[0], ends[1]) || !ends.iter().any(|&e| s.same(e, x)))
+        })
+    };
     let known = |x: V3| both.iter().any(|p| s.same(off(p, x), x));
-    // Along a curve where the two are tangent they count as one for some way to its sides. What is found there is that curve.
     let beside = |x: V3| {
         both.iter().any(|p| {
             let y = off(p, x);
@@ -163,10 +163,11 @@ pub fn traced<'a>(
     };
     let mut seeds = Vec::new();
     let begun = if apart { starts(a, &field(), &within, &shared, s) } else { Vec::new() };
-    for x in begun {
+    let tips = tips(a, b);
+    for x in begun.into_iter().filter(|&x| !tips.iter().any(|&t| s.same(t, x))) {
         match pair.touching(x) {
             Some(c) => {
-                if !pair.crossing(&c).is_empty() && !points.iter().any(|&p| s.same(p, c.x)) && near(c.x) && !beside(c.x) {
+                if !pair.crossing(&c).is_empty() && !points.iter().any(|&p| s.same(p, c.x)) && near(c.x) && !beside(c.x) && !on_rail(c.x) {
                     points.push(c.x);
                 }
             }
@@ -177,13 +178,12 @@ pub fn traced<'a>(
             }
         }
     }
-    for x in tips(a, b) {
+    for x in tips.into_iter().filter(|&x| !both_ways().any(|(on, cells)| amid(on, cells, x, s))) {
         let on = a.surface.off(x, None).max(b.map_or(ZERO, |b| b.surface.off(x, None))) <= s.tol.merge;
         if on && near(x) && !points.iter().any(|&p| s.same(p, x)) && !pair.leaving(x).is_empty() {
             points.push(x);
         }
     }
-    // As far off as it takes what bends by the size of the two to leave its tangent by what we tell points apart by.
     let clear = (s.tol.merge * within.diagonal()).sqrt();
     let sets_out = |j: &Jet| {
         both.iter().any(|p| {
@@ -194,6 +194,7 @@ pub fn traced<'a>(
     let new = |j: &Jet| pair.onto(j.x + j.t * clear).map_or(true, |x| !known(x) && !(beside(x) && sets_out(j)));
     let leaving = |p: V3| match onward.unwrap_or(&[]).iter().find(|t| s.same(t.0, p)) {
         Some(&(x, way)) => pair.limit(x, way).into_iter().collect(),
+        None if on_rail(p) => Vec::new(),
         None => pair.leaving(p).into_iter().filter(&new).collect(),
     };
     let ways: Vec<Vec<Jet>> = points.iter().map(|&p| leaving(p)).collect();
@@ -212,8 +213,8 @@ pub fn traced<'a>(
                         done.push([k, w]);
                     }
                     let (curve, range, along) = pair.curve(&at, &jets);
-                    let arc = Arc { curve, range, ends: if along { [i, k] } else { [k, i] } };
-                    if wanted(arc.curve.point(HALF * (range[0] + range[1]))) {
+                    let arc = Arc { line: out.arcs.len(), curve, range, ends: if along { [i, k] } else { [k, i] } };
+                    if spans(a, b, [points[i], points[k]], arc.curve.point(HALF * (range[0] + range[1])), s) {
                         out.arcs.push(arc.clone());
                     }
                     seen.push(arc);
@@ -235,7 +236,7 @@ pub fn traced<'a>(
             match pair.follow(j, Some(i), points, &|_| true) {
                 Ok((at, jets, End::At(k))) if k == i => {
                     let (curve, range, _) = pair.curve(&at, &jets);
-                    let arc = Arc { curve, range, ends: [i, i] };
+                    let arc = Arc { line: out.arcs.len(), curve, range, ends: [i, i] };
                     out.arcs.push(arc.clone());
                     seen.push(arc);
                     closed = true;
@@ -254,15 +255,12 @@ fn tips(a: &Region, b: Option<&Region>) -> Vec<V3> {
     [Some(a), b].into_iter().flatten().flat_map(|r| r.surface.singularities()).collect()
 }
 
-/// A stretch of a spline surface, and which one it is.
 #[derive(Clone, Copy)]
 struct Span {
     at: usize,
     range: [Real; 2],
 }
 
-/// The stretches of a spline surface that lie in the other surface. Each is analytic, so it does as a whole or not at all,
-/// but where the other surface has stretches of its own.
 fn overlaps(a: &Region, field: &Field, within: &Bounds, s: &Search) -> Vec<[Span; 2]> {
     let Surface::Spline(sheet) = &a.surface else { return Vec::new() };
     let mut out = Vec::new();
@@ -289,7 +287,6 @@ fn overlaps(a: &Region, field: &Field, within: &Bounds, s: &Search) -> Vec<[Span
     out
 }
 
-/// The knot lines that part those stretches from the others.
 fn rims(on: &Surface, cells: &[[Span; 2]]) -> Vec<Curve> {
     let Surface::Spline(sheet) = on else { return Vec::new() };
     let mut out = Vec::new();
@@ -311,6 +308,15 @@ fn rims(on: &Surface, cells: &[[Span; 2]]) -> Vec<Curve> {
     out
 }
 
+fn amid(on: &Surface, cells: &[[Span; 2]], x: V3, s: &Search) -> bool {
+    let Surface::Spline(sheet) = on else { return false };
+    let poles = sheet.poles_at(x, s.tol.merge);
+    !poles.is_empty() && poles.iter().all(|&(way, at, _)| {
+        let about = cells.iter().filter(|c| c[way].range.contains(&at)).count();
+        about + 1 == sheet.stretches(1 - way).len()
+    })
+}
+
 fn overlap(a: &Bounds, b: &Bounds) -> Bounds {
     let lo = |p: Real, q: Real| p.max(q);
     let hi = |p: Real, q: Real| p.min(q);
@@ -320,10 +326,21 @@ fn overlap(a: &Bounds, b: &Bounds) -> Bounds {
     }
 }
 
+pub fn leaning(a: &Region, b: &Region, s: &Search) -> Option<(Curve, [Real; 2])> {
+    let (Surface::Plane(f), Surface::Plane(g)) = (&a.surface, &b.surface) else { return None };
+    let within = overlap(&a.bounds().grow(s.tol.merge), &b.bounds().grow(s.tol.merge));
+    if within.is_empty() || f.z.cross(g.z).norm() * s.tol.fit > noise(within.reach()) {
+        return None;
+    }
+    let line = flat_pair(a, b, &within, s)?.pop()?;
+    let (near, size) = (line.nearest_whole(within.middle()), within.diagonal());
+    Some((line, [near - size, near + size]))
+}
+
 fn flat_pair(a: &Region, b: &Region, within: &Bounds, s: &Search) -> Option<Vec<Curve>> {
     let (at, size) = (within.middle(), within.diagonal());
     let (a, b) = match (&a.surface, &b.surface) {
-        (Surface::Plane(f), o) | (o, Surface::Plane(f)) => return flat(f, o, at, size, s.tol.merge, s.tol.merge),
+        (Surface::Plane(f), o) | (o, Surface::Plane(f)) => return flat(f, o, at, size, &s.tol, s.tol.merge),
         (a, b) => (a, b),
     };
     if let Some(circles) = levels(a, b, size, s.tol.merge) {
@@ -334,9 +351,9 @@ fn flat_pair(a: &Region, b: &Region, within: &Bounds, s: &Search) -> Option<Vec<
         _ => b.clone(),
     };
     let mut out = Vec::new();
-    let all = planes(a, b, at, size, s.tol.merge)?;
+    let all = planes(a, b, at, size, &s.tol)?;
     for p in &all {
-        let curves = flat(p, a, at, size, s.tol.merge, 0.0)?;
+        let curves = flat(p, a, at, size, &s.tol, 0.0)?;
         let half = match &curves[..] {
             [Curve::Circle { r, .. }] | [Curve::Ellipse { b: r, .. }] => *r,
             [Curve::Line { o, d }, Curve::Line { o: q, .. }] => HALF * (*q - *o).cross(*d).norm(),
@@ -347,8 +364,6 @@ fn flat_pair(a: &Region, b: &Region, within: &Bounds, s: &Search) -> Option<Vec<
                 let near = c.nearest_whole(at);
                 if c.is_line() { [near - size, near + size] } else { [ZERO, TURN] }
             });
-            // Where it is on the first surface at all, as a side of a cone is on one half of its line, it has to be on the
-            // second or on the other half of that. Two conics in a plane that share five points are one: we look at more.
             let mut on = 0;
             for k in 0..2 * PLACES {
                 let x = c.point(lerp(lo, hi, (real(k) + 0.5) / real(2 * PLACES)));
@@ -394,10 +409,14 @@ fn inside(r: &Region, x: V3, s: &Search) -> bool {
     r.lies(x, s.tol.merge) == Side::In && r.nearest_edge(x).map_or(true, |e| e.0 > s.tol.merge)
 }
 
+fn spans(a: &Region, b: Option<&Region>, ends: [V3; 2], mid: V3, s: &Search) -> bool {
+    a.spans(ends, mid, s.tol.merge) && b.map_or(true, |b| b.spans(ends, mid, s.tol.merge))
+}
+
 pub fn cut(c: &Curve, a: &Region, b: Option<&Region>, points: &mut Vec<V3>, s: &Search, out: &mut Vec<Arc>) {
+    let line = out.len();
     let mut on: Vec<(Real, usize)> = Vec::new();
     let near = |x: V3| a.touches(x, s.tol.merge) && b.map_or(true, |b| b.touches(x, s.tol.merge));
-    let within = |x: V3| inside(a, x, s) && b.map_or(true, |b| inside(b, x, s));
     for x in tips(a, b) {
         let on = c.point(c.nearest_whole(x)).dist(x) <= s.tol.merge;
         if on && !points.iter().any(|&p| s.same(p, x)) && near(x) {
@@ -417,9 +436,9 @@ pub fn cut(c: &Curve, a: &Region, b: Option<&Region>, points: &mut Vec<V3>, s: &
             Some(&(t, i)) => on.push((t + TURN, i)),
             None => {
                 let x = c.point(0.0);
-                if within(x) {
+                if spans(a, b, [x, x], c.point(HALF * TURN), s) {
                     points.push(x);
-                    out.push(Arc { curve: c.clone(), range: [ZERO, TURN], ends: [points.len() - 1; 2] });
+                    out.push(Arc { line, curve: c.clone(), range: [ZERO, TURN], ends: [points.len() - 1; 2] });
                 }
                 return;
             }
@@ -431,16 +450,12 @@ pub fn cut(c: &Curve, a: &Region, b: Option<&Region>, points: &mut Vec<V3>, s: &
             continue;
         }
         let mid = c.point(HALF * (t + u));
-        if within(mid) {
-            out.push(Arc { curve: c.clone(), range: [t, u], ends: [i, j] });
+        if spans(a, b, [points[i], points[j]], mid, s) {
+            out.push(Arc { line, curve: c.clone(), range: [t, u], ends: [i, j] });
         }
     }
 }
 
-/// Points near every closed curve the surfaces share over the first face, and near every place where one crosses itself.
-///
-/// A closed curve in the parameters turns back somewhere, unless it goes all the way round: then it passes the line where
-/// the parameter starts.
 fn starts(a: &Region, field: &Field, within: &Bounds, shared: &[[Span; 2]], s: &Search) -> Vec<V3> {
     let (u, v) = a.window();
     let breaks = |way: usize, r: [Real; 2]| {

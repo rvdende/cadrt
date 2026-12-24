@@ -2,19 +2,17 @@
 
 #![dialect(Rust)]
 
-use numeric::{HALF, ONE, Real};
-use brep::{Body, Made, Parts, Path, Region, Side, Use};
+use numeric::{nears, Elementary, HALF, INFINITY, ONE, Real, Tol, ZERO};
+use brep::{Body, Edge, Made, Parts, Path, Refusal, Region, Side, Use};
 use engine::Solid;
-use geom::V3;
+use geom::{v2, V2, V3};
 use shape::{Curve, Surface};
 use skin::{Drawing, Near};
 
-/// The points on one side of a surface: where `up` times the height over it is above nought.
 #[derive(Clone, Drop)]
 pub struct Wall {
     pub surface: Surface,
     pub up: Real,
-    /// Where it holds only in front of a plane, a point of that plane and its normal.
     pub past: Option<(V3, V3)>,
 }
 
@@ -23,10 +21,15 @@ impl Wall {
         Wall { surface, up, past: None }
     }
 
-    pub fn sides(&self, p: V3, n: V3, merge: Real) -> [bool; 2] {
+    pub fn over(&self, p: V3) -> (Real, V3) {
         let q = self.surface.invert(p, None);
         let m = self.surface.normal(q) * self.up;
-        let above = beyond((p - self.surface.point(q)).dot(m), m, n, merge);
+        ((p - self.surface.point(q)).dot(m), m)
+    }
+
+    pub fn sides(&self, p: V3, n: V3, merge: Real) -> [bool; 2] {
+        let (height, m) = self.over(p);
+        let above = beyond(height, m, n, merge);
         match self.past {
             Some((o, d)) => {
                 let before = beyond((o - p).dot(d), -d, n, merge);
@@ -37,8 +40,6 @@ impl Wall {
     }
 }
 
-/// Whether the points before and behind `p`, as `n` has it, lie above a surface whose normal is `m` and which `p` is
-/// `height` above.
 pub fn beyond(height: Real, m: V3, n: V3, merge: Real) -> [bool; 2] {
     if height > merge {
         [true, true]
@@ -49,30 +50,63 @@ pub fn beyond(height: Real, m: V3, n: V3, merge: Real) -> [bool; 2] {
     }
 }
 
-/// A piece of what a blend puts in an edge's place. It stands for the points in front of it, as its normal has it, up to
-/// the walls.
 #[derive(Drop)]
 pub struct Patch {
     pub region: Region,
     pub walls: Vec<Wall>,
+    pub edges: Vec<Path>,
 }
 
 impl Patch {
-    fn sides(&self, p: V3, n: V3, merge: Real) -> [bool; 2] {
+    fn reaches(&self, q: V2, p: V3, tol: Tol) -> bool {
+        if self.edges.is_empty() {
+            return true;
+        }
         let s = &self.region.surface;
+        let upright = matches!(s, Surface::Cylinder { .. } | Surface::Cone { .. });
+        let at = |t: Real, k: Real| if upright { v2(k, t) } else { v2(t, k) };
+        let arc = |t: Real| {
+            let a = s.point(at(t, ZERO));
+            let [u, v] = [HALF, ONE].map(|k| s.point(at(t, k)) - a);
+            let n = u.cross(v);
+            (a + (v * u.norm2() - u * v.norm2()).cross(n) * (HALF / n.norm2()), n.unit())
+        };
+        let nought = |f: &dyn Fn(Real) -> (Real, Real), from: Real| {
+            let (mut t, mut last) = (from, INFINITY);
+            loop {
+                let (off, slope) = f(t);
+                if off.abs() <= tol.fit || !nears(off.abs(), last) {
+                    return t;
+                }
+                last = off.abs();
+                t = t - off / slope;
+            }
+        };
+        let off = |t: Real| {
+            let ((o, n), d) = (arc(t), s.patch(at(t, HALF).x, at(t, HALF).y, 1));
+            ((o - p).dot(n), if upright { d.v } else { d.u }.dot(n))
+        };
+        let (o, n) = arc(nought(&off, if upright { q.y } else { q.x }));
+        let abreast = |e: &Path| {
+            let t = nought(&|t| ((e.curve.point(t) - o).dot(n), e.curve.jet(t, 1)[1].dot(n)), e.curve.nearest(o, e.range[0], e.range[1]));
+            let (x, last) = (e.curve.point(t), e.curve.point(t.max(e.range[0]).min(e.range[1])));
+            (x.dist(last), x.dist(o))
+        };
+        self.edges.iter().map(abreast).min_by(|x, y| x.0.total_cmp(&y.0)).is_none_or(|x| p.dist(o) <= x.1 + tol.merge)
+    }
+
+    fn sides(&self, p: V3, n: V3, tol: Tol) -> [bool; 2] {
+        let (s, merge) = (&self.region.surface, tol.merge);
         let q = s.invert(p, None);
         let x = s.point(q);
         let m = s.normal(q) * if self.region.flip { -ONE } else { ONE };
         let height = (p - x).dot(m);
         let mut out = beyond(height, m, n, merge);
-        // Where a surface ends its nearest place may be on its rim, and `p` beside it.
         let beside = (p - x - m * height).norm() > merge;
         let rim = self.region.nearest_edge(x).filter(|e| e.0 <= merge);
         if beside || out == [false, false] || self.region.has(x) == Side::Out && rim.is_none() {
             return [false, false];
         }
-        // In front of its rim the patch ends where the normals along the rim go: `p` is there, and in on the side that
-        // looks into the region.
         if let Some((_, [i, j], t)) = rim {
             if height > merge {
                 let path = &self.region.loops[i][j];
@@ -86,14 +120,13 @@ impl Patch {
         for w in &self.walls {
             out = both(out, w.sides(p, n, merge));
         }
-        out
+        if out != [false, false] && !self.reaches(q, p, tol) { [false, false] } else { out }
     }
 }
 
-/// The body less what is in front of the first patches and more what is in front of the second.
-pub fn blended(body: &Body, d: &Drawing, cuts: &[Patch], fills: &[Patch], tol: numeric::Tol) -> Made<Body> {
-    let any = |l: &[Patch], p: V3, n: V3| l.iter().fold([false, false], |a, x| either(a, x.sides(p, n, tol.merge)));
-    changed(body, d, &|p, n| [any(cuts, p, n), any(fills, p, n)], tol)
+pub fn blended(body: &Body, tol: Tol, places: &[V3], d: &Drawing, cuts: &[Patch], fills: &[Patch]) -> Made<Body> {
+    let any = |l: &[Patch], p: V3, n: V3| l.iter().fold([false, false], |a, x| either(a, x.sides(p, n, tol)));
+    changed(body, tol, places, d, &|p, n| [any(cuts, p, n), any(fills, p, n)])
 }
 
 pub fn either(a: [bool; 2], b: [bool; 2]) -> [bool; 2] {
@@ -104,14 +137,22 @@ pub fn both(a: [bool; 2], b: [bool; 2]) -> [bool; 2] {
     [a[0] && b[0], a[1] && b[1]]
 }
 
-/// The body less the points that are in the first of what `at` gives for them and more those in the second.
-pub fn changed(body: &Body, d: &Drawing, at: &dyn Fn(V3, V3) -> [[bool; 2]; 2], tol: numeric::Tol) -> Made<Body> {
+pub fn changed(body: &Body, tol: Tol, places: &[V3], d: &Drawing, at: &dyn Fn(V3, V3) -> [[bool; 2]; 2]) -> Made<Body> {
     let solid = Solid::new(body, tol);
-    engine::build(&d.candidates(), tol, &|p, n| {
-        let own = solid.sides(p, n)?;
+    let made = engine::build(&d.candidates(), tol, &|p, n, _| {
+        let own = solid.sides(p, n, &solid.touching(p))?;
         let [less, more] = at(p, n);
         Some([0, 1].map(|k| own[k] && !less[k] || more[k]))
-    })
+    })?;
+    let through = |e: &Edge, p: V3| e.bounds().grow(tol.merge).has(p) && e.curve.point(e.curve.nearest(p, e.range[0], e.range[1])).dist(p) <= tol.merge;
+    if places.iter().any(|&p| made.edges().iter().any(|e| through(e, p))) {
+        return Err(Refusal::Failed("a blend that leaves an edge as it was".to_string()));
+    }
+    some(made)
+}
+
+pub fn some(made: Body) -> Made<Body> {
+    if made.faces().is_empty() { Err(Refusal::Invalid("a blend that leaves nothing".to_string())) } else { Ok(made) }
 }
 
 pub fn contact(near: &Near, at: V3, out: &mut Drawing) -> usize {
@@ -122,7 +163,6 @@ pub fn contact(near: &Near, at: V3, out: &mut Drawing) -> usize {
     }
 }
 
-/// An edge with these ends, the same one when it is asked for again.
 pub fn edge(near: &Near, c: Curve, range: [Real; 2], ends: [usize; 2], out: &mut Drawing) -> Use {
     let first = near.parts.edges.len();
     let t = HALF * (range[0] + range[1]);

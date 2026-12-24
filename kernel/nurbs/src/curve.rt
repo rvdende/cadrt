@@ -83,7 +83,6 @@ impl BCurve {
         self.point(self.range()[1])
     }
 
-    /// A box that holds the stretch over `[a, b]`: that of its control points, as the weights are positive.
     pub fn bounds(&self, a: Real, b: Real) -> Bounds {
         if !(self.knots.contains(&a) && self.knots.contains(&b)) {
             return self.between(a, b).points.iter().fold(Bounds::EMPTY, |r, &h| r.with(drop(h)));
@@ -112,37 +111,28 @@ impl BCurve {
         BCurve { knots: self.knots.iter().map(|&k| lerp(lo, hi, (k - a) / (b - a))).collect(), ..self.clone() }
     }
 
-    pub fn with_knot(&self, x: Real, copies: usize) -> BCurve {
+    fn insert(&mut self, x: Real, copies: usize) {
         let p = self.degree;
-        let mut c = self.clone();
-        loop {
-            let there = multiplicity(&c.knots, x);
-            if there >= copies {
-                break;
+        let held = multiplicity(&self.knots, x);
+        let mut last = last_at_most(&self.knots, p, x);
+        for held in held..copies {
+            let k = last - held;
+            self.points.insert(k, self.points[k]);
+            for i in (last + 1 - p..k + 1).rev() {
+                let a = (x - self.knots[i]) / (self.knots[i + p] - self.knots[i]);
+                self.points[i] = mix(self.points[i - 1], ONE - a, self.points[i], a);
             }
-            let s = last_at_most(&c.knots, p, x);
-            let mut points = Vec::with_capacity(c.points.len() + 1);
-            for i in 0..c.points.len() + 1 {
-                points.push(if i + p <= s {
-                    c.points[i]
-                } else if i + there > s {
-                    c.points[i - 1]
-                } else {
-                    let a = (x - c.knots[i]) / (c.knots[i + p] - c.knots[i]);
-                    mix(c.points[i - 1], ONE - a, c.points[i], a)
-                });
-            }
-            c.knots.insert(s + 1, x);
-            c.points = points;
+            last += 1;
+            self.knots.insert(last, x);
         }
-        c
     }
 
     pub fn between(&self, a: Real, b: Real) -> BCurve {
         let p = self.degree;
         let (i, j) = (span(&self.knots, p, a), span(&self.knots, p, b));
-        let near = BCurve { degree: p, knots: self.knots[i - p..j + p + 2].to_vec(), points: self.points[i - p..j + 1].to_vec() };
-        let c = near.with_knot(a, p).with_knot(b, p);
+        let mut c = BCurve { degree: p, knots: self.knots[i - p..j + p + 2].to_vec(), points: self.points[i - p..j + 1].to_vec() };
+        c.insert(a, p);
+        c.insert(b, p);
         let first = last_at_most(&c.knots, p, a);
         let end = c.knots.iter().position(|&k| k >= b).unwrap_or(c.points.len());
         let mut knots = vec![a; p + 1];
@@ -156,9 +146,6 @@ impl BCurve {
         BCurve { degree: p, knots, points }
     }
 
-    /// The curve run on to `[a, b]` where that is past its own ends, as the polynomials of its first and last spans go on; an
-    /// end within them is kept. Each control point near an end is the span's blossom at `degree` knots that follow each
-    /// other, and has those at the end moved one by one.
     pub fn past(&self, a: Real, b: Real) -> BCurve {
         let [start, end] = self.range();
         let (a, b) = (a.min(start), b.max(end));
@@ -203,7 +190,6 @@ impl BCurve {
         out
     }
 
-    /// The direction the curve leaves its start in. A curve that starts with no speed leaves toward its next control point.
     pub fn leaves(&self) -> V3 {
         let c = self.clamp();
         let first = drop(c.points[0]);
@@ -215,7 +201,6 @@ impl BCurve {
         -self.reversed().leaves()
     }
 
-    /// Both curves over nought to one, in the higher of their degrees and on the knots of both.
     pub fn alike(&self, other: &BCurve) -> [BCurve; 2] {
         let degree = self.degree.max(other.degree);
         let both = [self, other].map(|c| c.clamp().over(0.0, 1.0));

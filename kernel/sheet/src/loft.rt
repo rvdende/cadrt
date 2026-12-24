@@ -8,7 +8,6 @@ use brep::{Body, Made, Path};
 use geom::{Bounds, V3};
 use make::Wire;
 
-/// Where a loft ends.
 #[derive(Clone, Drop)]
 pub enum End {
     Section(Wire),
@@ -23,7 +22,6 @@ impl End {
         }
     }
 
-    /// Its stretches in turn, cut at places on it, from the first of them on.
     fn cut(&self, at: &[V3], tol: Tol) -> Made<Vec<Path>> {
         let End::Section(w) = self else { return Ok(Vec::new()) };
         let [l] = &w.loops[..] else { return invalid("a loft along guides between sections with holes") };
@@ -52,8 +50,6 @@ impl End {
     }
 }
 
-/// The solid between two sections whose walls lie across guides, which go from the one to the other in turn round them. Two
-/// guides may share an end, and the wall between them comes to a point there.
 pub fn guided(first: &Wire, last: &End, guides: &[Path]) -> Made<Body> {
     let bounds = guides.iter().fold(first.bounds().join(&last.bounds()), |b, g| b.join(&g.bounds()));
     let tol = Tol::of(bounds.diagonal(), bounds.reach());

@@ -22,11 +22,6 @@ pub fn quadratic(a: Real, b: Real, c: Real) -> Vec<Real> {
     if x < y { vec![x, y] } else { vec![y, x] }
 }
 
-/// The roots in [0, 1] of the polynomial with these Bernstein coefficients, rising, each found to rounding. A root
-/// where the polynomial only touches nought, to within `flat` of it, is given once.
-///
-/// By the variation diminishing property a polynomial has no more roots than its coefficients change sign. So we halve
-/// until there is at most one change, and then close in on it.
 pub fn bernstein(c: &[Real], flat: Real) -> Vec<Real> {
     let mut found: Vec<Real> = Vec::new();
     if c.iter().all(|x| x.abs() <= flat) || !c.iter().all(|x| x.is_finite()) {

@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use numeric::{nears, Elementary, HALF, INFINITY, Real, ZERO};
+use crate::across::Across;
+use crate::crease::{gone, settled, Chain, Place, Stretch};
+use crate::round::Roll;
+use brep::{Edge, Refusal};
+use geom::{V2, V3};
+use skin::Near;
+
+pub(crate) enum Hold<'a> {
+    Here,
+    On(usize, &'a Edge),
+}
+
+pub(crate) fn too_big() -> Refusal {
+    Refusal::Invalid("a ball too big for the faces it blends".to_string())
+}
+
+pub(crate) fn stand(near: &Near, up: Real, sides: [usize; 2], (p, d): (V3, V3), hold: &Hold, r: Real) -> Option<Across> {
+    let faces = sides.map(|f| &near.parts.faces[f]);
+    let sign = faces.map(|f| if f.flip { -up } else { up });
+    let look = |k: usize, x: V3, guess: Option<V2>| {
+        let s = &faces[k].surface;
+        let q = s.invert(x, guess);
+        (q, s.point(q), s.normal(q) * sign[k])
+    };
+    let first = [0, 1].map(|k| look(k, p, None));
+    let toward = first.map(|x| x.2);
+    if toward[0].cross(toward[1]).norm() * r <= near.tol.merge {
+        return Some(Across { o: p - toward[0] * r, r, toward, ahead: d });
+    }
+    let settle = |from: [(V2, V3, V3); 2], r: Real| {
+        let mut now = from;
+        let mut last = INFINITY;
+        loop {
+            let [(_, x, m), (_, y, n)] = now;
+            let (o, w) = (x - m * r, m.cross(n));
+            let apart = y - n * r - o;
+            let (held, across) = match hold {
+                Hold::Here => ((o - p).dot(w) / w.norm(), V3::ZERO),
+                Hold::On(k, e) => {
+                    let (_, x, m) = now[*k];
+                    let t = e.curve.nearest(x, e.range[0], e.range[1]);
+                    let across = m.cross(e.curve.tangent(t)).unit();
+                    ((x - e.curve.point(t)).dot(across), across)
+                }
+            };
+            let size = apart.norm().max(held.abs());
+            if !nears(size, last) {
+                let between = (p - o).cross(n).dot(w) > 0.0 && m.cross(p - o).dot(w) > 0.0;
+                return if size <= near.tol.fit && between { Some(now) } else { None };
+            }
+            last = size;
+            let mut rows = vec![ZERO; 16];
+            let mut axes = [[V3::ZERO; 2]; 2];
+            for k in 0..2 {
+                let (q, _, m) = now[k];
+                let bent = faces[k].surface.curvature(q);
+                axes[k] = [bent.along, m.cross(bent.along)];
+                for (j, turn) in [bent.most, bent.least].into_iter().enumerate() {
+                    let turned = axes[k][j] * (turn * sign[k]);
+                    let moved = axes[k][j] - turned * r;
+                    let tilt = if k == 0 { moved.dot(w) + (o - p).dot(turned.cross(n)) } else { (o - p).dot(now[0].2.cross(turned)) };
+                    let tells = match hold {
+                        Hold::Here => tilt / w.norm(),
+                        Hold::On(side, _) => if *side == k { axes[k][j].dot(across) } else { ZERO },
+                    };
+                    for (i, x) in moved.array().into_iter().enumerate() {
+                        rows[i * 4 + k * 2 + j] = if k == 0 { x } else { -x };
+                    }
+                    rows[12 + k * 2 + j] = tells;
+                }
+            }
+            let by = numeric::solve::dense(rows, vec![apart.x, apart.y, apart.z, -held], 4)?;
+            now = [0, 1].map(|k| look(k, now[k].1 + axes[k][0] * by[k * 2] + axes[k][1] * by[k * 2 + 1], Some(now[k].0)));
+        }
+    };
+    let (mut now, mut grown, mut next) = (first, ZERO, r);
+    while grown < r {
+        match settle(now, next) {
+            Some(x) => {
+                (now, grown) = (x, next);
+                next = r;
+            }
+            None if next - grown <= near.tol.merge => return None,
+            None => next = HALF * (grown + next),
+        }
+    }
+    let [(_, x, m), (_, y, n)] = now;
+    Some(Across::new((x - m * r).lerp(y - n * r, HALF), r, [m, n], d, near.tol.merge))
+}
+
+pub(crate) fn bent(near: &Near, up: Real, sides: [usize; 2], ball: &Across) -> Real {
+    let [a, b] = [0, 1].map(|k| {
+        let f = &near.parts.faces[sides[k]];
+        let c = f.surface.curvature(f.surface.invert(ball.end(k), None));
+        if f.flip == (up > 0.0) { -c.least } else { c.most }
+    });
+    a.max(b)
+}
+
+fn spot(near: &Near, e: usize, sides: [usize; 2], t: Real) -> (V3, V3) {
+    let edge = &near.parts.edges[e];
+    let own = near.users[e].iter().all(|u| sides.contains(&u.0));
+    if own && t >= edge.range[0] && t <= edge.range[1] { (edge.curve.point(t), edge.curve.tangent(t)) } else { settled(near, &near.parts.faces, sides, &edge.curve, t) }
+}
+
+pub(crate) fn placed(near: &Near, up: Real, e: usize, sides: [usize; 2], t: Real, law: &dyn Fn(V3) -> Real) -> Option<Across> {
+    let place = spot(near, e, sides, t);
+    let mut r = law(place.0);
+    let mut before: Option<[Real; 2]> = None;
+    let mut last = INFINITY;
+    loop {
+        let ball = stand(near, up, sides, place, &Hold::Here, r)?;
+        let off = law(ball.o) - r;
+        let step = match before {
+            Some([x, y]) => off * (r - x) / (y - off),
+            None => off,
+        };
+        if step == 0.0 || !nears(step.abs(), last) {
+            return Some(ball);
+        }
+        (before, last) = (Some([r, off]), step.abs());
+        r = r + step;
+    }
+}
+
+impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
+    fn station(&self, e: usize, sides: [usize; 2], ball: &Across, from: Real) -> Option<Real> {
+        let edge = &self.near.parts.edges[e];
+        let w = ball.toward[0].cross(ball.toward[1]).unit();
+        let mut t = from;
+        let mut last = INFINITY;
+        loop {
+            let (p, d) = spot(self.near, e, sides, t);
+            let step = (p - ball.o).dot(w) / (d.dot(w) * edge.curve.jet(t, 1)[1].norm());
+            if !step.is_finite() {
+                return None;
+            }
+            if step == 0.0 || !nears(step.abs(), last) {
+                return Some(t);
+            }
+            last = step.abs();
+            t = t - step;
+        }
+    }
+
+    fn seam(&self, v: usize, f: usize, g: usize) -> Option<&Edge> {
+        let near = self.near;
+        let is = |e: &&usize| self.creases.bend[**e] == 0.0 && near.other(**e, f) == Some(g);
+        near.meeting[v].iter().find(is).map(|&e| &near.parts.edges[e])
+    }
+
+    pub(crate) fn course(&self, chain: &Chain, [from, to]: [Place; 2], law: &dyn Fn(Real, V3) -> Real) -> Option<(Vec<Stretch>, Real)> {
+        let near = self.near;
+        let edges = &near.parts.edges;
+        let mut long = chain.gone(near, to) - chain.gone(near, from);
+        let mut last = INFINITY;
+        loop {
+            let mut out: Vec<Stretch> = Vec::new();
+            let mut far = ZERO;
+            let mut sides = chain.sides(near, from.link);
+            let mut at = from.t;
+            for link in from.link..to.link {
+                let (e, along) = chain.link(link);
+                let (k, next) = (along as usize, chain.sides(near, link + 1));
+                let v = edges[e].ends[k];
+                let corner = (near.parts.vertices[v], edges[e].curve.tangent(edges[e].range[k]));
+                let mut ball: Option<Across> = None;
+                loop {
+                    let mut first: Option<(Real, usize, Across)> = None;
+                    for side in 0..2 {
+                        let seam = if sides[side] == next[side] { None } else { self.seam(v, sides[side], next[side]) };
+                        let Some(seam) = seam else { continue };
+                        let mut t = edges[e].range[k];
+                        let part = |t: Real| (far + (gone(&edges[e], t) - gone(&edges[e], at)).abs()) / long;
+                        let mut r = law(part(t), corner.0);
+                        let mut before = INFINITY;
+                        let held = loop {
+                            let ball = stand(near, self.up, sides, corner, &Hold::On(side, seam), r)?;
+                            t = self.station(e, sides, &ball, t)?;
+                            let off = law(part(t), ball.o) - r;
+                            if off.abs() <= near.tol.fit {
+                                break ball;
+                            }
+                            if !nears(off.abs(), before) {
+                                return None;
+                            }
+                            before = off.abs();
+                            r = r + off;
+                        };
+                        if first.is_none_or(|f| if along { t < f.0 } else { t > f.0 }) {
+                            first = Some((t, side, held));
+                        }
+                    }
+                    let Some((t, side, held)) = first else { break };
+                    far = chain.add(near, &mut out, (link, sides), [at, t], far)?;
+                    (at, sides[side], ball) = (t, next[side], Some(held));
+                }
+                let (o, other) = chain.link(link + 1);
+                let start = edges[o].range[1 - other as usize];
+                at = match ball {
+                    Some(b) => self.station(o, next, &b, start)?,
+                    None => {
+                        far = chain.add(near, &mut out, (link, sides), [at, edges[e].range[k]], far)?;
+                        start
+                    }
+                };
+                sides = next;
+            }
+            far = chain.add(near, &mut out, (to.link, sides), [at, to.t], far)?;
+            let off = (far - long).abs();
+            if off <= near.tol.fit {
+                return Some((out, long));
+            }
+            if !nears(off, last) {
+                return None;
+            }
+            last = off;
+            long = far;
+        }
+    }
+}

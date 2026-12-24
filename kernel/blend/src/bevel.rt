@@ -2,8 +2,9 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, lerp, real};
-use crate::crease::{chained, onward, Creases};
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, lerp};
+use crate::across::knots;
+use crate::crease::{chained, dies, grown, onward, part, settled, Chain, Creases};
 use crate::patch::{beyond, both, changed, contact, edge, either, Wall};
 use brep::{Body, Edge, Face, Made, Parts, Refusal, Use};
 use geom::{Affine, Frame, V3};
@@ -13,10 +14,8 @@ use nurbs::{fit_rows, BCurve, BSurface, H};
 use shape::{revolved, Curve, Surface, TURN};
 use skin::{rail, Drawing, Near, DEGREE};
 use std::cell::Cell;
+use std::collections::BTreeSet;
 
-/// Where a bevel meets its faces in the plane square to its edge: how far it is, the straight way, from the edge to where it
-/// meets each, or to where it meets the first and at what angle it leaves that face there, or where a circle of some radius
-/// touches both.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Width {
     Both(Real, Real),
@@ -24,26 +23,18 @@ pub enum Width {
     Radius(Real),
 }
 
-/// What a bevel is in the plane square to its edge, between where it meets one face and the other.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Section {
     Flat,
-    /// The conic that touches both faces and crosses the line from the middle of its chord to where their tangents meet this
-    /// part of the way along.
     Conic(Real),
-    /// The circle's arc that touches both faces, or where they are not met equally far off, what that is when it is stretched.
     Round,
-    /// The quartic that touches both faces and has no bend where it meets them.
     Even,
 }
 
-/// A bevel of one edge, or of a part of it. It goes from the first of these widths, where that starts, to the second, in step
-/// with the way along the edge.
 #[derive(Clone, Copy)]
 pub struct Bevel {
     pub edge: usize,
     pub first: usize,
-    /// The parts of the edge's length where it starts and ends.
     pub span: [Real; 2],
     pub width: [Width; 2],
     pub section: Section,
@@ -78,9 +69,6 @@ impl Width {
     }
 }
 
-/// The body with edges cut, or filled at an inside corner, by what bevels put there. One that does not change its width goes on along
-/// the edges that its own runs on into smoothly. Where several meet each runs on until it meets the others, unless the corner
-/// is to be flat: then a plane through where they meet on each face there closes it.
 pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
     let same = |w: &[Width; 2]| matches!(w, [Width::Both(..), Width::Both(..)] | [Width::Angle(..), Width::Angle(..)] | [Width::Radius(_), Width::Radius(_)]);
     let wide = |b: &Bevel| (0..2).all(|k| b.width.iter().all(|w| w.sizes()[k] >= 0.0) && b.width.iter().any(|w| w.sizes()[k] > 0.0));
@@ -96,7 +84,12 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
     let reach = bevels.iter().fold(ZERO, |a, b| b.width.iter().fold(a, |a, w| a.max(w.reach() * spread(&near, b.edge, *w))));
     let edges: Vec<usize> = bevels.iter().map(|b| b.edge).collect();
     let creases = Creases::new(&near, &edges, true)?;
-    let mut all: Vec<Bevel> = bevels.to_vec();
+    let taken = |b: &Bevel| {
+        let beside = |e: &usize| near.users[*e].iter().any(|u| u.0 == b.first);
+        let edge = if beside(&b.edge) { Some(b.edge) } else { Chain::new(&creases, b.edge).links.iter().map(|l| l.0).find(beside) };
+        edge.map(|edge| Bevel { edge, ..*b }).ok_or_else(|| Refusal::Invalid("a bevel from a face that is not beside its edge".to_string()))
+    };
+    let mut all: Vec<Bevel> = bevels.iter().map(taken).collect::<Made<Vec<Bevel>>>()?;
     let mut i = 0;
     while i < all.len() {
         let b = all[i];
@@ -104,7 +97,7 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
         for k in if b.width[0] == b.width[1] && b.span == [ZERO, ONE] { 0..2 } else { 0..0 } {
             let p = parts.vertices[parts.edges[b.edge].ends[k]];
             let n = near.out(b.first, p);
-            for o in chained(&near, &creases.bend, b.edge, k) {
+            for (o, _) in chained(&near, &creases.bend, b.edge, k) {
                 let alike = |f: usize| near.out(f, p).dot(n);
                 let first = near.users[o].iter().map(|u| u.0).max_by(|f, g| alike(*f).total_cmp(&alike(*g)));
                 if let (Some(first), false) = (first, all.iter().any(|x| x.edge == o)) {
@@ -118,13 +111,17 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
     for u in all.iter().flat_map(|b| near.users[b.edge].iter()) {
         faces[u.0].surface = parts.faces[u.0].surface.past(reach * 2.0);
     }
-    let mut work = Work { creases: &creases, near: &near, faces, reach, all: &all, search: Search::new(near.tol), limits: Vec::new() };
+    let mut work = Work { creases: &creases, near: &near, faces, reach, all: Vec::new(), search: Search::new(near.tol), limits: BTreeSet::new() };
+    let mut spans = Vec::new();
+    for b in all {
+        spans.extend(work.parted(b)?);
+    }
+    work.all = spans.iter().map(|s| s.0).collect();
     let mut out = Drawing::new(parts.clone());
     let mut strips = Vec::new();
-    for b in &all {
-        strips.push(work.strip(b, &mut out)?);
+    for (b, on) in &spans {
+        strips.push(work.strip(b, *on, &mut out)?);
     }
-    // Strips that run on into each other smoothly touch.
     for (i, s) in strips.iter().enumerate() {
         for o in &strips[..i] {
             if s.bent && o.bent && s.across.iter().flatten().any(|e| o.across.contains(&Some(*e))) {
@@ -133,9 +130,7 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
         }
     }
     let corners = if flat { work.corners(&strips, &mut out)? } else { Vec::new() };
-    for c in &work.limits {
-        out.cover(&parts.faces[*c].surface, &near);
-    }
+    creases.covered(&work.limits, &mut out);
     let merge = near.tol.merge;
     let at = |p: V3, n: V3| {
         [ONE, -ONE].map(|up| {
@@ -158,22 +153,22 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
             any
         })
     };
-    changed(body, &out, &at, near.tol)
+    let middle = |b: &Bevel| parts.edges[b.edge].curve.point(part(&parts.edges[b.edge], HALF * (b.span[0] + b.span[1])));
+    let places: Vec<V3> = work.all.iter().map(middle).collect();
+    changed(body, near.tol, &places, &out, &at)
 }
 
 #[derive(Drop)]
 struct Work<'a, 'b, 'c> {
     creases: &'c Creases<'a, 'b>,
     near: &'c Near<'a>,
-    /// The body's faces, those beside the chamfers run on past their ends.
     faces: Vec<Face>,
     reach: Real,
-    all: &'c [Bevel],
+    all: Vec<Bevel>,
     search: Search,
-    limits: Vec<usize>,
+    limits: BTreeSet<[usize; 2]>,
 }
 
-/// Where a chamfer meets a face, or the point that this is when it is that wide.
 #[derive(Drop)]
 enum Rail {
     Along(Curve),
@@ -197,7 +192,7 @@ struct Strip {
     faces: [usize; 2],
     rails: [Rail; 2],
     walls: [Wall; 2],
-    /// The corner at each end that is not run on from smoothly, and what ends the strip there.
+    beside: [Option<Wall>; 2],
     ends: [Option<usize>; 2],
     limits: [Vec<Wall>; 2],
     section: Section,
@@ -207,7 +202,6 @@ struct Strip {
 }
 
 impl Strip {
-    /// Whether the points beside `p` lie between the faces and before the bevel, in the plane square to the edge.
     fn wedge(&self, p: V3, n: V3, merge: Real) -> [bool; 2] {
         let t = self.curve.nearest(p, self.range[0], self.range[1]);
         let c = self.curve.point(t);
@@ -225,7 +219,11 @@ impl Strip {
             let k = d.cross(l.tangent(s)).unit();
             (m, o) = (if k.dot(m) < 0.0 { -k } else { k }, l.point(s));
         }
-        self.walls.iter().fold(beyond((p - o).dot(m), m, n, merge), |x, w| both(x, w.sides(p, n, merge)))
+        let inside = |k: usize| {
+            let own = self.walls[k].sides(p, n, merge);
+            self.beside[k].as_ref().map_or(own, |w| either(own, w.sides(p, n, merge)))
+        };
+        both(beyond((p - o).dot(m), m, n, merge), both(inside(0), inside(1)))
     }
 
     fn held(&self, k: usize, p: V3, n: V3, merge: Real) -> [bool; 2] {
@@ -233,7 +231,6 @@ impl Strip {
     }
 }
 
-/// A corner closed by a plane: what lies on one side of all its walls.
 #[derive(Drop)]
 struct Corner {
     up: Real,
@@ -245,32 +242,84 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
         Wall::of(self.faces[f].surface.clone(), if self.faces[f].flip { up } else { -up })
     }
 
-    fn strip(&mut self, b: &Bevel, out: &mut Drawing) -> Made<Strip> {
+    fn sides(&self, b: &Bevel) -> Made<[(usize, bool); 2]> {
+        let (first, others): (Vec<(usize, bool)>, Vec<(usize, bool)>) = self.near.users[b.edge].iter().copied().partition(|u| u.0 == b.first);
+        match (first.first(), others.first()) {
+            (Some(&u), Some(&w)) => Ok([u, w]),
+            _ => Err(Refusal::Invalid("a chamfer's first face that is not beside its edge".to_string())),
+        }
+    }
+
+    fn parted(&self, b: Bevel) -> Made<Vec<(Bevel, [usize; 2])>> {
+        let (near, merge) = (self.near, self.near.tol.merge);
+        let (e, sides, up) = (&near.parts.edges[b.edge], self.sides(&b)?, self.creases.bend[b.edge]);
+        let whole = e.length();
+        let mut out = Vec::new();
+        let mut todo = vec![(b, sides.map(|s| vec![s.0]))];
+        while let Some((b, on)) = todo.pop() {
+            let last = [0, 1].map(|k| on[k][on[k].len() - 1]);
+            let [lo, hi] = b.span.map(|s| part(e, s));
+            let along = |t: Real| e.curve.length(e.range[0], t) / whole;
+            let width = |s: Real| b.width[0].toward(b.width[1], (s - b.span[0]) / (b.span[1] - b.span[0]));
+            let foot = |k: usize, t: Real| Some(self.feet(sides, last, up, (e.curve.point(t), e.curve.tangent(t)), width(along(t)))?[k]);
+            let beside = e.bounds().grow(self.reach);
+            let past = |k: usize, u: Use| {
+                let g = near.other(u.edge, last[k]).filter(|g| self.creases.bend[u.edge] == 0.0 && !on[k].contains(g))?;
+                let s = &near.parts.edges[u.edge];
+                if !s.bounds().meets(&beside) {
+                    return None;
+                }
+                let off = |t: Real| {
+                    foot(k, t).map_or(INFINITY, |x| {
+                        let y = s.curve.nearest(x, s.range[0], s.range[1]);
+                        (x - s.curve.point(y)).dot(near.into(last[k], u.edge, u.along, y))
+                    })
+                };
+                let mut cuts = vec![lo];
+                cuts.extend(near.noughts([lo, hi], &off).into_iter().filter(|&t| e.curve.length(lo, t) > merge && e.curve.length(t, hi) > merge));
+                cuts.push(hi);
+                let is = |t: Real| foot(k, t).is_some_and(|x| crate::round::passed(near, last[k], x).iter().any(|o| o.edge == u.edge));
+                let parts: Vec<([Real; 2], bool)> = cuts.windows(2).map(|w| ([w[0], w[1]], is(HALF * (w[0] + w[1])))).collect();
+                if parts.iter().any(|p| p.1) { Some((k, g, parts)) } else { None }
+            };
+            let smooth = |k: usize| near.parts.faces[last[k]].loops.iter().flatten().copied().map(move |u| (k, u)).collect::<Vec<(usize, Use)>>();
+            let Some((k, g, parts)) = [0, 1].iter().flat_map(|&k| smooth(k)).find_map(|(k, u)| past(k, u)) else {
+                out.push((b, last));
+                continue;
+            };
+            let count = parts.len();
+            for (i, (r, over)) in parts.into_iter().enumerate() {
+                let span = [if i == 0 { b.span[0] } else { along(r[0]) }, if i + 1 == count { b.span[1] } else { along(r[1]) }];
+                let mut on = on.clone();
+                if over {
+                    on[k].push(g);
+                }
+                todo.push((Bevel { span, width: if b.width[0] == b.width[1] { b.width } else { span.map(width) }, ..b }, on));
+            }
+        }
+        Ok(out)
+    }
+
+    fn strip(&mut self, b: &Bevel, on: [usize; 2], out: &mut Drawing) -> Made<Strip> {
         let (near, merge) = (self.near, self.near.tol.merge);
         let e = &near.parts.edges[b.edge];
         let up = self.creases.bend[b.edge];
-        let (first, others): (Vec<(usize, bool)>, Vec<(usize, bool)>) = near.users[b.edge].iter().copied().partition(|u| u.0 == b.first);
-        let (Some(&u), Some(&w)) = (first.first(), others.first()) else {
-            return Err(Refusal::Invalid("a chamfer's first face that is not beside its edge".to_string()));
-        };
-        let sides = [u, w];
+        let sides = self.sides(b)?;
         let even = b.width[0] == b.width[1];
-        let [lo, hi] = b.span.map(|s| part(e, s, merge));
+        let [lo, hi] = b.span.map(|s| part(e, s));
         let whole = [b.span[0] == 0.0, b.span[1] == 1.0];
         let ring = even && whole[0] && whole[1] && e.ends[0] == e.ends[1] && e.curve.tangent(lo).dist(e.curve.tangent(hi)) * near.bounds.diagonal() <= merge;
         let open = [0, 1].map(|k| {
             let on = onward(near, &self.creases.bend, b.edge, k);
-            !ring && whole[k] && !on.iter().any(|o| self.all.iter().any(|x| x.edge == *o))
+            !ring && whole[k] && !on.iter().any(|o| self.all.iter().any(|x| x.edge == *o)) && !dies(near, &self.faces, b.edge, e.curve.point(e.range[k]))
         });
         let beside = |k: usize| self.all.iter().any(|x| x.edge == b.edge && x.span[1 - k] == b.span[k]);
         if (0..2).any(|k| !whole[k] && !beside(k)) {
             return Err(Refusal::Unsupported("a bevel that stops along its edge".to_string()));
         }
-        let range = self.grown(b, [lo, hi], open);
-        let curve = match &e.curve {
-            Curve::Spline(c) if open[0] || open[1] => Curve::spline(c.past(range[0], range[1])),
-            c => c.clone(),
-        };
+        let narrows = [0, 1].map(|k| narrowing(b.width[k].sizes(), b.width[1 - k].sizes(), hi - lo));
+        let (curve, range) = grown(near, &self.faces, b.edge, [lo, hi], open, self.reach, narrows);
+        let mut covers = std::mem::take(&mut self.limits);
         let long = e.curve.length(lo, hi);
         let width = |t: Real| {
             if even {
@@ -283,8 +332,8 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
         let lost = Cell::new(false);
         let foot = |k: usize, t: Real| {
             let kept = curve.point(t);
-            let place = if t < lo || t > hi { self.settled(sides, &curve, t) } else { (kept, curve.tangent(t)) };
-            self.feet(sides, up, place, width(t)).map_or_else(
+            let place = if t < lo || t > hi { settled(near, &self.faces, sides.map(|s| s.0), &curve, t) } else { (kept, curve.tangent(t)) };
+            self.feet(sides, on, up, place, width(t)).map_or_else(
                 || {
                     lost.set(true);
                     kept
@@ -292,14 +341,18 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
                 |f| f[k],
             )
         };
-        let knots = || {
-            let mut breaks = vec![range[0]];
-            if let Curve::Spline(c) = &curve {
-                breaks.extend(c.breaks().into_iter().filter(|&t| t > range[0] && t < range[1]));
-            }
-            breaks.push(range[1]);
-            clamped(&breaks, DEGREE, 1)
+        let walls = on.map(|f| self.wall(f, up));
+        let beside = [0, 1].map(|k| if on[k] == sides[k].0 { None } else { Some(self.wall(sides[k].0, up)) });
+        let section = |t: Real| {
+            let ends = [0, 1].map(|k| foot(k, t));
+            across(b.section, &walls, ends, curve.tangent(t)).unwrap_or_else(|| ends.iter().map(|&p| nurbs::lift(p, 1.0)).collect())
         };
+        let past = |t: Real, wall: &Wall| {
+            let c = BCurve::bezier(section(t));
+            near.within([ZERO, ONE], [-INFINITY, merge], &|s| wall.over(c.point(s)).0)
+        };
+        let (range, limits) = self.creases.ended(b.edge, open, (up, self.reach), (&curve, range), &past, &mut covers)?;
+        let knots = || knots(&curve, range);
         let rails = [0, 1].map(|k| {
             rail(near, &curve, range, ring, &knots, &|t| foot(k, t) - curve.point(t)).map_or_else(|| Rail::At(foot(k, range[0])), Rail::Along)
         });
@@ -308,15 +361,23 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
         }
         let mid = HALF * (lo + hi);
         let beyond = |k: usize| {
-            let on = &near.parts.faces[sides[k].0].surface;
-            let x = on.point(on.invert(foot(k, mid), None));
-            !crate::round::over_hole(near, sides[k].0, x) && crate::round::passed(near, sides[k].0, x).iter().any(|u| self.creases.bend[u.edge] * up > 0.0 && !self.all.iter().any(|o| o.edge == u.edge))
+            let s = &near.parts.faces[on[k]].surface;
+            let x = s.point(s.invert(foot(k, mid), None));
+            !crate::round::over_hole(near, on[k], x) && crate::round::passed(near, on[k], x).iter().any(|u| self.creases.bend[u.edge] * up > 0.0 && !self.all.iter().any(|o| o.edge == u.edge))
         };
         if beyond(0) || beyond(1) {
             return Err(Refusal::Invalid("a chamfer wider than the faces it cuts".to_string()));
         }
-        let walls = sides.map(|s| self.wall(s.0, up));
-        // Where the faces run on into each other at the edge there is nothing to bend.
+        let folds = |rail: &Rail| {
+            !e.curve.is_line() && !near.within([lo, hi], [-INFINITY, merge], &|t| {
+                let [p, d, c, _] = e.curve.jet(t, 2);
+                let off = rail.point(t) - p;
+                (off.dot(c - d * (c.dot(d) / d.norm2())) / d.norm2() - 1.0) * off.norm()
+            })
+        };
+        if rails.iter().any(folds) {
+            return Err(Refusal::Invalid("a chamfer that reaches past where its edge bends about".to_string()));
+        }
         let bent = b.section != Section::Flat;
         let shape = |t: Real| {
             let ends = [0, 1].map(|k| rails[k].point(t));
@@ -326,7 +387,8 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
                 vec![o; b.section.points()]
             })
         };
-        let surface = if bent { carried(near, &curve, range, ring, &knots, &shape) } else { strung(near, &rails, range)? };
+        let n = b.section.points() - 1;
+        let surface = if bent { carried(near, &curve, range, ring, &knots, (n, clamped(&[ZERO, ONE], n, 0)), &shape) } else { strung(near, &rails, range)? };
         if lost.get() {
             return Err(Refusal::Unsupported("a bevel that cannot touch both of its faces".to_string()));
         }
@@ -362,114 +424,47 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
         let face = out.face(surface, flip, loops);
         for k in 0..2 {
             if bent {
-                out.touch.push([face, sides[k].0]);
+                out.touch.push([face, on[k]]);
             }
             if let Some(u) = uses[k] {
-                out.lies.push([u.edge, sides[k].0]);
-            }
-        }
-        let mut limits = [Vec::new(), Vec::new()];
-        for k in 0..2 {
-            for (wall, c, opens) in if open[k] { self.creases.limits(b.edge, k, up, &|_, _| false) } else { Vec::new() } {
-                limits[k].push(wall);
-                if opens && !self.limits.contains(&c) {
-                    self.limits.push(c);
-                }
+                out.lies.push([u.edge, on[k]]);
             }
         }
         let ends = [0, 1].map(|k| if open[k] { Some(e.ends[k]) } else { None });
-        Ok(Strip { up, curve, range, faces: sides.map(|s| s.0), rails, walls, ends, limits, section: b.section, bent, face, across: met })
-    }
-
-    /// The edge's range run on past its open ends, where what ends the chamfer may lie aslant: as far as the body goes, but
-    /// not so far that it comes round to itself, that a surface beside it has ended, or that half its width there is gone.
-    fn grown(&self, b: &Bevel, [lo, hi]: [Real; 2], open: [bool; 2]) -> [Real; 2] {
-        let near = self.near;
-        let e = &near.parts.edges[b.edge];
-        let speed = |t: Real| e.curve.jet(t, 1)[1].norm();
-        let free = near.users[b.edge].iter().any(|u| matches!(self.faces[u.0].surface, Surface::Spline(_)));
-        let far = if free { self.reach } else { near.bounds.diagonal() + self.reach };
-        let by = [0, 1].map(|k| {
-            if !open[k] {
-                return ZERO;
-            }
-            let mut by = far / speed(e.range[k]);
-            match &e.curve {
-                Curve::Spline(c) => {
-                    let breaks = c.breaks();
-                    let n = breaks.len();
-                    by = by.min(if k == 0 { breaks[1] - breaks[0] } else { breaks[n - 1] - breaks[n - 2] });
-                }
-                c if c.period().is_some() => by = by.min((TURN - (hi - lo)) / real(1 + open[0] as usize + open[1] as usize)),
-                _ => {}
-            }
-            for (x, y) in b.width[k].sizes().into_iter().zip(b.width[1 - k].sizes()) {
-                if y > x {
-                    by = by.min(HALF * x / (y - x) * (hi - lo));
-                }
-            }
-            by
-        });
-        [lo - by[0], hi + by[1]]
+        self.limits = covers;
+        Ok(Strip { up, curve, range, faces: on, rails, walls, beside, ends, limits, section: b.section, bent, face, across: met })
     }
 
     fn out(&self, f: usize, p: V3) -> V3 {
         self.faces[f].normal(p)
     }
 
-    /// The place near a point of the curve where the two faces' surfaces meet, and the way that they meet along there.
-    fn settled(&self, sides: [(usize, bool); 2], curve: &Curve, t: Real) -> (V3, V3) {
-        let d = curve.tangent(t);
-        let mut p = curve.point(t);
-        let mut last = INFINITY;
-        loop {
-            let [(g, m), (h, n)] = sides.map(|s| {
-                let f = &self.faces[s.0].surface;
-                let x = f.point(f.invert(p, None));
-                let n = self.out(s.0, p);
-                ((p - x).dot(n), n)
-            });
-            let way = m.cross(n);
-            let turn = way.norm();
-            let apart = g.abs().max(h.abs());
-            if turn * self.near.bounds.diagonal() <= self.near.tol.merge {
-                return (p, d);
-            }
-            if !numeric::nears(apart, last) {
-                return (p, way * (if way.dot(d) < 0.0 { -ONE } else { ONE } / turn));
-            }
-            last = apart;
-            let k = m.dot(n);
-            let s = ONE - k * k;
-            p = p - m * ((g - h * k) / s) - n * ((h - g * k) / s);
-        }
-    }
-
-    /// Where a chamfer meets its faces in the plane through a point of the edge square to the way along it.
-    fn feet(&self, sides: [(usize, bool); 2], up: Real, (p, d): (V3, V3), width: Width) -> Option<[V3; 2]> {
-        let into = sides.map(|(f, along)| self.out(f, p).cross(if along { d } else { -d }).unit());
+    fn feet(&self, sides: [(usize, bool); 2], on: [usize; 2], up: Real, (p, d): (V3, V3), width: Width) -> Option<[V3; 2]> {
+        let ways = sides.map(|(f, along)| {
+            let out = self.out(f, p);
+            [out.cross(if along { d } else { -d }).unit(), out]
+        });
         match width {
-            Width::Both(x, y) => Some([self.chord(sides[0].0, p, into[0], x)?, self.chord(sides[1].0, p, into[1], y)?]),
-            Width::Radius(r) => self.rolled(sides, up, (p, d), into, r),
+            Width::Both(x, y) => Some([self.chord(on[0], p, ways[0], x)?, self.chord(on[1], p, ways[1], y)?]),
+            Width::Radius(r) => self.rolled(on, up, (p, d), ways, r),
             Width::Angle(x, angle) => {
-                let a = self.chord(sides[0].0, p, into[0], x)?;
-                let out = self.out(sides[0].0, a);
+                let a = self.chord(on[0], p, ways[0], x)?;
+                let out = self.out(on[0], a);
                 let way = out.cross(d).unit();
                 let way = if way.dot(p - a) < 0.0 { -way } else { way };
                 let (s, c) = angle.sin_cos();
                 let o = way * c - out * (up.signum() * s);
                 let far = self.near.bounds.diagonal() + self.reach;
-                let on = Field::of(&self.faces[sides[1].0].surface);
-                let found = hits(&Curve::Line { o: a, d: o }, [ZERO, far], &on, &self.near.bounds.grow(far), &self.search);
+                let other = Field::of(&self.faces[on[1]].surface);
+                let found = hits(&Curve::Line { o: a, d: o }, [ZERO, far], &other, &self.near.bounds.grow(far), &self.search);
                 let t = found.at.into_iter().filter(|&t| t > self.near.tol.merge).min_by(|a, b| a.total_cmp(b))?;
                 Some([a, a + o * t])
             }
         }
     }
 
-    /// Where a circle of radius `r` in the plane through `p` square to `d` touches both faces, by Newton's method.
-    fn rolled(&self, sides: [(usize, bool); 2], up: Real, (p, d): (V3, V3), into: [V3; 2], r: Real) -> Option<[V3; 2]> {
-        let turn = self.out(sides[0].0, p).dot(self.out(sides[1].0, p));
+    fn rolled(&self, on: [usize; 2], up: Real, (p, d): (V3, V3), ways: [[V3; 2]; 2], r: Real) -> Option<[V3; 2]> {
+        let turn = ways[0][1].dot(ways[1][1]);
         let mut far = [r * ((ONE - turn) / (ONE + turn)).sqrt(); 2];
         let mut last = INFINITY;
         loop {
@@ -477,12 +472,12 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
             let mut middle = [p, p];
             let mut goes = [p, p];
             for k in 0..2 {
-                let f = sides[k].0;
-                at[k] = self.chord(f, p, into[k], far[k])?;
+                let f = on[k];
+                at[k] = self.chord(f, p, ways[k], far[k])?;
                 let n = self.out(f, at[k]);
                 let m = (n - d * n.dot(d)).unit();
                 let t = m.cross(d);
-                let t = if t.dot(into[k]) < 0.0 { -t } else { t };
+                let t = if t.dot(ways[k][0]) < 0.0 { -t } else { t };
                 let s = &self.faces[f];
                 let bend = s.surface.bend(s.surface.invert(at[k], None), t) * if s.flip { -ONE } else { ONE };
                 middle[k] = at[k] - m * (up * r);
@@ -500,13 +495,11 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
         }
     }
 
-    /// The point of a face `r` from `p`, which is on it, off along `into`: on the circle about `p`, by Newton's method.
-    fn chord(&self, f: usize, p: V3, into: V3, r: Real) -> Option<V3> {
+    fn chord(&self, f: usize, p: V3, [into, out]: [V3; 2], r: Real) -> Option<V3> {
         if r == 0.0 {
             return Some(p);
         }
         let s = &self.faces[f].surface;
-        let out = self.out(f, p);
         let mut turn = ZERO;
         let mut last = INFINITY;
         loop {
@@ -524,7 +517,6 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
         }
     }
 
-    /// The planes that close the corners where three chamfers or more meet, and no edge there is left out.
     fn corners(&self, strips: &[Strip], out: &mut Drawing) -> Made<Vec<Corner>> {
         let (near, merge) = (self.near, self.near.tol.merge);
         let mut all = Vec::new();
@@ -561,28 +553,12 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
     }
 }
 
-/// Where an edge's length has come to some part of it.
-fn part(e: &Edge, s: Real, merge: Real) -> Real {
-    let [lo, hi] = e.range;
-    if s <= 0.0 || s >= 1.0 {
-        return if s <= 0.0 { lo } else { hi };
-    }
-    let long = e.curve.length(lo, hi) * s;
-    let mut t = lerp(lo, hi, s);
-    let mut last = INFINITY;
-    loop {
-        let step = (e.curve.length(lo, t) - long) / e.curve.jet(t, 1)[1].norm();
-        if step == 0.0 || !numeric::nears(step.abs(), last) {
-            return t;
-        }
-        last = step.abs();
-        t = (t - step).max(lo).min(hi);
-    }
+pub(crate) fn narrowing(here: [Real; 2], there: [Real; 2], stretch: Real) -> Real {
+    let gone = |(x, y): (Real, Real)| if y > x { HALF * x / (y - x) * stretch } else { INFINITY };
+    here.into_iter().zip(there).map(gone).fold(INFINITY, Real::min)
 }
 
-/// How far from an edge a bevel of this width meets its faces, over the width: a circle that touches two faces does so far
-/// off where there is little between them.
-fn spread(near: &Near, e: usize, w: Width) -> Real {
+pub(crate) fn spread(near: &Near, e: usize, w: Width) -> Real {
     let (Width::Radius(_), [a, b]) = (w, &near.users[e][..]) else { return ONE };
     let edge = &near.parts.edges[e];
     let at = |t: Real| {
@@ -603,7 +579,6 @@ impl Section {
     }
 }
 
-/// The control points of a section from one face to the other, in the plane square to `d`.
 fn across(s: Section, walls: &[Wall; 2], [a, b]: [V3; 2], d: V3) -> Option<Vec<H>> {
     let flat = |w: &Wall, p: V3| {
         let n = w.surface.normal(w.surface.invert(p, None)) * w.up;
@@ -625,13 +600,10 @@ fn across(s: Section, walls: &[Wall; 2], [a, b]: [V3; 2], d: V3) -> Option<Vec<H
     })
 }
 
-/// The surface that a section sweeps along an edge as it changes: exactly where it keeps to straight lines or is turned about
-/// an axis.
-fn carried(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &dyn Fn() -> Vec<Real>, shape: &dyn Fn(Real) -> Vec<H>) -> Surface {
+pub(crate) fn carried(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &dyn Fn() -> Vec<Real>, (degree, over): (usize, Vec<Real>), shape: &dyn Fn(Real) -> Vec<H>) -> Surface {
     let [lo, hi] = range;
     let (first, last) = (shape(lo), shape(hi));
     let n = first.len();
-    // Where the control points and weights are those that `is` has, so is the surface.
     let goes = |is: &dyn Fn(Real, usize) -> H| {
         let wide = near.bounds.diagonal();
         (0..n).all(|i| {
@@ -645,21 +617,19 @@ fn carried(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &dyn Fn(
         let k = (t - lo) / (hi - lo);
         [0, 1, 2, 3].map(|j| first[i][j] + (last[i][j] - first[i][j]) * k)
     };
-    let over = clamped(&[ZERO, ONE], n - 1, 0);
     if goes(&steady) {
         let points = first.iter().chain(&last).copied().collect();
-        return Surface::spline(BSurface { degree: [1, n - 1], size: [2, n], knots: [vec![lo, lo, hi, hi], over], points });
+        return Surface::spline(BSurface { degree: [1, degree], size: [2, n], knots: [vec![lo, lo, hi, hi], over], points });
     }
     if let Curve::Circle { f, .. } = c {
         let turned = |t: Real, i: usize| nurbs::lift(Affine::turn(f.o, f.z, t - lo).point(nurbs::drop(first[i])), first[i][3]);
         if goes(&turned) {
-            return Surface::spline(revolved(&BCurve::bezier(first), f, 0.0, hi - lo));
+            return Surface::spline(revolved(&BCurve { degree, knots: over, points: first }, f, 0.0, hi - lo));
         }
     }
-    Surface::spline(fit_rows(DEGREE, knots(), (n - 1, &over), ring, near.tol.fit, shape))
+    Surface::spline(fit_rows(DEGREE, knots(), (degree, &over), ring, near.tol.fit, shape))
 }
 
-/// The surface of the lines between two rails.
 fn strung(near: &Near, rails: &[Rail; 2], range: [Real; 2]) -> Made<Surface> {
     let merge = near.tol.merge;
     match rails {

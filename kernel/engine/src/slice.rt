@@ -50,8 +50,8 @@ pub fn slice(body: &Body, plane: &Frame) -> Made<Slice> {
     let (mut regions, mut kept) = (Vec::new(), Vec::new());
     for loops in split(f, &a.pieces, &a.points, tol.merge)? {
         let region = Region::new(&f.region.surface, f.region.flip, paths(&loops, &a.pieces));
-        let (q, p) = fair(&a, i, &region, tol.merge)?;
-        let Some([front, back]) = solid.sides(p, region.surface.normal(q)) else {
+        let (q, p, _) = fair(&a, i, &region, tol.merge)?;
+        let Some([front, back]) = solid.sides(p, region.surface.normal(q), &solid.touching(p)) else {
             return Err(Refusal::Failed(format!("what is solid about {} cannot be told", brep::place(p))));
         };
         if front || back {

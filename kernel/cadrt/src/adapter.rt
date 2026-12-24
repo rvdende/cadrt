@@ -3,7 +3,7 @@
 #![dialect(Rust)]
 
 use blend::{Bevel, Section, Width};
-use brep::{Body, Made, Parts, Path};
+use brep::{Body, Look, Made, Parts, Path};
 use call::{About, Answer, Ask, Boolean, Edit, Kind, Make, Pair, Piece, Read, Refusal, Reply, Request, Segment, Session, Shaded, Side, P2, P3};
 use draw::{Drawing, Skin};
 use engine::{Place, Solid};
@@ -135,17 +135,9 @@ fn edges(body: &Body, points: &[P3]) -> Result<Vec<usize>, Refusal> {
     points.iter().map(|&p| edge(body, p)).collect()
 }
 
-fn face(body: &Body, p: P3) -> Result<usize, Refusal> {
-    let q = p3(p);
-    let f = body.face_at(q).ok_or_else(|| refusal(Kind::Invalid, "the solid has no face"))?;
-    let region = body.region(f);
-    let foot = region.surface.point(region.surface.invert(q, None));
-    let edge = region.nearest_edge(q).map_or(numeric::INFINITY, |e| e.0);
-    let off = if region.has(foot) == brep::Side::In { foot.dist(q) } else { edge };
-    if !(off <= r(NAMES)) {
-        return Err(refusal(Kind::Invalid, "a point names no face"));
-    }
-    Ok(f)
+fn face(look: &Look, p: P3) -> Result<usize, Refusal> {
+    let (f, off) = look.face_at(p3(p)).ok_or_else(|| refusal(Kind::Invalid, "the solid has no face"))?;
+    if off <= r(NAMES) { Ok(f) } else { Err(refusal(Kind::Invalid, "a point names no face")) }
 }
 
 fn sag(tolerance: f64) -> Result<Real, Refusal> {
@@ -159,6 +151,7 @@ fn drawing(body: &Body, d: &Drawing) -> Answer {
         Shaded { positions: all(&s.places), normals: all(&s.normals), triangles }
     };
     let faces = d.skins.iter().map(shaded).collect();
+    let look = Look::new(body);
     let (mut edges, mut edge_faces, mut edge_turns, mut edge_split, mut seams) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (e, line) in d.lines.iter().enumerate() {
         let Some([lo, hi]) = line.turns else {
@@ -168,26 +161,19 @@ fn drawing(body: &Body, d: &Drawing) -> Answer {
         edges.push(all(&line.places));
         edge_faces.push(line.faces.iter().map(|&f| f as u64).collect());
         edge_turns.push(Some([numeric::plain(lo), numeric::plain(hi)]));
-        edge_split.push(split(body, e));
+        edge_split.push(look.split(e));
     }
     Answer::Drawing { faces, edges, edge_faces, edge_turns, edge_split, seams }
 }
 
-fn split(body: &Body, edge: usize) -> bool {
-    let [f, g] = body.sides()[edge];
-    let (a, b) = (&body.faces()[f], &body.faces()[g]);
-    let at = body.edges()[edge].mid_point();
-    let tol = body.tol();
-    f != g && a.surface.same(&b.surface, at, body.bounds().diagonal(), tol.merge) == Some(a.flip == b.flip)
-}
-
 fn faces(body: &Body, points: &[P3]) -> Result<Vec<usize>, Refusal> {
+    let look = Look::new(body);
     let mut named = vec![false; body.faces().len()];
     for &p in points {
-        named[face(body, p)?] = true;
+        named[face(&look, p)?] = true;
     }
-    let sides = body.sides();
-    let joins: Vec<usize> = (0..body.edges().len()).filter(|&e| split(body, e)).collect();
+    let sides = &look.sides;
+    let joins: Vec<usize> = (0..body.edges().len()).filter(|&e| look.split(e)).collect();
     let mut grew = true;
     while grew {
         grew = false;
@@ -203,15 +189,11 @@ fn faces(body: &Body, points: &[P3]) -> Result<Vec<usize>, Refusal> {
     Ok((0..named.len()).filter(|&f| named[f]).collect())
 }
 
-fn chamfers(body: &Body, edges: &[usize], widths: &[(Real, Real)], first: Option<usize>, section: Section) -> Result<Body, Refusal> {
+fn chamfers(body: &Body, edges: &[usize], widths: &[(Real, Real)], first: &[usize], section: Section) -> Result<Body, Refusal> {
     let sides = body.sides();
     let mut bevels = Vec::new();
     for (i, &e) in edges.iter().enumerate() {
-        let side = match first {
-            Some(f) if sides[e].contains(&f) => f,
-            Some(_) => return Err(refusal(Kind::Invalid, "the face named is not one that meets at the edge")),
-            None => sides[e][0],
-        };
+        let side = sides[e].iter().find(|f| first.contains(f)).or(first.first()).copied().unwrap_or(sides[e][0]);
         let (a, b) = widths[i.min(widths.len() - 1)];
         bevels.push(Bevel { section, ..Bevel::flat(e, side, [Width::Both(a, b); 2]) });
     }
@@ -227,7 +209,6 @@ fn heading(d: P3) -> Result<V3, Refusal> {
     if d.norm() > ZERO { Ok(d) } else { Err(refusal(Kind::Invalid, "a direction of no length")) }
 }
 
-/// The protocol's plane of a view along `d` (doc/api.md, project).
 fn sight(d: P3) -> Result<Frame, Refusal> {
     let d = heading(d)?;
     let across = d.cross(V3::Z);
@@ -319,56 +300,39 @@ fn slab(f: &Frame, size: P2, knots: [&[f64]; 2], heights: &[Vec<f64>]) -> Result
     ours(sheet::sewn(&sheets))
 }
 
-fn outward(body: &Body, face: usize, p: V3) -> V3 {
-    let r = body.region(face);
-    let n = r.surface.normal(r.surface.invert(p, None));
-    if r.flip { -n } else { n }
-}
-
-fn pointed(body: &Body, face: usize, p: V3) -> bool {
-    let s = &body.region(face).surface;
+fn pointed(s: &Surface, p: V3) -> bool {
     matches!(s, Surface::Cone { .. } | Surface::Torus { .. }) && s.singularities().iter().any(|q| q.dist(p) <= r(NAMES))
 }
 
-fn faces_at(body: &Body, q: V3) -> Vec<usize> {
-    let near = body.tol().merge;
-    (0..body.faces().len())
-        .filter(|&f| body.region(f).touches(q, near))
-        .collect()
-}
-
-fn face_there(body: &Body, p: V3) -> Option<(usize, V3)> {
-    let (q, _) = body.nearest(p)?;
-    let faces = faces_at(body, q);
-    let first = *faces.first()?;
-    let n = outward(body, first, q);
-    let bent = |f: usize| {
-        let s = &body.faces()[f].surface;
-        let c = s.curvature(s.invert(q, None));
-        c.most.abs().max(c.least.abs())
-    };
-    let tight = faces.iter().map(|&f| bent(f)).fold(ONE / body.bounds().diagonal(), Real::max);
-    let smooth = faces.iter().all(|&f| !pointed(body, f, q) && (outward(body, f, q) - n).norm() <= body.tol().merge * tight);
+fn face_there(look: &Look, p: V3) -> Option<(usize, V3)> {
+    let q = look.nearest(p)?;
+    let of = |f: usize| &look.body.faces()[f];
+    let tilt = |f: usize| of(f).surface.tilt(of(f).surface.invert(q, None), look.tol.merge);
+    let faces: Vec<(usize, Real)> = look.faces_at(q).into_iter().map(|f| (f, tilt(f))).collect();
+    let &(first, least) = faces.iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
+    let n = of(first).normal(q);
+    let least = least + look.tol.merge / look.bounds.diagonal();
+    let smooth = faces.iter().all(|&(f, tilt)| !pointed(&of(f).surface, q) && (of(f).normal(q) - n).norm() <= least + tilt);
     smooth.then_some((first, q))
 }
 
-fn normal(body: &Body, p: V3) -> Option<P3> {
-    let (face, q) = face_there(body, p)?;
-    (q.dist(p) <= r(NAMES)).then(|| back(outward(body, face, q)))
+fn normal(look: &Look, p: V3) -> Option<P3> {
+    let (face, q) = face_there(look, p)?;
+    (q.dist(p) <= r(NAMES)).then(|| back(look.body.faces()[face].normal(q)))
 }
 
-fn curvature(body: &Body, p: V3) -> Option<P2> {
-    let (face, q) = face_there(body, p)?;
-    let region = body.region(face);
-    let c = region.surface.curvature(region.surface.invert(q, None));
-    let [most, least] = if region.flip { [-c.least, -c.most] } else { [c.most, c.least] };
+fn curvature(look: &Look, p: V3) -> Option<P2> {
+    let (face, q) = face_there(look, p)?;
+    let face = &look.body.faces()[face];
+    let c = face.surface.curvature(face.surface.invert(q, None));
+    let [most, least] = if face.flip { [-c.least, -c.most] } else { [c.most, c.least] };
     Some([numeric::plain(most), numeric::plain(least)])
 }
 
-fn closest(body: &Body, solid: &Solid, p: V3) -> Result<P3, Refusal> {
+fn closest(look: &Look, solid: &Solid, p: V3) -> Result<P3, Refusal> {
     match solid.place(p) {
         Some(Place::In) | Some(Place::On(_)) => Ok(back(p)),
-        Some(Place::Out) => body.nearest(p).map(|(q, _)| back(q)).ok_or_else(|| refusal(Kind::Failed, "the solid has no boundary")),
+        Some(Place::Out) => look.nearest(p).map(back).ok_or_else(|| refusal(Kind::Failed, "the solid has no boundary")),
         None => Err(refusal(Kind::Failed, "a point that cannot be placed")),
     }
 }
@@ -379,7 +343,7 @@ impl call::Kernel for Cadrt {
     fn about(&self) -> About {
         let names = [
             "box", "cylinder", "sphere", "torus", "cone", "extrude", "revolve", "screw", "union", "intersection", "difference",
-            "union_all", "difference_all", "fillet", "fillet_conic", "chamfer", "chamfer_two", "chamfer_distances", "offset",
+            "union_all", "difference_all", "fillet", "fillet_variable", "fillet_conic", "chamfer", "chamfer_two", "chamfer_distances", "offset",
             "offset_faces", "delete_faces", "move_faces", "shell", "draft", "transform", "affine", "volume", "area", "classify",
             "centroid", "inertia", "write_step", "loft", "loft_through", "sweep", "sweep_path", "slab", "thicken", "closest",
             "normal", "curvature", "bounding_box", "split", "section_area", "section", "read_step", "sew", "mesh", "display",
@@ -462,23 +426,24 @@ impl call::Kernel for Cadrt {
     fn edit(&mut self, s: &Body, e: &Edit) -> Result<Body, Refusal> {
         match e {
             Edit::Fillet { edges: points, radius } => ours(blend::fillet(s, &edges(s, points)?, r(*radius), blend::Crossing::RunOn)),
+            Edit::FilletVariable { edge: p, from, r_from, r_to } => ours(blend::vary(s, edge(s, *p)?, p3(*from), [r(*r_from), r(*r_to)])),
             Edit::FilletConic { edges: points, setback, rho } => {
                 let d = r(*setback);
-                chamfers(s, &edges(s, points)?, &[(d, d)], None, Section::Conic(r(*rho)))
+                chamfers(s, &edges(s, points)?, &[(d, d)], &[], Section::Conic(r(*rho)))
             }
             Edit::Chamfer { edges: points, distance } => {
                 let d = r(*distance);
-                chamfers(s, &edges(s, points)?, &[(d, d)], None, Section::Flat)
+                chamfers(s, &edges(s, points)?, &[(d, d)], &[], Section::Flat)
             }
             Edit::ChamferTwo { edge: p, face: q, d1, d2 } => {
-                chamfers(s, &[edge(s, *p)?], &[(r(*d1), r(*d2))], Some(face(s, *q)?), Section::Flat)
+                chamfers(s, &[edge(s, *p)?], &[(r(*d1), r(*d2))], &faces(s, &[*q])?, Section::Flat)
             }
             Edit::ChamferDistances { edges: points, distances } => {
                 if distances.len() != points.len() || points.is_empty() {
                     return Err(refusal(Kind::Invalid, "a distance for each point is wanted"));
                 }
                 let widths: Vec<(Real, Real)> = distances.iter().map(|&d| (r(d), r(d))).collect();
-                chamfers(s, &edges(s, points)?, &widths, None, Section::Flat)
+                chamfers(s, &edges(s, points)?, &widths, &[], Section::Flat)
             }
             Edit::Offset { distance } => {
                 let d = r(*distance);
@@ -503,7 +468,7 @@ impl call::Kernel for Cadrt {
             Edit::Transform { matrix } | Edit::Affine { matrix } => Ok(s.moved(&motion(matrix))),
             Edit::Thicken { faces: points, thickness } => {
                 let t = r(*thickness);
-                ours(skin::thicken(&s.parts(&faces(s, points)?), t.max(ZERO), (-t).max(ZERO), false))
+                ours(skin::thicken(&s.parts(&faces(s, points)?), t.max(ZERO), (-t).max(ZERO), true))
             }
             _ => unsupported("this change of a solid"),
         }
@@ -571,11 +536,18 @@ impl call::Kernel for Cadrt {
                 let line = |p: &Path| p.sample(sag).into_iter().map(|t| back(p.curve.point(t))).collect();
                 Ok(Answer::Polylines(cut.rims.iter().map(line).collect()))
             }
-            Ask::Normal { points } => Ok(Answer::Normals(points.iter().map(|&p| normal(s, p3(p))).collect())),
-            Ask::Curvature { points } => Ok(Answer::Curvatures(points.iter().map(|&p| curvature(s, p3(p))).collect())),
+            Ask::Normal { points } => {
+                let look = Look::new(s);
+                Ok(Answer::Normals(points.iter().map(|&p| normal(&look, p3(p))).collect()))
+            }
+            Ask::Curvature { points } => {
+                let look = Look::new(s);
+                Ok(Answer::Curvatures(points.iter().map(|&p| curvature(&look, p3(p))).collect()))
+            }
             Ask::Closest { points } => {
-                let solid = Solid::new(s, s.tol());
-                Ok(Answer::Points(points.iter().map(|&p| closest(s, &solid, p3(p))).collect::<Result<Vec<P3>, Refusal>>()?))
+                let look = Look::new(s);
+                let solid = Solid::new(s, look.tol);
+                Ok(Answer::Points(points.iter().map(|&p| closest(&look, &solid, p3(p))).collect::<Result<Vec<P3>, Refusal>>()?))
             }
             Ask::Mesh { tolerance } => {
                 let mesh = ours(ours(draw::draw(s, sag(*tolerance)?))?.mesh())?;

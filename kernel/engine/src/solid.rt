@@ -6,7 +6,7 @@ use numeric::{Elementary, HALF, ONE, Real, ZERO, real};
 use brep::{Body, Region, Side};
 use geom::{Bounds, V3};
 use meet::{hits, Field, Search};
-use numeric::Tol;
+use numeric::tol::{noise, Tol};
 use shape::Curve;
 
 #[derive(Drop)]
@@ -57,28 +57,20 @@ impl Solid {
         }
     }
 
-    /// Whether the faces turn their backs on what they close, and not on all the rest. Nothing if that cannot be told.
     pub fn bounded(&self) -> Option<bool> {
         let around = self.bounds.grow(self.bounds.diagonal());
-        around.corners().iter().find_map(|&p| self.inner.iter().find_map(|&q| self.look(p, q)?)).map(|inside| !inside)
+        around.corners().iter().find_map(|&p| self.inner.iter().find_map(|&q| self.look(p, q, ZERO)?)).map(|inside| !inside)
     }
 
-    /// Whether a point that is on no face is inside.
-    ///
-    /// We go from it toward the inside of a face. The first face met on the way tells: we are inside if we leave through
-    /// it. Where it is met at an edge or at a slant too slight to judge, another face is tried. Where
-    /// none will do there is no answer.
     pub fn holds(&self, p: V3) -> Option<bool> {
         if !self.bounds.has(p) {
             return Some(false);
         }
-        // On the way to a face something must be met. On the way out of the solid's box there may be nothing.
-        let faces = self.inner.iter().find_map(|&q| self.look(p, q)?);
-        faces.or_else(|| self.boxes.iter().flat_map(|b| b.corners()).find_map(|q| self.look(p, q).map(|x| x.unwrap_or(false))))
+        let faces = self.inner.iter().find_map(|&q| self.look(p, q, ZERO)?);
+        faces.or_else(|| self.boxes.iter().flat_map(|b| b.corners()).find_map(|q| self.look(p, q, ZERO).map(|x| x.unwrap_or(false))))
     }
 
-    /// What the first face met on the way from `p` to `q` and on tells, if any is met. Nothing if it cannot tell.
-    fn look(&self, p: V3, q: V3) -> Option<Option<bool>> {
+    fn look(&self, p: V3, q: V3, past: Real) -> Option<Option<bool>> {
         let merge = self.search.tol.merge;
         let d = (q - p).unit();
         if !d.is_finite() {
@@ -106,7 +98,7 @@ impl Solid {
                     continue;
                 }
                 let slope = self.normal(i, x).dot(d);
-                if t * slope.abs() <= merge {
+                if t * slope.abs() <= past {
                     continue;
                 }
                 let clear = !edge && slope.abs() * far > merge;
@@ -119,7 +111,6 @@ impl Solid {
         }
     }
 
-    /// How far along a ray, from nearest to farthest, it meets the faces, and where a stretch along one starts and ends.
     pub fn met(&self, o: V3, d: V3) -> Vec<Real> {
         let far = self.bounds.join(&Bounds::of(&[o])).diagonal();
         let line = Curve::Line { o, d };
@@ -136,7 +127,6 @@ impl Solid {
         out
     }
 
-    /// Whether a ray passes through what is inside, and not only along faces.
     pub fn hides(&self, p: V3, d: V3) -> Option<bool> {
         let mut from = ZERO;
         for t in self.met(p, d) {
@@ -150,9 +140,6 @@ impl Solid {
         Some(false)
     }
 
-    /// Whether going from a point of the boundary along `d`, which is along none of the faces there, leads inside. In a face,
-    /// or at an edge whose faces agree, their normals tell; elsewhere the next face on the way does, by being met from
-    /// within. Nothing if that is met where it cannot tell.
     pub fn enters(&self, p: V3, d: V3) -> Option<bool> {
         let on = self.touching(p);
         let into = |i: &usize| self.normal(*i, p).dot(d) < 0.0;
@@ -161,21 +148,41 @@ impl Solid {
                 return Some(into(&first));
             }
         }
-        self.look(p, p + d).map(|x| x.unwrap_or(false))
+        self.look(p, p + d, self.search.tol.merge).map(|x| x.unwrap_or(false))
     }
 
-    /// Whether the solid is in front of and behind a point, along `n`.
-    pub fn sides(&self, p: V3, n: V3) -> Option<[bool; 2]> {
-        let mut out = [false, false];
-        let on = self.touching(p);
-        if on.is_empty() {
+    pub fn sides(&self, p: V3, n: V3, on: &[usize]) -> Option<[bool; 2]> {
+        if let [_, ..] = on {
+            let mut out = [false, false];
+            for &i in on {
+                out[if self.normal(i, p).dot(n) > 0.0 { 1 } else { 0 }] = true;
+            }
+            return Some(out);
+        }
+        let near = self.touching(p);
+        if near.is_empty() {
             return self.holds(p).map(|inside| [inside, inside]);
         }
-        for i in on {
-            let along = self.normal(i, p).dot(n) > 0.0;
-            out[if along { 1 } else { 0 }] = true;
+        match self.beside(p, &near) {
+            Some(inside) => Some([inside, inside]),
+            None => self.sides(p, n, &near),
         }
-        Some(out)
+    }
+
+    fn beside(&self, p: V3, near: &[usize]) -> Option<bool> {
+        let feet: Vec<(Real, V3, V3)> = near
+            .iter()
+            .filter_map(|&i| {
+                let r = &self.regions[i];
+                let foot = r.surface.point(r.surface.invert(p, None));
+                let (x, share) = if r.has(foot) == Side::In { (foot, shape::TURN) } else { r.rim(p)? };
+                Some((p.dist(x), x, self.normal(i, x) * share))
+            })
+            .collect();
+        let size = noise(self.bounds.reach());
+        let nearest = feet.iter().min_by(|a, b| a.0.total_cmp(&b.0)).filter(|f| f.0 > size)?;
+        let out = feet.iter().filter(|f| f.1.dist(nearest.1) <= size).fold(V3::ZERO, |n, f| n + f.2);
+        Some((p - nearest.1).dot(out) < 0.0)
     }
 }
 
@@ -207,5 +214,34 @@ mod tests {
         }
         assert!(seen[0] > 20 && seen[1] > 20);
         assert!(matches!(t.place(f.point(4.0, 0.0, 0.0)), Some(Place::On(_))));
+    }
+
+    #[test]
+    fn sides_within_a_hair() {
+        let corners = [(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (1.0, 1.0), (1.0, 3.0), (0.0, 3.0)].map(|(x, y)| geom::v2(Real::new(x), Real::new(y)));
+        let step = make::extrude(&make::Wire::on(&Frame::WORLD, vec![make::polygon(&corners)]).unwrap(), V3::Z * 2.0).unwrap();
+        let s = Solid::new(&step, step.tol());
+        let within = |p: V3| {
+            let low = p.x > 0.0 && p.y > 0.0 && p.z > 0.0 && p.z < 2.0;
+            low && (p.x < 4.0 && p.y < 1.0 || p.x < 1.0 && p.y < 3.0)
+        };
+        let mut places: Vec<V3> = step.vertices().to_vec();
+        places.extend(step.edges().iter().map(|e| e.at(HALF * (e.range[0] + e.range[1]))));
+        places.extend((0..step.faces().len()).map(|i| step.region(i)).map(|r| r.surface.point(r.inner())));
+        let mut seen = [0, 0];
+        for (i, &x) in places.iter().enumerate() {
+            for k in 0..24 {
+                let part = |by: Real| {
+                    let t = real(24 * i + k) * by;
+                    let t = t - t.trunc() - 0.5;
+                    t + Real::new(if t < 0.0 { -0.2 } else { 0.2 })
+                };
+                let p = x + v3(part(0.754_877_666), part(0.569_840_291), part(0.437_016_024)) * Real::new(0.5).powi(20 + (k % 18) as i32);
+                let inside = within(p);
+                assert!(s.sides(p, V3::X, &[]) == Some([inside, inside]), "{i} {k}");
+                seen[inside as usize] += 1;
+            }
+        }
+        assert!(seen[0] > 200 && seen[1] > 100, "{seen:?}");
     }
 }

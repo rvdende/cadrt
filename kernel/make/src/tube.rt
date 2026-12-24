@@ -11,9 +11,7 @@ use shape::{Curve, Surface};
 #[derive(Drop)]
 pub struct Leg {
     pub rails: Vec<Vec<Option<(Curve, [Real; 2])>>>,
-    /// With each side, whether its normal points into the solid.
     pub sides: Vec<Vec<Option<(Surface, bool)>>>,
-    /// Where it ends, if not where the first leg starts.
     pub last: Option<Vec<Vec<Path>>>,
 }
 
@@ -26,14 +24,12 @@ pub struct Tube {
 }
 
 impl Tube {
-    /// The sides alone.
     pub fn sheet(&self) -> Parts {
         let mut b = Parts::new();
         self.draw(&mut b);
         b
     }
 
-    /// Draws the sides, and gives back the loops of the two ends.
     fn draw(&self, b: &mut Parts) -> [Vec<Vec<Vec<Use>>>; 2] {
         let closed = self.legs[self.legs.len() - 1].last.is_none();
         let round = closed && self.legs.len() == 1;
@@ -127,7 +123,6 @@ impl Tube {
     }
 }
 
-/// Where the rails of a loop start, or those of an open chain, which has one more of them than it has stretches.
 pub fn starts(l: &[Path], rails: usize) -> Vec<V3> {
     let mut out: Vec<V3> = l.iter().map(|p| p.from()).collect();
     if rails > l.len() {
@@ -136,8 +131,6 @@ pub fn starts(l: &[Path], rails: usize) -> Vec<V3> {
     out
 }
 
-/// Whether the normal of the side that a stretch of a region's border sweeps points into the solid, where the stretch's
-/// middle sets out along `go`.
 pub fn outward(p: &Path, s: &Surface, go: V3) -> bool {
     let x = p.middle();
     s.normal(s.invert(x, None)).dot(p.heading(HALF * (p.range[0] + p.range[1])).cross(go)) < 0.0
