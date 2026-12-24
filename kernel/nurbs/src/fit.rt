@@ -2,8 +2,10 @@
 
 #![dialect(Rust)]
 
-use numeric::{EPSILON, Elementary, HALF, ONE, PART, Real, TWO, ZERO, lerp, real};
-use crate::basis::{basis, clamped, greville, span, ANY, DEGREE};
+use numeric::{Elementary, HALF, ONE, PART, Real, TWO, Tol, ZERO, lerp, real};
+use geom::{v3, V3};
+use crate::basis::{basis, clamped, greville, span, ANY};
+use crate::curve::project;
 use crate::{mix, BCurve, BSurface, H};
 
 pub type Section = [Vec<H>; 3];
@@ -194,62 +196,90 @@ pub fn through(degree: usize, at: &[Real], values: Vec<H>) -> BCurve {
     BCurve { degree, knots, points }
 }
 
-pub fn fit_values(degree: usize, knots: Vec<Real>, closed: bool, tol: Real, f: &dyn Fn(Real) -> H) -> BCurve {
-    let mut all = fit_all(degree, knots, closed, tol, 1, &|_, x| f(x));
-    all.remove(0)
+fn misses(all: &[BCurve], row: &[H], u: Real, loose: Real) -> Vec<(V3, Real)> {
+    let wide = row.iter().map(|&h| crate::drop(h).dist(crate::drop(row[0]))).fold(ZERO, Real::max);
+    let off: Vec<[(V3, Real); 2]> = all
+        .iter()
+        .zip(row)
+        .map(|(c, &h)| {
+            let g = c.homogeneous(u, 1);
+            let j = project(&g, 1);
+            [(crate::drop(h) - j[0], (ONE - g[0][3] / h[3]) * wide), (j[1], g[1][3] / h[3] * wide)]
+        })
+        .collect();
+    let dot = |a: (V3, Real), b: (V3, Real)| a.0.dot(b.0) + a.1 * b.1;
+    let sum = |k: usize| off.iter().fold(ZERO, |s, o| s + dot(o[k], o[1]));
+    let by = (sum(0) / sum(1)).max(-loose).min(loose);
+    off.iter().map(|[d, v]| (d.0 - v.0 * by, d.1 - v.1 * by)).collect()
 }
 
-pub fn fit_all(degree: usize, mut knots: Vec<Real>, closed: bool, tol: Real, count: usize, f: &dyn Fn(usize, Real) -> H) -> Vec<BCurve> {
-    loop {
-        let mut all = Vec::with_capacity(count);
-        for i in 0..count {
-            let mut c = interpolate(degree, &knots, &|x| f(i, x));
-            if closed {
-                seal(&mut c.points, &knots, degree);
-            }
-            all.push(c);
-        }
-        let mut bad = between(&greville(&knots, degree));
-        bad.retain(|&x| all.iter().enumerate().any(|(i, c)| crate::drop(c.homogeneous(x, 0)[0]).dist(crate::drop(f(i, x))) > tol));
-        match halved(&knots, &bad) {
-            Some(more) => knots = more,
-            None => return all,
+fn strays(degree: usize, knots: &[Real], tol: Tol, loose: &dyn Fn(Real) -> Real, off: &dyn Fn(Real, Real) -> Vec<(V3, Real)>) -> Option<Vec<Real>> {
+    let at = greville(knots, degree);
+    let most = |off: &[(V3, Real)]| off.iter().map(|d| d.0.norm().max(d.1.abs())).fold(ZERO, Real::max);
+    let beside = |u: Real| off(u, (u + loose(u)).min(at[at.len() - 1]));
+    let mut bad: Vec<(Real, Real)> = Vec::new();
+    let mut shaken = ZERO;
+    for u in between(&at) {
+        let here = off(u, u);
+        if most(&here) > tol.fit {
+            let apart: Vec<(V3, Real)> = here.iter().zip(&beside(u)).map(|(a, b)| (a.0 - b.0, a.1 - b.1)).collect();
+            shaken = shaken.max(most(&apart));
+            bad.push((u, most(&here)));
         }
     }
+    let worst = bad.iter().fold(ZERO, |a, b| a.max(b.1));
+    if shaken * TWO.powi(degree as i32 + 1) > worst {
+        let nodes: Vec<Vec<(V3, Real)>> = at.iter().map(|&u| beside(u)).collect();
+        let carried = |j: usize| {
+            let column = nodes.iter().map(|n| [n[j].0.x, n[j].0.y, n[j].0.z, n[j].1]).collect();
+            most(&solve(degree, knots, &at, column).into_iter().map(|[x, y, z, w]| (v3(x, y, z), w)).collect::<Vec<(V3, Real)>>())
+        };
+        let known = shaken + (0..nodes[0].len()).map(carried).fold(ZERO, Real::max);
+        bad.retain(|x| x.1 > known);
+        if bad.is_empty() && worst > tol.merge {
+            return None;
+        }
+    }
+    Some(bad.into_iter().map(|x| x.0).collect())
 }
 
-pub fn fit_rows(degree: usize, mut knots: Vec<Real>, across: (usize, &[Real]), closed: bool, tol: Real, f: &dyn Fn(Real) -> Vec<H>) -> BSurface {
+pub fn fit_values(degree: usize, knots: Vec<Real>, closed: bool, tol: Tol, loose: &dyn Fn(Real) -> Real, f: &dyn Fn(Real) -> H) -> Option<BCurve> {
+    fit_all(degree, knots, closed, tol, loose, &|x| vec![f(x)]).map(|mut all| all.remove(0))
+}
+
+pub fn fit_all(degree: usize, mut knots: Vec<Real>, closed: bool, tol: Tol, loose: &dyn Fn(Real) -> Real, f: &dyn Fn(Real) -> Vec<H>) -> Option<Vec<BCurve>> {
     loop {
         let at = greville(&knots, degree);
         let rows: Vec<Vec<H>> = at.iter().map(|&u| f(u)).collect();
-        let columns: Vec<BCurve> = (0..rows[0].len())
-            .map(|j| {
-                let mut points = solve(degree, &knots, &at, rows.iter().map(|r| r[j]).collect());
-                if closed {
-                    seal(&mut points, &knots, degree);
-                }
-                BCurve { degree, knots: knots.clone(), points }
-            })
-            .collect();
-        let strays = |u: Real| {
-            let is = f(u);
-            // A control point moves the surface by no more than it strays, and a weight by what it strays of the row's width.
-            let wide = is.iter().map(|h| crate::drop(*h).dist(crate::drop(is[0]))).fold(ZERO, Real::max);
-            columns.iter().zip(&is).any(|(c, h)| {
-                let g = c.homogeneous(u, 0)[0];
-                crate::drop(g).dist(crate::drop(*h)).max((g[3] / h[3] - 1.0).abs() * wide) > tol
-            })
-        };
-        let mut more = between(&at);
-        more.retain(|&u| strays(u));
-        match halved(&knots, &more) {
-            Some(next) => knots = next,
-            None => {
-                let points = (0..at.len()).flat_map(|i| columns.iter().map(|c| c.points[i]).collect::<Vec<H>>()).collect();
-                return BSurface { degree: [degree, across.0], size: [at.len(), columns.len()], knots: [knots, across.1.to_vec()], points };
+        let column = |j: usize| {
+            let mut points = solve(degree, &knots, &at, rows.iter().map(|r| r[j]).collect());
+            if closed {
+                seal(&mut points, &knots, degree);
             }
+            BCurve { degree, knots: knots.clone(), points }
+        };
+        let all: Vec<BCurve> = (0..rows[0].len()).map(column).collect();
+        let bad = strays(degree, &knots, tol, loose, &|u, x| misses(&all, &f(x), x, loose(u)))?;
+        match halved(&knots, &bad) {
+            Some(more) => knots = more,
+            None => return Some(all),
         }
     }
+}
+
+pub fn fit_rows(
+    degree: usize,
+    knots: Vec<Real>,
+    across: (usize, &[Real]),
+    closed: bool,
+    tol: Tol,
+    loose: &dyn Fn(Real) -> Real,
+    f: &dyn Fn(Real) -> Vec<H>,
+) -> Option<BSurface> {
+    let all = fit_all(degree, knots, closed, tol, loose, f)?;
+    let size = [all[0].points.len(), all.len()];
+    let points = (0..size[0]).flat_map(|i| all.iter().map(|c| c.points[i]).collect::<Vec<H>>()).collect();
+    Some(BSurface { degree: [degree, across.0], size, knots: [all[0].knots.clone(), across.1.to_vec()], points })
 }
 
 pub fn fit_surface(
@@ -271,7 +301,6 @@ pub fn fit_surface(
                 c
             })
         };
-        // Closing the rows of one way moves them off what they are fitted to, which would look like a fault of the other.
         let [s, t] = [0, 1].map(|way| sealed(&open, way));
         let at = [greville(&knots[0], degree[0]), greville(&knots[1], degree[1])];
         let strays = |s: &BSurface, u: Real, v: Real| s.point(u, v).dist(crate::drop(f(u, v))) > tol;
@@ -295,7 +324,6 @@ pub fn fit_surface(
 mod tests {
     use super::*;
     use crate::{drop, lift};
-    use geom::{v3, V3};
 
     fn wiggle() -> BCurve {
         let points: Vec<H> = [(ZERO, ZERO, ONE), (ONE, TWO, Real::new(0.7)), (Real::new(3.0), -ONE, TWO), (Real::new(4.0), ONE, ONE), (Real::new(6.0), ZERO, Real::new(1.5))]
@@ -362,6 +390,24 @@ mod tests {
                 assert!(a.point(t).dist(x.point(t)) < 1e-12 && b.point(t).dist(y.point(t)) < 1e-12);
             }
         }
+    }
+
+    #[test]
+    fn fits_no_closer_than_the_function_is_known() {
+        let tol = Tol::of(10.0, 10.0);
+        let made = |off: Real| {
+            let f = |t: Real| lift(v3(t.cos() * 5.0, t.sin() * 5.0, off * (t * 1e11).sin()), 1.0);
+            fit_values(5, crate::basis::clamped(&[ZERO, TWO, Real::new(4.0)], 5, 1), false, tol, &|_| Real::new(1e-9), &f)
+        };
+        for (off, within) in [(ZERO, tol.fit), (tol.fit * 0.5, tol.fit * 3.0), (tol.fit, tol.fit * 5.0), (tol.fit * 3.0, tol.merge)] {
+            let c = made(off).unwrap();
+            assert!(c.points.len() < 100, "{off} {}", c.points.len());
+            for i in 0..1000 {
+                let t = real::<i32>(i) * 0.004;
+                assert!(c.point(t).dist(v3(t.cos() * 5.0, t.sin() * 5.0, 0.0)) < within, "{off} {t}");
+            }
+        }
+        assert!(made(tol.merge).is_none() && made(tol.merge * 3.0).is_none());
     }
 
     #[test]

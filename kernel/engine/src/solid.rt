@@ -179,7 +179,7 @@ impl Solid {
                 Some((p.dist(x), x, self.normal(i, x) * share))
             })
             .collect();
-        let size = noise(self.bounds.reach());
+        let size = noise(near.iter().map(|&i| self.regions[i].surface.reach(&self.bounds)).fold(ZERO, Real::max));
         let nearest = feet.iter().min_by(|a, b| a.0.total_cmp(&b.0)).filter(|f| f.0 > size)?;
         let out = feet.iter().filter(|f| f.1.dist(nearest.1) <= size).fold(V3::ZERO, |n, f| n + f.2);
         Some((p - nearest.1).dot(out) < 0.0)

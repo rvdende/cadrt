@@ -2,13 +2,13 @@
 
 #![dialect(Rust)]
 
-use crate::engine::{half, holds, made, on, skew};
+use crate::engine::{half, holds, made, on, scattered, skew, tumbled};
 use ::blend::{bevel, fillet, vary, Bevel, Crossing, Width};
-use brep::{Body, Look};
+use brep::{Body, Look, Path, Refusal};
 use measure::mass;
-use engine::{cut, join, Place, Solid};
+use engine::{common, cut, join, Place, Solid};
 use geom::{v2, v3, Frame, V3};
-use make::{ball, block, cone, cylinder, elliptic, extrude, polygon};
+use make::{arc, ball, block, cone, cylinder, elliptic, extrude, line, polygon, spline};
 use numeric::{lerp, real, Elementary, HALF, ONE, PI, Real, TWO, ZERO};
 
 const SMOOTH: Real = Real::new(1e-6);
@@ -24,9 +24,10 @@ fn picked(b: &Body, good: &dyn Fn(V3) -> bool) -> Vec<usize> {
 
 #[test]
 fn a_bent_bar_with_every_edge_that_stands_out() {
-    let f = skew();
-    for [a, b, c, d, h, r] in [[9.0, 3.0, 3.0, 10.0, 5.0, 1.0], [7.0, 4.0, 3.0, 9.0, 3.5, 1.25]] {
-        let [a, b, c, d, h, r] = [a, b, c, d, h, r].map(|x: f64| Real::new(x));
+    let sizes = [[8.0, 3.0, 3.0, 10.0, 5.0, 1.0], [7.0, 4.0, 3.0, 9.0, 3.5, 1.25], [8.07, 2.34, 2.34, 6.44, 7.33, 0.32]];
+    for k in 0..36 {
+        let f = tumbled(k / 3);
+        let [a, b, c, d, h, r] = sizes[k % 3].map(|x: f64| Real::new(x));
         let plan = polygon(&[v2(ZERO, ZERO), v2(a, ZERO), v2(a, b), v2(c, b), v2(c, d), v2(ZERO, d)]);
         let bar = made(extrude(&on(&f, plan), f.z * h));
         let sharp = |p: V3| {
@@ -257,11 +258,6 @@ fn bevels(b: &Body, edges: &[usize], first: &dyn Fn(V3) -> bool, width: Width) -
     edges.iter().map(one).collect()
 }
 
-fn scattered(k: usize, n: f64) -> Real {
-    let x = Real::new(n).sqrt() * real(k);
-    x - x.floor()
-}
-
 #[test]
 fn points_about_a_filled_crease() {
     let (r, h) = (Real::new(30.0), Real::new(50.0));
@@ -358,5 +354,232 @@ fn chamfers_round_rims() {
         let plate = made(cut(&plate, &[&drill]));
         let rim = picked(&plate, &|p| top(p) && f.local(p).x.hypot(f.local(p).y) < 11.0);
         holds(bevel(&plate, &bevels(&plate, &rim, &top, equal), false), (Real::new(1600.0) - PI * a * b) * h - long * d * d / 2.0 - PI * d.powi(3) / 3.0);
+    }
+}
+
+#[test]
+fn blends_that_miss_a_face_all_along() {
+    let f = skew();
+    let (r, h) = (Real::new(5.0), Real::new(3.0));
+    let disc = made(cylinder(&f, r, h));
+    let slab = made(block(&f.at(f.point(-6.0, -6.0, 0.0)), [12.0, 12.0, 2.0]));
+    let band = made(common(&[&made(ball(&f.at(f.point(0.0, 0.0, 1.0)), r)), &slab]));
+    let plate = made(block(&f, [10.0, 20.0, 3.0]));
+    let rounded = |d: Real| PI * (r * r * (h - d) + (r - d).powi(2) * d + (r - d) * PI * d * d / 2.0 + d.powi(3) * 2.0 / 3.0);
+    let bevelled = |d: Real| PI * (r * r * (h - d) + (r * r + r * (r - d) + (r - d).powi(2)) * d / 3.0);
+    let mut slices = Vec::new();
+    for low in [true, false] {
+        let rim = |b: &Body, h: Real| picked(b, &|p| f.local(p).x.hypot(f.local(p).y) < 5.1 && (f.local(p).z - if low { ZERO } else { h }).abs() < 1e-6);
+        let edges = rim(&disc, h);
+        for d in [1.0, 2.9].map(Real::new) {
+            holds(fillet(&disc, &edges, d, Crossing::RunOn), rounded(d));
+            holds(bevel(&disc, &bevels(&disc, &edges, &|_| true, Width::Both(d, d)), false), bevelled(d));
+        }
+        for d in [3.1, 4.0].map(Real::new) {
+            assert!(matches!(fillet(&disc, &edges, d, Crossing::RunOn), Err(Refusal::Invalid(_))));
+            assert!(matches!(bevel(&disc, &bevels(&disc, &edges, &|_| true, Width::Both(d, d)), false), Err(Refusal::Invalid(_))));
+        }
+        let edges = rim(&band, TWO);
+        slices.push(mass(&made(fillet(&band, &edges, 1.2, Crossing::RunOn))).volume);
+        assert!(matches!(fillet(&band, &edges, 2.2, Crossing::RunOn), Err(Refusal::Invalid(_))));
+        let z = if low { ZERO } else { h };
+        let edge = picked(&plate, &|p| p.dist(f.point(ZERO, 10.0, z)) < 1e-6)[0];
+        let vary = |d: Real| vary(&plate, edge, f.point(ZERO, ZERO, z), [ONE, d]);
+        let d = Real::new(2.9);
+        holds(vary(d), Real::new(600.0) - (ONE - PI / 4.0) * 20.0 * (d * d + d + 1.0) / 3.0);
+        assert!(matches!(vary(Real::new(3.1)), Err(Refusal::Invalid(_))));
+    }
+    assert!((slices[0] - slices[1]).abs() < slices[0] * 1e-9);
+}
+
+#[test]
+fn blends_that_miss_a_face_in_part() {
+    let f = skew();
+    let spandrel = |r: Real, wide: Real| {
+        let under = |u: Real| (u * (r * r - u * u).sqrt() + r * r * (u / r).asin()) * HALF;
+        r * wide - under(r) + under(r - wide)
+    };
+    let corner = |d: Real, wide: Real| (d - wide * HALF) * wide;
+    let bar = made(block(&f, [10.0, 10.0, 4.0]));
+    let notched = made(cut(&bar, &[&made(block(&f.at(f.point(4.0, 1.5, -1.0)), [2.0, 20.0, 6.0]))]));
+    let narrow = made(extrude(&on(&f, polygon(&[v2(0.0, 0.0), v2(10.0, 0.0), v2(10.0, 4.0), v2(0.0, 1.0)])), f.z * 6.0));
+    let edge = |b: &Body, z: Real| picked(b, &|p| p.dist(f.point(5.0, ZERO, z)) < 1e-6);
+    for d in [0.5, 2.0, 3.0].map(Real::new) {
+        let gone = |section: &dyn Fn(Real, Real) -> Real| section(d, d) * 8.0 + section(d, d.min(Real::new(1.5))) * 2.0;
+        for z in [ZERO, Real::new(4.0)] {
+            let edges = edge(&notched, z);
+            holds(fillet(&notched, &edges, d, Crossing::RunOn), Real::new(332.0) - gone(&spandrel));
+            holds(bevel(&notched, &bevels(&notched, &edges, &|_| true, Width::Both(d, d)), false), Real::new(332.0) - gone(&corner));
+        }
+    }
+    for d in [1.0, 2.5, 3.9].map(Real::new) {
+        let far = (d - 1.0) / 0.3;
+        let gone = |section: &dyn Fn(Real, Real) -> Real| {
+            numeric::quad::gauss(24).into_iter().map(|(x, w)| section(d, far * x * 0.3 + 1.0) * w * far).fold(section(d, d) * (-far + 10.0), |a, b| a + b)
+        };
+        for z in [ZERO, Real::new(6.0)] {
+            let edges = edge(&narrow, z);
+            holds(fillet(&narrow, &edges, d, Crossing::RunOn), Real::new(150.0) - gone(&spandrel));
+            holds(bevel(&narrow, &bevels(&narrow, &edges, &|_| true, Width::Both(d, d)), false), Real::new(150.0) - gone(&corner));
+        }
+    }
+    for z in [ZERO, Real::new(6.0)] {
+        let edges = edge(&narrow, z);
+        assert!(fillet(&narrow, &edges, 4.5, Crossing::RunOn).is_err());
+        assert!(bevel(&narrow, &bevels(&narrow, &edges, &|_| true, Width::Both(Real::new(4.5), Real::new(4.5))), false).is_err());
+    }
+}
+
+fn topped(b: &Body, f: &Frame, h: Real, r: Real, volume: Real) {
+    let top = picked(b, &|p| (f.local(p).z - h).abs() < 1e-9);
+    holds(fillet(b, &top, r, Crossing::RunOn), volume);
+}
+
+#[test]
+fn rims_over_slight_kinks_between_arcs() {
+    let [a, h, r] = [1.0, 3.0, 0.75].map(Real::new);
+    let (sin, cos) = a.sin_cos();
+    for k in (0..48).chain((1..10).map(|k| k * 48 + 28)) {
+        let f = tumbled(k);
+        let [small, large] = if k % 48 < 24 { [2.0, 6.0] } else { [5.0, 32.7] }.map(Real::new);
+        let (x, y) = ((large - small) * cos, (large - small) * sin);
+        let k = (k % 24) as i32;
+        let wide = small * (ONE + Real::new(0.1).powi(1 + k / 2) * Real::new(if k % 2 == 0 { 0.6 } else { -0.6 }));
+        let half = (small * sin / wide).asin();
+        let arcs = [
+            (v2(x + small * cos - wide * half.cos(), ZERO), wide, -half, half * 2.0),
+            (v2(ZERO, -y), large, a, PI - a * 2.0),
+            (v2(-x, ZERO), small, PI - a, a * 2.0),
+            (v2(ZERO, y), large, PI + a, PI - a * 2.0),
+        ];
+        let (mut area, mut long, mut turn) = (ZERO, ZERO, ZERO);
+        for (o, m, from, sweep) in arcs {
+            let to = from + sweep;
+            area += HALF * m * (m * sweep + o.x * (to.sin() - from.sin()) - o.y * (to.cos() - from.cos()));
+            long += m * sweep;
+            turn += HALF * sweep;
+        }
+        let kink = HALF * (a - half);
+        turn += TWO * if kink > 0.0 { kink.sin() / kink.cos() } else { kink };
+        let bar = made(extrude(&on(&f, arcs.iter().map(|&(o, m, from, sweep)| arc(o, m, from, sweep)).collect()), f.z * h));
+        topped(&bar, &f, h, r, area * h - long * r * r * (ONE - PI / 4.0) + turn * r.powi(3) * (Real::new(5.0) / 3.0 - PI / 2.0));
+    }
+}
+
+#[test]
+fn rims_of_free_form_walls_that_meet_at_sharp_corners() {
+    let f = skew();
+    let [wide, c, h, r] = [5.0, 3.0, 2.0, 0.5].map(Real::new);
+    let from = c.atan2((wide * wide - c * c).sqrt());
+    let sweep = PI - from * 2.0;
+    let free = |y: Real, start: Real, sweep: Real| {
+        let p = arc(v2(ZERO, y), wide, start, sweep);
+        spline(&p.curve.to_spline(p.range[0], p.range[1]))
+    };
+    let prism = |f: &Frame, plan: Vec<Path>| made(extrude(&on(f, plan), f.z * h));
+    let lens = |m: Real| ((c / m).acos() * m * m - (m * m - c * c).sqrt() * c) * 2.0;
+    let mut volume = lens(wide) * (h - r);
+    for (x, w) in numeric::quad::gauss(16) {
+        let cos = (x * PI * HALF).cos();
+        volume += lens(wide - r * (ONE - cos)) * r * cos * w * PI * HALF;
+    }
+    let mut plan = free(-c, from, sweep);
+    plan.extend(free(c, PI + from, sweep));
+    topped(&prism(&f, plan), &f, h, r, volume);
+    for (k, start) in [(4, from + 0.1), (5, PI * HALF), (6, from - 0.1), (7, from + 0.1), (8, from + 0.1)] {
+        let f = tumbled(k);
+        let rings = [prism(&f, free(-c, start, PI * 2.0)), prism(&f, free(c, start + PI, PI * 2.0))];
+        topped(&made(common(&[&rings[0], &rings[1]])), &f, h, r, volume);
+    }
+}
+
+#[test]
+fn rims_rounded_almost_to_the_axis() {
+    let [wide, high] = [10.0, 16.0].map(Real::new);
+    for k in 1..12 {
+        let f = tumbled(k);
+        let left = wide * Real::new(0.1).powi(k as i32);
+        let r = wide - left;
+        let volume = PI * (wide * wide * (high - r) + left * left * r + left * r * r * PI * HALF + r.powi(3) * TWO / 3.0);
+        topped(&made(cylinder(&f, wide, high)), &f, high, r, volume);
+    }
+}
+
+#[test]
+fn rounds_almost_as_wide_as_the_round_they_cross() {
+    let [long, wide, high, a] = [9.0, 7.0, 6.0, 2.0].map(Real::new);
+    let spandrel = ONE - PI / 4.0;
+    for k in 0..12 {
+        let f = tumbled(k);
+        let left = if k == 0 { ZERO } else { a * Real::new(0.1).powi(k as i32) };
+        let b = a - left;
+        let bar = made(block(&f, [long, wide, high]));
+        let volume = long * wide * high - spandrel * a * a * wide;
+        let first = picked(&bar, &|p| (f.local(p).x - long).abs() < SMOOTH && (f.local(p).z - high).abs() < SMOOTH);
+        let bar = made(fillet(&bar, &first, a, Crossing::RunOn));
+        let rest = picked(&bar, &|p| {
+            let q = f.local(p);
+            q.y.abs() < SMOOTH && ((q.z - high).abs() < SMOOTH || (q.x - long).abs() < SMOOTH)
+        });
+        let turn = PI * HALF * (left * spandrel * b * b + b.powi(3) / 6.0);
+        holds(fillet(&bar, &rest, b, Crossing::RunOn), volume - spandrel * b * b * (long + high - a * 2.0) - turn);
+    }
+}
+
+#[test]
+fn rounds_almost_as_wide_as_the_curved_round_they_cross() {
+    let [long, wide, crown, high, a] = [9.0, 1.5, 3.0, 2.5, 0.8].map(Real::new);
+    let side = (crown * crown - wide * wide).sqrt();
+    let from = side.atan2(wide);
+    let plan = |f: &Frame| {
+        let walls = [line(v2(-wide, high + side), v2(-wide, ZERO)), line(v2(-wide, ZERO), v2(wide, ZERO)), line(v2(wide, ZERO), v2(wide, high + side))];
+        on(f, walls.into_iter().chain([arc(v2(ZERO, high), crown, from, PI - from * TWO)]).collect())
+    };
+    let volume = |k: usize, left: Real| {
+        let f = tumbled(k);
+        let bar = made(extrude(&plan(&f), f.z * long));
+        let end = picked(&bar, &|p| (f.local(p).z - long).abs() < SMOOTH && f.local(p).y > high + side + SMOOTH);
+        let bar = made(fillet(&bar, &end, a, Crossing::RunOn));
+        let sides = picked(&bar, &|p| {
+            let q = f.local(p);
+            (q.x.abs() - wide).abs() < SMOOTH && (q.y - high - side).abs() < SMOOTH && q.z > SMOOTH
+        });
+        assert_eq!(sides.len(), 2);
+        fillet(&bar, &sides, a - left, Crossing::RunOn).ok().map(|b| mass(&b).volume)
+    };
+    let places: Vec<Real> = (0..8).map(|i| a * 0.05 * (ONE - (PI * (real(i) + HALF) / 8.0).cos())).collect();
+    let told: Vec<Real> = places.iter().map(|&x| volume(0, x).unwrap()).collect();
+    let right = |x: Real, is: Real| {
+        let part = |i: usize| (0..places.len()).filter(|&j| j != i).map(|j| (x - places[j]) / (places[i] - places[j])).fold(told[i], |a, b| a * b);
+        let should = (0..places.len()).map(part).fold(ZERO, |a, b| a + b);
+        (is - should).abs() < should * 1e-9
+    };
+    for k in 1..11 {
+        let x = a * Real::new(0.1).powi(k as i32 + 1);
+        assert!(volume(k, x).is_some_and(|is| right(x, is)), "{k}");
+    }
+    for k in 0..12 {
+        for x in [4e-8, 2e-8].map(Real::new) {
+            assert!(volume(k, x).is_none_or(|is| right(x, is)), "{k} {x}");
+        }
+    }
+}
+
+#[test]
+fn balls_that_ride_a_closed_free_form_rim() {
+    let [a, h] = [3.0, 2.0].map(Real::new);
+    for (k, [w, r]) in [[0.5, 1.0], [0.25, 0.75], [0.8, 1.0], [0.1, 1.5]].map(|x| x.map(Real::new)).into_iter().enumerate() {
+        let f = tumbled(k);
+        let post = |f: &Frame, r: Real, start: Real| {
+            let round = arc(v2(ZERO, ZERO), r, start, PI * 2.0);
+            made(extrude(&on(f, spline(&round.curve.to_spline(round.range[0], round.range[1]))), f.z * h))
+        };
+        let base = post(&f, a + w, scattered(k + 1, 2.0) * PI);
+        let both = made(join(&[&base, &post(&f.at(f.point(ZERO, ZERO, h)), a, scattered(k + 1, 3.0) * PI)]));
+        let foot = picked(&both, &|p| (f.local(p).z - h).abs() < 1e-6 && f.local(p).x.hypot(f.local(p).y) < a + w * 0.5);
+        let up = (r * r - (w - r) * (w - r)).sqrt();
+        let under = |s: Real| HALF * (s * (r * r - s * s).max(ZERO).sqrt() + r * r * (s / r).asin());
+        let fill = PI * 2.0 * (up * (a * w + w * w * 0.5) - (a + r) * (under(w - r) + PI * r * r * 0.25) + up * up * up / 3.0);
+        holds(fillet(&both, &foot, r, Crossing::RunOn), PI * h * (a * a + (a + w) * (a + w)) + fill);
     }
 }

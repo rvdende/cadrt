@@ -95,18 +95,10 @@ fn lines(body: &Body, up: V3, s: &Search) -> Made<Vec<(Curve, [Real; 2])>> {
     let mut cuts: Vec<Vec<Real>> = body.edges().iter().map(|e| e.range.to_vec()).collect();
     let mut out = Vec::new();
     for (f, face) in body.faces().iter().enumerate() {
-        let slip = Field::slip(&face.surface, way, rate);
-        let mut points: Vec<V3> = Vec::new();
-        for u in face.loops.iter().flatten() {
-            let e = &body.edges()[u.edge];
-            for t in hits(&e.curve, e.range, &slip, &bounds, s).at {
-                cuts[u.edge].push(t);
-                if !points.iter().any(|&p| s.same(p, e.at(t))) {
-                    points.push(e.at(t));
-                }
-            }
+        let (found, met) = slips(&body.region(f), &way, rate, s);
+        for (u, met) in face.loops.iter().flatten().zip(met) {
+            cuts[u.edge].extend(met);
         }
-        let found = slips(&body.region(f), &way, rate, &mut points, s);
         if let Some(why) = brep::lost("a face is seen edge-on", &found.lost) {
             return Err(why);
         }

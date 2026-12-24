@@ -26,20 +26,26 @@ fn quadric(s: &Surface) -> Option<Quadric> {
     })
 }
 
-pub fn planes(a: &Surface, b: &Surface, at: V3, size: Real, tol: &Tol) -> Option<Vec<Frame>> {
+pub fn planes(a: &Surface, b: &Surface, at: V3, size: Real, far: Real, tol: &Tol) -> Option<Vec<Frame>> {
     let merge = tol.merge;
     let (p, q) = (quadric(a)?, quadric(b)?);
-    // About p's origin the difference is q.k (q.d · x)² - p.k (p.d · x)² + g · x + e.
-    let c = q.o - p.o;
-    let g = (c - q.d * (q.k * q.d.dot(c))) * 2.0;
-    let e = q.k * q.d.dot(c) * q.d.dot(c) - c.norm2() + q.c - p.c;
-    let plane = |n: V3, h: Real| Frame::on(p.o + n * h, n);
+    // About `at` the difference is (m · x)(n · x) + g · x + e.
+    let (u, v) = (q.d * q.k.sqrt(), p.d * p.k.sqrt());
+    let (m, n) = (u - v, u + v);
+    let (o, r, c) = (p.o - at, q.o - at, q.o - p.o);
+    let apart = u.dot(c) + m.dot(o);
+    let g = (c - u * apart - m * v.dot(o)) * 2.0;
+    let e = apart * (u.dot(r) + v.dot(o)) - c.dot(o + r) + q.c - p.c;
+    let plane = |n: V3, h: Real| Frame::on(at + n * h, n);
+    let l = g.norm();
+    if m.norm() * n.norm() * size * size <= tol.fit * l {
+        return Some(vec![plane(g / l, -e / l)]);
+    }
     let same = q.d.cross(p.d).norm() * size <= merge;
     if p.k == 0.0 || q.k == 0.0 || same {
         let (d, k) = if q.k == 0.0 { (p.d, -p.k) } else { (q.d, q.k - p.k) };
-        if k * size * size <= merge * size && -k * size * size <= merge * size {
-            let l = g.norm();
-            return if l <= merge { None } else { Some(vec![plane(g / l, -e / l)]) };
+        if k.abs() * size <= merge {
+            return None;
         }
         let along = g.dot(d);
         if (g - d * along).norm() > merge {
@@ -47,21 +53,19 @@ pub fn planes(a: &Surface, b: &Surface, at: V3, size: Real, tol: &Tol) -> Option
         }
         let heights = numeric::roots::quadratic(k, along, e);
         return match heights[..] {
-            [x, y] => apart(a, b, [plane(d, x), plane(d, y)], plane(d, HALF * (x + y)), at, size, tol),
+            [x, y] => parted(a, b, [plane(d, x), plane(d, y)], plane(d, HALF * (x + y)), at, size, tol),
             _ => Some(Vec::new()),
         };
     }
     // (m · x + s)(n · x + t), with s n + t m = g.
-    let (u, v) = (q.d * q.k.sqrt(), p.d * p.k.sqrt());
-    let (m, n) = (u - v, u + v);
     let [s, t] = numeric::solve::two(n.norm2(), n.dot(m), n.dot(m), m.norm2(), [g.dot(n), g.dot(m)])?;
-    if (s * t - e).abs() > merge * size || (n * s + m * t - g).norm() > merge {
+    if (s * t - e).abs() + (n * s + m * t - g).norm() * size > noise(far) * size {
         return None;
     }
     Some(vec![plane(m.unit(), -s / m.norm()), plane(n.unit(), -t / n.norm())])
 }
 
-fn apart(a: &Surface, b: &Surface, both: [Frame; 2], mid: Frame, at: V3, size: Real, tol: &Tol) -> Option<Vec<Frame>> {
+fn parted(a: &Surface, b: &Surface, both: [Frame; 2], mid: Frame, at: V3, size: Real, tol: &Tol) -> Option<Vec<Frame>> {
     let curves = flat(&mid, a, at, size, tol, tol.merge)?;
     let touching = |c: &Curve| b.off(c.point(0.0), None) <= tol.merge;
     if !curves.is_empty() && curves.iter().all(touching) { None } else { Some(both.to_vec()) }
@@ -120,27 +124,53 @@ pub fn levels(a: &Surface, b: &Surface, size: Real, tol: Real) -> Option<Vec<Cur
     }
 }
 
-fn open(plane: &Frame, f: &Frame, sin: Real, cos: Real, at: V3, size: Real) -> Option<Curve> {
+fn arcs(plane: &Frame, f: &Frame, r: Real, rise: Real, at: V3, size: Real, touch: Real) -> Option<Vec<Curve>> {
     let n = plane.z;
-    let c = f.z.dot(n);
-    let h = (f.o - plane.o).dot(n);
-    let out = (n - f.z * c).unit() * -h.signum();
-    let side = out * sin + f.z * cos;
-    let v = f.o - side * (h / side.dot(n));
-    let top = (at - f.o).dot(f.z).max((v - f.o).dot(f.z)) + size;
-    let r = top * sin / cos;
-    let x = -(h + top * c) / out.dot(n);
-    let y = ((r - x) * (r + x)).sqrt();
-    let across = f.z.cross(out);
-    let mid = f.o + f.z * top + out * x;
-    let p = mid + across * y;
-    let t = (out * (x / r) * cos + across * (y / r) * cos - f.z * sin).cross(n);
-    let corner = p - t * (y / t.dot(across));
-    let w = mid.dist(v) / v.dist(corner);
-    if !(y > 0.0 && w.is_finite() && corner.is_finite()) {
-        return None;
+    let out = n - f.z * f.z.dot(n);
+    let s = out.norm();
+    let (out, across) = (out / s, f.z.cross(out / s));
+    let (d, c) = (plane.o - f.o, f.z.dot(n) / s);
+    let (up, x, y) = (d.dot(f.z), d.dot(out), d.dot(across));
+    let foot = f.o + f.z * up + out * x;
+    let place = |z: Real, y: Real, w: Real| lift(foot + (f.z - out * c) * z + across * y, w);
+    let wide = r + rise * up;
+    let mut sides = [[wide - x, rise + c], [wide + x, rise - c]];
+    if ((wide - x) * (wide + x) - y * y).abs() <= noise(plane.o.norm() + d.norm() + wide) * wide * 2.0 && x != 0.0 {
+        let k = if x > 0.0 { 0 } else { 1 };
+        sides[k][0] = y * y / sides[1 - k][0];
     }
-    Some(Curve::spline(BCurve::bezier(vec![lift(p, 1.0), lift(corner, w), lift(mid - across * y, 1.0)])))
+    let left = |k: usize, z: Real| sides[k][0] + sides[k][1] * z;
+    let mid = (at - plane.o).dot(f.z);
+    let (mut range, mut tips) = ([mid - size, mid + size], [None; 2]);
+    for (k, [a, b]) in sides.into_iter().enumerate() {
+        let (t, end) = (-a / b, if b > 0.0 { 0 } else { 1 });
+        if (range[end] - t) * b < 0.0 {
+            (range[end], tips[end]) = (t, Some(k));
+        }
+    }
+    let half = |z: Real| (left(0, z) * left(1, z)).max(0.0).sqrt();
+    if !(range[0] < range[1]) || range.iter().all(|&z| left(0, z).min(left(1, z)) <= touch) {
+        return Some(Vec::new());
+    }
+    let bent = |points: Vec<[Real; 4]>| Curve::spline(BCurve::bezier(points));
+    let ([a, b], [p, q]) = (range, range.map(&half));
+    match tips {
+        [Some(_), Some(_)] => None,
+        [None, None] => {
+            let level = HALF * (left(0, a) * left(1, b) + left(0, b) * left(1, a));
+            let (z, y, w) = (a + (b - a) * (p / (p + q)), (p * q + level) / (p + q), (p + q) / (TWO * (p * q + level)).sqrt());
+            Some([ONE, -ONE].map(|k| bent(vec![place(a, p * k, 1.0), place(z, y * k, w), place(b, q * k, 1.0)])).to_vec())
+        }
+        _ => {
+            let (k, tip, end) = tips[0].map(|k| (k, a, b)).or(tips[1].map(|k| (k, b, a)))?;
+            let w = left(1 - k, end) / left(1 - k, tip);
+            let y = half(end);
+            let side = |k: Real| (place(tip, y * k / (TWO * w), w.sqrt()), place(end, y * k, 1.0));
+            let ((q, p), (r, s)) = (side(ONE), side(-ONE));
+            let knots = vec![ZERO, ZERO, ZERO, HALF, HALF, ONE, ONE, ONE];
+            Some(vec![Curve::spline(BCurve::new(2, knots, vec![p, q, place(tip, 0.0, 1.0), r, s])?)])
+        }
+    }
 }
 
 pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: &Tol, touch: Real) -> Option<Vec<Curve>> {
@@ -149,6 +179,7 @@ pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: &Tol, touch: Re
     let along = |d: V3| d.unit().cross(n).norm() * size <= merge;
     let square = |d: V3| d.dot(n).abs() * size <= merge;
     let height = |p: V3| (p - plane.o).dot(n);
+    let drawn = |a: Real, c: Real| noise(a) > tol.fit && a.abs() * (ONE - c * c).max(0.0).sqrt() > size * c.abs();
     Some(match s {
         Surface::Plane(g) => {
             if along(g.z) {
@@ -181,65 +212,46 @@ pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: &Tol, touch: Re
                     return Some(vec![Curve::Line { o: o + side, d: z }, Curve::Line { o: o - side, d: z }]);
                 }
             }
-            if noise(r / c) > tol.fit {
-                return None;
+            if drawn(r / c, c) {
+                return arcs(plane, f, *r, ZERO, at, size, touch);
             }
             let o = f.o - f.z * (height(f.o) / c);
             if along(f.z) {
                 vec![Curve::Circle { f: plane.at(o), r: *r }]
             } else {
-                let x = (f.z * c.signum() - n * c.abs()).unit();
-                vec![Curve::Ellipse { f: Frame { o, x, y: n.cross(x), z: n }, a: r / c.abs(), b: *r }]
+                vec![Curve::Ellipse { f: Frame::toward(o, n, f.z * c.signum()), a: r / c.abs(), b: *r }]
             }
         }
         Surface::Cone { f, sin, cos } => {
-            let h = height(f.o);
-            let c = f.z.dot(n);
-            if h.abs() <= merge {
-                let t = (f.z - n * c).unit();
-                let m = (ONE - c * c).max(0.0).sqrt();
-                if m * size <= cos * size + merge {
-                    return Some(Vec::new());
-                }
-                let w = cos / m;
-                let up = n.cross(t) * ((ONE - w) * (ONE + w)).sqrt();
-                return Some(vec![Curve::Line { o: f.o, d: t * w + up }, Curve::Line { o: f.o, d: t * w - up }]);
-            }
-            if along(f.z) {
-                let v = -h / c;
-                return Some(if v > 0.0 {
-                    vec![Curve::Circle { f: plane.at(f.o + f.z * v), r: v * sin / cos }]
-                } else {
-                    Vec::new()
-                });
-            }
-            if h * c > 0.0 && (c.abs() - sin) * size >= -merge {
+            let (h, c) = (height(f.o), f.z.dot(n));
+            let m = (ONE - c * c).max(0.0).sqrt();
+            let k = (sin - c.abs()) * (sin + c.abs());
+            let deep = k / (sin * m + cos * c.abs()) * ((at - f.o).norm() + size);
+            if (if h * c < 0.0 { deep.max(0.0) + h.abs() } else { deep - h.abs() }) <= touch {
                 return Some(Vec::new());
             }
-            if (c.abs() - sin) * size <= merge {
-                return open(plane, f, *sin, *cos, at, size).map(|c| vec![c]);
+            let (o, a) = (f.o + (f.z * c - n * (sin * sin)) * (h / k), h.abs() * sin * cos / k.abs());
+            if k > 0.0 && a <= merge {
+                let (t, w) = ((f.z - n * c) / m, cos / m);
+                let up = n.cross(t) * (k.sqrt() / m);
+                return Some([up, -up].map(|u| Curve::Line { o, d: t * w + u }).to_vec());
             }
-            let x = (f.z * c.signum() - n * c.abs()).unit();
-            let out = (n * c.signum() - f.z * c.abs()).unit();
-            let reach = |k: Real| {
-                let d = f.z * *cos + out * (k * sin);
-                f.o - d * (h / d.dot(n))
-            };
-            let (p, q) = (reach(1.0), reach(-1.0));
-            let a = HALF * p.dist(q);
-            let o = p.lerp(q, 0.5);
-            let l = f.local(o);
-            let wide = l.z * sin / cos;
-            let far = l.x.hypot(l.y);
-            let b = ((wide - far) * (wide + far)).sqrt();
-            vec![Curve::Ellipse { f: Frame { o, x, y: n.cross(x), z: n }, a, b }]
+            if k >= 0.0 || drawn(a, c) {
+                return arcs(plane, f, ZERO, sin / cos, at, size, ZERO);
+            }
+            let b = h.abs() * sin / (-k).sqrt();
+            if along(f.z) && a - b <= tol.fit {
+                vec![Curve::Circle { f: plane.at(o), r: b }]
+            } else {
+                vec![Curve::Ellipse { f: Frame::toward(o, n, f.z * c.signum()), a, b }]
+            }
         }
         Surface::Torus { f, major, minor } => {
             if square(f.z) && height(f.o).abs() <= merge {
                 let out = n.cross(f.z) * *major;
                 return Some([out, -out].map(|d| Curve::Circle { f: plane.at(f.o + d), r: *minor }).to_vec());
             }
-            if !along(f.z) {
+            if f.z.cross(n).norm() * size > tol.fit {
                 return None;
             }
             let h = (plane.o - f.o).dot(f.z) + (at - plane.o).dot(f.z) - (at - plane.o).dot(n) * f.z.dot(n);
@@ -247,7 +259,7 @@ pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: &Tol, touch: Re
                 return Some(Vec::new());
             }
             let w = ((minor - h) * (minor + h)).sqrt();
-            let ring = |r: Real| Curve::Circle { f: plane.at(f.o + f.z * h), r };
+            let ring = |r: Real| Curve::Circle { f: f.at(f.o + f.z * h), r };
             [major + w, major - w].into_iter().filter(|r| *r > merge).map(ring).collect()
         }
         Surface::Spline(_) => return None,
@@ -257,7 +269,8 @@ pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: &Tol, touch: Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use geom::v3;
+    use geom::{v3, Bounds};
+    use numeric::real;
 
     const TOL: Tol = Tol { merge: Real::new(1e-9), fit: Real::new(1e-10) };
 
@@ -289,6 +302,104 @@ mod tests {
             }
         }
         assert!(found > 30, "{found}");
+    }
+
+    fn whole(s: &Surface, p: &Frame, at: V3) {
+        let (f, wide): (Frame, &dyn Fn(Real) -> Real) = match s {
+            Surface::Cylinder { f, r } => (*f, &|_| *r),
+            Surface::Cone { f, sin, cos } => (*f, &|z| (z * sin / cos).max(0.0)),
+            Surface::Torus { f, major, .. } => (*f, &|_| *major),
+            _ => return,
+        };
+        let size = Real::new(10.0);
+        let around = Bounds::of(&[at]).grow(size * 0.5);
+        let reach = s.reach(&around).max(around.far(p.o));
+        let tol = Tol::of(size, reach);
+        let curves = flat(p, s, at, size, &tol, 0.0).unwrap();
+        let fine = tol.fit * 2.0;
+        for c in &curves {
+            let (near, r) = (c.nearest_whole(at), if let Curve::Circle { r, .. } | Curve::Ellipse { b: r, .. } = c { *r } else { ONE });
+            for k in 0..21 {
+                let part: Real = (real(k) - 10.0) / 10.0;
+                let x = c.point(c.range().map_or(near + part * size / r, |[a, b]| lerp(a, b, HALF + part * HALF)));
+                if x.dist(at) > size || !(wide((x - f.o).dot(f.z)) > 0.0) {
+                    continue;
+                }
+                assert!((x - p.o).dot(p.z).abs() <= fine && s.off(x, None) <= fine, "{s:?} {p:?} {} {}", (x - p.o).dot(p.z), s.off(x, None));
+            }
+        }
+        if matches!(s, Surface::Torus { .. }) {
+            assert!(!curves.is_empty());
+            return;
+        }
+        let out = p.z - f.z * f.z.dot(p.z);
+        let across = f.z.cross(out.unit());
+        for k in 0..9 {
+            let z = (at - f.o).dot(f.z) + real::<i32>(k) - 4.0;
+            let x = ((p.o - f.o).dot(p.z) - z * f.z.dot(p.z)) / out.norm();
+            let y = ((wide(z) - x) * (wide(z) + x)).max(0.0).sqrt();
+            for y in [y, -y] {
+                let q = f.o + f.z * z + out.unit() * x + across * y;
+                if y.abs() > 1e-3 && q.dist(at) <= size {
+                    let off = curves.iter().map(|c| c.point(c.nearest_whole(q)).dist(q)).fold(numeric::INFINITY, Real::min);
+                    assert!(off <= fine * (wide(z) / y).abs().max(1.0) / out.norm(), "{s:?} {p:?} {z} {y} {off}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn almost_along_the_axis() {
+        let f = Frame::toward(v3(0.3, 0.2, 0.1), v3(1.0, 2.0, 2.0), V3::X);
+        let tan = Real::new(1e-3);
+        let long = (ONE + tan * tan).sqrt();
+        let slim = Surface::Cone { f: f.at(f.point(0.0, 0.0, -1e3)), sin: tan / long, cos: ONE / long };
+        let blunt = Surface::cone(&f, 2.0, 1.0, 4.0);
+        for s in [Surface::Cylinder { f, r: ONE }, slim, blunt] {
+            for lean in [0.0, 1e-9, 1e-7, 1e-5, 1e-3, 0.1].map(Real::new) {
+                for x in [0.0, 1e-9, 0.3, 0.999999, 1.0, 1.001].map(Real::new) {
+                    for z in [-3.0, 0.0, 2.0].map(Real::new) {
+                        for n in [f.x + f.z * lean, f.x - f.z * lean] {
+                            whole(&s, &Frame::on(f.point(x, 0.0, z), n), f.o);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn far_from_the_axis() {
+        let f = Frame::toward(v3(0.3, 0.2, 0.1), v3(1.0, 2.0, 2.0), V3::X);
+        for far in [1e3, 1e5, 1e7].map(Real::new) {
+            let axis = f.at(f.point(-far, 0.0, 0.0));
+            let wide = Surface::Cone { f: f.at(f.point(-far, 0.0, -far)), sin: HALF.sqrt(), cos: HALF.sqrt() };
+            for s in [Surface::Cylinder { f: axis, r: far }, wide] {
+                for n in [f.z, f.y, f.z + f.x * 1e-9, f.z + f.y * 1e-6, f.z + f.y * 0.1, f.y + f.z, f.y + f.z * 1e-3, f.y + f.x * 0.5] {
+                    whole(&s, &Frame::on(f.o, n), f.o);
+                    whole(&s, &Frame::on(f.point(0.0, 1.0, 0.5), n), f.o);
+                }
+            }
+            let ring = Surface::Torus { f: axis, major: far, minor: TWO };
+            for n in [f.z, f.y, f.z + f.x * 1e-11, f.z + f.y * 1e-11] {
+                whole(&ring, &Frame::on(f.o, n), f.o);
+            }
+        }
+    }
+
+    #[test]
+    fn through_a_known_place() {
+        let f = Frame::toward(v3(0.3, 0.2, 0.1), v3(1.0, 2.0, 2.0), V3::X);
+        let r = Real::new(1.1);
+        for turn in [0.0, 3e-9, -2e-8, 1e-6] {
+            for lean in [1e-9, 7e-8, -4e-6].map(Real::new) {
+                let (sin, cos) = Real::new(turn).sin_cos();
+                let p = Frame::on(f.point(r * cos, r * sin, 0.7), f.x + f.z * lean);
+                let curves = flat(&p, &Surface::Cylinder { f, r }, f.o, 4.0, &TOL, 0.0).unwrap();
+                let off = curves.iter().map(|c| c.point(c.nearest_whole(p.o)).dist(p.o)).fold(numeric::INFINITY, Real::min);
+                assert!(off <= 1e-12, "{turn} {lean} {off}");
+            }
+        }
     }
 
     #[test]
@@ -338,7 +449,7 @@ mod tests {
                 let mut found = 0;
                 let curves = levels(a, b, 10.0, 1e-9).map(|c| vec![c]).unwrap_or_else(|| {
                     let cut = |p: &Frame| flat(p, a, f.o, 10.0, &TOL, TOL.merge).unwrap();
-                    planes(a, b, f.o, 10.0, &TOL).unwrap().iter().map(cut).collect()
+                    planes(a, b, f.o, 10.0, 10.0, &TOL).unwrap().iter().map(cut).collect()
                 });
                 for curves in curves {
                     for c in curves {

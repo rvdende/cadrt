@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::{HALF, Real, Tol, ZERO};
+use numeric::{HALF, Real, ZERO};
 use crate::{flat, invalid};
 use brep::{Body, Made, Parts, Refusal, Region, Side};
 use engine::{build, join, Candidates};
@@ -62,7 +62,7 @@ fn until(w: &Wire, way: &Screw, stop: &Parts) -> Made<Body> {
     }
     let regions: Vec<Region> = (0..parts.faces.len()).map(|i| parts.region(i)).collect();
     let bounds = regions.iter().fold(Bounds::EMPTY, |b, r| b.join(&r.bounds()));
-    let tol = Tol::of(bounds.diagonal(), bounds.reach());
+    let tol = brep::tol(&bounds, parts.faces.iter());
     let s = Search::new(tol);
     let boxes: Vec<Bounds> = regions.iter().map(|r| r.bounds().grow(tol.merge)).collect();
     let back = Screw::helix(&way.axis, -way.angle, -way.rise);
@@ -114,7 +114,7 @@ fn until(w: &Wire, way: &Screw, stop: &Parts) -> Made<Body> {
         let p = r.surface.point(r.inner());
         let on = |g: usize| (0..regions.len()).any(|k| group[k] == g && regions[k].lies(p, tol.merge) == Side::In);
         let goes = body.faces()[i].normal(p).dot(twist.at(p)) / rate;
-        let turns = || meet::slips(&r, &twist, rate, &mut Vec::new(), &s).arcs.iter().any(|a| r.has(a.curve.point(HALF * (a.range[0] + a.range[1]))) == Side::In);
+        let turns = || meet::slips(&r, &twist, rate, &s).0.arcs.iter().any(|a| r.has(a.curve.point(HALF * (a.range[0] + a.range[1]))) == Side::In);
         if !on(0) && goes.abs() * bounds.diagonal() > tol.merge && (goes < 0.0 || !on(2) || turns()) {
             return Err(Refusal::Unsupported(format!("a region that does not all meet what it goes up to, or passes it by, about {}", brep::place(p))));
         }

@@ -9,6 +9,10 @@ mod edit;
 #[cfg(test)]
 mod engine;
 #[cfg(test)]
+mod flats;
+#[cfg(test)]
+mod hairs;
+#[cfg(test)]
 mod make;
 #[cfg(test)]
 mod meet;

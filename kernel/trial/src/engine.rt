@@ -14,6 +14,19 @@ pub fn skew() -> Frame {
     Frame::toward(v3(1.0, 2.0, 3.0), v3(0.3, -0.2, 1.0), v3(1.0, 1.0, 0.0))
 }
 
+pub fn scattered(k: usize, n: f64) -> Real {
+    let x = Real::new(n).sqrt() * real(k);
+    x - x.floor()
+}
+
+pub fn tumbled(k: usize) -> Frame {
+    let [o, z, x] = [[2.0, 3.0, 5.0], [7.0, 11.0, 13.0], [17.0, 19.0, 23.0]].map(|n| {
+        let [a, b, c] = n.map(|n| scattered(k + 1, n) * TWO - ONE);
+        v3(a, b, c)
+    });
+    Frame::toward(o * 10.0, z, x)
+}
+
 pub fn made(b: Made<Body>) -> Body {
     match b {
         Ok(b) => b,
@@ -26,7 +39,7 @@ pub fn holds(b: Made<Body>, volume: Real) {
     assert!((got - volume).abs() <= volume * 1e-8, "volume {got} not {volume}");
 }
 
-fn volume(b: &Body) -> Real {
+pub fn volume(b: &Body) -> Real {
     mass(b).volume
 }
 
@@ -34,7 +47,7 @@ pub fn on(f: &Frame, l: Vec<Path>) -> Wire {
     Wire::on(f, vec![l]).unwrap()
 }
 
-fn meridian(f: &Frame) -> Frame {
+pub fn meridian(f: &Frame) -> Frame {
     Frame { o: f.o, x: f.x, y: f.z, z: -f.y }
 }
 
@@ -238,68 +251,6 @@ fn bores_that_reach_a_side() {
     }
 }
 
-fn shared(a: &[V2], b: &[V2]) -> Real {
-    let mut left = a.to_vec();
-    for (i, &p) in b.iter().enumerate() {
-        let d = b[(i + 1) % b.len()] - p;
-        let mut next = Vec::new();
-        for (j, &x) in left.iter().enumerate() {
-            let y = left[(j + 1) % left.len()];
-            let (h, k) = (d.cross(x - p), d.cross(y - p));
-            if h >= 0.0 {
-                next.push(x);
-            }
-            if h * k < 0.0 {
-                next.push(x + (y - x) * (h / (h - k)));
-            }
-        }
-        left = next;
-    }
-    (1..left.len().max(2) - 1).fold(ZERO, |sum, i| sum + (left[i] - left[0]).cross(left[i + 1] - left[0]) / 2.0)
-}
-
-#[test]
-fn boxes_a_hair_apart() {
-    let size = [3.0, 5.0, 2.0].map(Real::new);
-    let corners = [(0.0, 0.0), (3.0, 0.0), (3.0, 5.0), (0.0, 5.0)].map(|(x, y)| v2(Real::new(x), Real::new(y)));
-    for (i, f) in [Frame::WORLD, skew()].into_iter().enumerate() {
-        let a = block(&f, size).unwrap();
-        let whole = volume(&a);
-        let slack = mass(&a).area * a.tol().merge;
-        for k in 0..18 {
-            let hair = Real::new(0.1).powi(4 + k / 2);
-            let (turn, by) = [(hair, ZERO), (ZERO, hair), (hair, hair), (-hair, hair)][(i + k as usize) % 4];
-            let (sin, cos) = turn.sin_cos();
-            let moved = |p: V2| v2(p.x * cos - p.y * sin + by, p.x * sin + p.y * cos - by * 0.5);
-            let o = moved(corners[0]);
-            let b = block(&Frame { o: f.point(o.x, o.y, by * 0.25), x: f.x * cos + f.y * sin, y: f.y * cos - f.x * sin, z: f.z }, size).unwrap();
-            let both = shared(&corners, &corners.map(moved)) * (size[2] - by * 0.25);
-            for (got, want) in [(common(&[&a, &b]), both), (join(&[&a, &b]), whole * 2.0 - both), (cut(&a, &[&b]), whole - both)] {
-                let got = volume(&made(got));
-                assert!((got - want).abs() <= slack, "{i} {k}: {got} not {want}");
-            }
-        }
-    }
-}
-
-#[test]
-fn boxes_tipped_by_a_hair() {
-    let f = skew();
-    let size = [4.0, 1.5, 2.5].map(Real::new);
-    let a = block(&f, size).unwrap();
-    let whole = volume(&a);
-    let slack = mass(&a).area * a.tol().merge;
-    let middle = f.point(2.0, 0.75, 1.25);
-    for k in 0..12 {
-        let axis = v3(real(k % 5) - 2.0, real(k % 3) - 0.5, real(k % 4) - 1.5).unit();
-        let b = a.moved(&Affine::turn(middle, axis, Real::new(0.1).powf(real(k) * 0.7 + 4.0)));
-        let [both, all, less, more] = [common(&[&a, &b]), join(&[&a, &b]), cut(&a, &[&b]), cut(&b, &[&a])].map(|x| volume(&made(x)));
-        assert!((both + all - whole * 2.0).abs() <= slack * 2.0, "{k}");
-        assert!((less + both - whole).abs() <= slack * 2.0 && (more + both - whole).abs() <= slack * 2.0, "{k}");
-        assert!(both <= whole + slack && less >= -slack && more >= -slack);
-    }
-}
-
 #[test]
 fn spheroids_on_themselves() {
     let f = skew();
@@ -321,4 +272,37 @@ fn spheroids_on_themselves() {
     holds(join(&[&a, &above]), whole * 2.0);
     assert!(made(common(&[&a, &above])).is_empty());
     holds(cut(&a, &[&above]), whole);
+}
+
+#[test]
+fn threads_that_run_out_on_a_cone() {
+    let [crest, core, pitch] = [2.5, 2.5 - 0.625 * 0.8 * 0.8660254037844386, 0.8].map(Real::new);
+    let (root, slope) = (core - pitch / 10.0, ONE / Real::new(3.0).sqrt());
+    let wide = |x: Real| pitch / 16.0 + (crest - x) * slope;
+    for (k, turns) in [(0, 6), (1, 7), (2, 6), (3, 7)] {
+        let f = if k == 0 { Frame::WORLD } else { tumbled(k) };
+        let lathe = |l: &[V2]| made(revolve(&on(&meridian(&f), polygon(l)), &f, TURN));
+        let [low, neck, top] = [HALF * pitch, pitch * 3.0, pitch * (real(turns) - 1.5)];
+        let tip = core - pitch / 5.0;
+        let shaft = lathe(&[v2(ZERO, ZERO), v2(crest, ZERO), v2(crest, low), v2(core, neck), v2(core, top - core + tip), v2(tip, top), v2(ZERO, top)]);
+        let nose = lathe(&[v2(ZERO, -ONE), v2(crest + 1.0, -ONE), v2(crest + 1.0, top - crest - 1.0 + tip), v2(tip, top), v2(ZERO, top)]);
+        let ridge = [v2(root, -wide(root)), v2(crest, -wide(crest)), v2(crest, wide(crest)), v2(root, wide(root))].map(|p| p - v2(ZERO, low));
+        let ridge = made(make::screw(&on(&meridian(&f), polygon(&ridge)), &f, pitch / TURN, TURN * real(turns)));
+        let slab = made(cylinder(&f.at(f.point(ZERO, ZERO, low)), crest + 1.0, top - low));
+        let thread = made(common(&[&made(common(&[&ridge, &slab])), &nose]));
+        let past = |x: Real| {
+            let of = |x: Real| x * x * (wide(ZERO) * 0.5 - x * slope / 3.0);
+            (of(crest) - of(x.min(crest))) * 2.0 * TURN / pitch
+        };
+        let within = |z: Real| crest + (core - crest) * ((z - low) / (neck - low)).min(ONE);
+        let nosed = |z: Real| tip + top - z;
+        let mut more = ZERO;
+        for w in [low, neck, top - crest + tip, top - core + tip].windows(2) {
+            for (at, weight) in numeric::quad::gauss(4) {
+                let z = w[0] + (w[1] - w[0]) * at;
+                more += (past(within(z)) - past(nosed(z))) * weight * (w[1] - w[0]);
+            }
+        }
+        holds(join(&[&shaft, &thread]), volume(&shaft) + more);
+    }
 }

@@ -102,3 +102,23 @@ fn folds() {
     assert!(plain(&back, box_of(1.0)).is_err());
     assert!(plain(&placed(vec![arc(v2(0.0, 0.0), 1.0, 0.0, 1.0)]), box_of(2.0)).is_err());
 }
+
+#[test]
+fn along_curves_that_are_straight() {
+    for d in [V3::X, V3::Z, v3(1.0, 2.0, 0.5), v3(-0.3, 0.7, -2.0)] {
+        for at in [[1.0, 3.0, 4.0], [2.0, 2.5, 7.0]].map(|l| l.map(Real::new)) {
+            let p = spline(&[V3::ZERO, d * at[0], d * at[1], d * at[2]]);
+            let long = d.norm() * at[2];
+            for way in [placed(vec![p.clone()]), vec![Step::Along(p)]] {
+                let section = |l: Vec<Path>| {
+                    let Step::Along(p) = &way[0] else { panic!() };
+                    Wire::on(&Frame::on(p.from(), p.heading(p.range[0])), vec![l]).unwrap()
+                };
+                for twist in [ZERO, ONE, TURN] {
+                    holds(along(&section(box_of(0.5)), &way, &Law { twist, scale: ONE }), long);
+                }
+                holds(along(&section(circle(v2(0.0, 0.0), 0.5)), &way, &Law { twist: ONE, scale: TWO }), PI * long * 7.0 / 12.0);
+            }
+        }
+    }
+}

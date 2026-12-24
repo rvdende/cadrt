@@ -64,6 +64,10 @@ impl Bounds {
         if self.is_empty() { ZERO } else { self.lo.largest().max(self.hi.largest()) }
     }
 
+    pub fn far(&self, o: V3) -> Real {
+        if self.is_empty() { ZERO } else { self.corners().iter().map(|c| c.dist(o)).fold(ZERO, Real::max) }
+    }
+
     pub fn corners(&self) -> [V3; 8] {
         let (a, b) = (self.lo, self.hi);
         [

@@ -128,6 +128,10 @@ impl BCurve {
     }
 
     pub fn between(&self, a: Real, b: Real) -> BCurve {
+        let [lo, hi] = self.range();
+        if a < lo || b > hi {
+            return self.past(a, b).between(a, b);
+        }
         let p = self.degree;
         let (i, j) = (span(&self.knots, p, a), span(&self.knots, p, b));
         let mut c = BCurve { degree: p, knots: self.knots[i - p..j + p + 2].to_vec(), points: self.points[i - p..j + 1].to_vec() };
@@ -144,6 +148,16 @@ impl BCurve {
         }
         let points = c.points[first - p..end].to_vec();
         BCurve { degree: p, knots, points }
+    }
+
+    pub fn then(&self, next: &BCurve) -> BCurve {
+        let [mut c, d] = [self, next].map(|c| c.clamp());
+        let by = c.range()[1] - d.range()[0];
+        let weight = c.points[c.points.len() - 1][3] / d.points[0][3];
+        c.knots.pop();
+        c.knots.extend(d.knots[d.degree + 1..].iter().map(|&k| k + by));
+        c.points.extend(d.points[1..].iter().map(|h| h.map(|x| x * weight)));
+        c
     }
 
     pub fn past(&self, a: Real, b: Real) -> BCurve {
@@ -266,4 +280,51 @@ pub fn project(h: &[H; 4], order: usize) -> Jet {
         out[k] = v / w;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use geom::v3;
+    use numeric::real;
+
+    fn waves() -> BCurve {
+        let point = |i: i32| {
+            let x: Real = real(i);
+            lift(v3(x, (x * 1.7).sin(), (x * 0.9).cos()), ONE + (x * 2.3).sin() * 0.5)
+        };
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.5, 4.0, 4.5, 6.0, 6.0, 6.0, 6.0].map(Real::new);
+        BCurve::new(3, knots.to_vec(), (0..9).map(point).collect()).unwrap()
+    }
+
+    #[test]
+    fn stretches_that_run_past_the_ends() {
+        let c = waves();
+        let long = c.past(-1.0, 7.0);
+        for [a, b] in [[-0.7, 0.4], [-0.7, 3.0], [5.0, 6.8], [-0.5, 6.5], [6.1, 6.9], [-0.9, -0.2]].map(|r| r.map(Real::new)) {
+            let part = c.between(a, b);
+            assert!(part.range() == [a, b]);
+            for i in 0..21 {
+                let t = a + (b - a) * real(i) / 20.0;
+                assert!(part.point(t).dist(long.point(t)) < 1e-10, "{a} {b} {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_after_another() {
+        let c = waves();
+        for m in [0.3, 2.0, 4.4, 5.9].map(Real::new) {
+            let [mut a, mut b] = [c.between(0.0, m), c.between(m, 6.0).over(10.0, Real::new(16.0) - m)];
+            for (part, by) in [(&mut a, Real::new(0.25)), (&mut b, Real::new(3.0))] {
+                part.points = part.points.iter().map(|h| h.map(|x| x * by)).collect();
+            }
+            let both = a.then(&b);
+            assert!(both.range()[0] == 0.0 && (both.range()[1] - 6.0).abs() < 1e-14);
+            for i in 0..61 {
+                let t = real::<i32>(i) / 10.0;
+                assert!(both.point(t).dist(c.point(t)) < 1e-12, "{m} {t}");
+            }
+        }
+    }
 }

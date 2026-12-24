@@ -7,7 +7,7 @@ use ::swept::{swept, Screw};
 use geom::{v2, Frame};
 use make::{ball, block, cylinder, extrude, polygon, torus};
 use numeric::quad::gauss;
-use numeric::{Elementary, PI, Real, TAU, TWO, ZERO};
+use numeric::{Elementary, HALF, PI, Real, TAU, TWO, ZERO};
 
 /// A convex body adds its shadow times the way.
 #[test]
@@ -106,4 +106,26 @@ fn a_rod_grooved_by_a_ring_slid_along_it() {
     let whole = PI * PI * 6.0 * 4.0 * 2.0;
     let filled = PI * 36.0 * 4.0 + whole / 2.0 + PI * 8.0 * 4.0 / 3.0;
     holds(Ok(groove), filled + (PI * 4.0 + 48.0) * 38.0);
+}
+
+#[test]
+fn a_coin_turned_about_a_line_through_its_rim() {
+    let f = skew();
+    let [r, t] = [2.0, 0.5].map(Real::new);
+    let coin = made(cylinder(&Frame::toward(f.point(r, ZERO, ZERO), f.y, f.x), r, t));
+    for angle in [0.5, 1.5, 3.0].map(Real::new) {
+        holds(swept(&coin, &[Screw::turn(&f, angle)]), PI * r * r * t + angle * r * (PI * r * r + t * t));
+    }
+}
+
+#[test]
+fn a_ring_slid_at_a_lean() {
+    let f = skew();
+    let (a, r) = (Real::new(3.0), Real::new(1.0));
+    for lean in [0.2, 0.6, 0.9].map(Real::new) {
+        let ring = made(torus(&Frame::toward(f.o, f.z * lean.cos() + f.x * lean.sin(), f.y), a, r));
+        let long = |t: Real| (t.sin() * lean.cos()).hypot(t.cos());
+        let rim = gauss(48).iter().fold(ZERO, |sum, &(x, w)| sum + long(PI * HALF * x) * w) * a * TAU;
+        holds(swept(&ring, &[Screw::slide(f.z * -8.0)]), PI * PI * a * r * r * 2.0 + rim * r * 16.0);
+    }
 }

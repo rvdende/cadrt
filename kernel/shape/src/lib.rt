@@ -18,9 +18,13 @@ pub use surface::{Curvature, Surface};
 pub const TURN: Real = TWO * PI;
 
 pub fn wrap(x: Real, from: Real) -> Real {
-    let y = x - ((x - from) / TURN).floor() * TURN;
+    wrapped(x, from, TURN)
+}
+
+pub fn wrapped(x: Real, from: Real, turn: Real) -> Real {
+    let y = x - ((x - from) / turn).floor() * turn;
     // The floor's argument is rounded, so a value a hair below `from` can come out a turn up.
-    if y >= from + TURN { from } else { y }
+    if y >= from + turn { from } else { y }
 }
 
 pub fn near(x: Real, to: Real) -> Real {

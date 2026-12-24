@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, INFINITY, Real, Tol, ZERO};
+use numeric::{Elementary, INFINITY, Real, ZERO};
 use make::{cover, room};
 use crate::fence::{moved, smooth, Fence};
 use crate::rule::{known, solid, Place};
@@ -256,8 +256,7 @@ fn turned(body: &Body, face: usize) -> Made<Body> {
 
 pub fn push(body: &Body, faces: &[(usize, Real)]) -> Made<Body> {
     let mut all = Vec::with_capacity(faces.len());
-    let bounds = body.bounds();
-    let merge = Tol::of(bounds.diagonal(), bounds.reach()).merge;
+    let merge = body.tol().merge;
     for &(i, d) in faces {
         let Some(f) = body.faces().get(i) else { return Err(Refusal::Invalid("no such face".to_string())) };
         let d = if f.flip { -d } else { d };

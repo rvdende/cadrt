@@ -35,8 +35,8 @@ pub fn rounded(w: &Wire, way: &[Step]) -> Made<Body> {
 fn half(w: &Wire, o: V3, out: V3, up: V3) -> Made<Option<Wire>> {
     let around = w.bounds();
     let far = TWO * (around.diagonal() + around.middle().dist(o));
-    let tol = w.tol().merge;
-    let reach = |k: Real| w.side(&|p| (p - o).dot(out) * k, -tol);
+    let numeric::Tol { merge: tol, fit } = w.tol();
+    let reach = |k: Real| w.side(&|p| (p - o).dot(out) * k, -tol, fit);
     match reach(1.0) {
         Some(true) => return Ok(Some(w.clone())),
         Some(false) => return Ok(None),

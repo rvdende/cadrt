@@ -5,7 +5,7 @@
 use numeric::{lerp, real, Elementary, CHAIN, HALF, INFINITY, ONE, Real, ZERO};
 use brep::{Edge, Face, Made, Refusal, Use};
 use crate::patch::{contact, Wall};
-use geom::{Frame, V3};
+use geom::V3;
 use shape::{Curve, Surface, TURN};
 use meet::{hits, Field, Search};
 use skin::{Drawing, Near};

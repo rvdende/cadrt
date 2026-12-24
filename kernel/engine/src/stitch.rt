@@ -19,7 +19,7 @@ pub fn stitch(parts: Parts, within: Real) -> Made<Body> {
 
 pub fn mend(parts: Parts, within: Real) -> Made<Parts> {
     let all = parts.vertices.iter().fold(geom::Bounds::EMPTY, |b, &p| b.with(p));
-    let tol = Tol::of(all.diagonal(), all.reach());
+    let tol = brep::tol(&all, parts.faces.iter());
     let corner = corners(&parts.vertices, within);
     let mut uses: Vec<Vec<usize>> = vec![Vec::new(); parts.edges.len()];
     for (i, f) in parts.faces.iter().enumerate() {

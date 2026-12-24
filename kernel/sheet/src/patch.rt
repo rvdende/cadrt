@@ -2,13 +2,13 @@
 
 #![dialect(Rust)]
 
-use numeric::{ONE, Real, Tol, ZERO};
+use numeric::{ONE, Real, Tol};
 use crate::invalid;
 use brep::{Made, Parts, Path, Use};
 use geom::{Bounds, V3};
 use make::{between, toward, Wire};
 use nurbs::{drop, fit_surface, interpolate_surface, lift, BCurve, BSurface};
-use shape::{Curve, Surface};
+use shape::Surface;
 
 pub fn flat(w: &Wire) -> Parts {
     let mut b = Parts::new();

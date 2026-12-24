@@ -60,6 +60,7 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
     }
     let pieces = cheb::pieces(&s.rule, &fine, s.tol.fit, &skip, &|t| to.seen(c.point(t)));
     let mut out = Hits::default();
+    let unsure = to.unsure(c, &s.tol, &within);
     for k in cheb::contacts(&pieces, s.tol.merge) {
         let mut breaks = breaks.clone();
         if c.length(k.range[0], k.range[1]) > TWO * s.tol.merge {
@@ -78,7 +79,7 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
             breaks.iter().rev().copied().find(|&x| x <= k.range[1])
         };
         match (lo, hi) {
-            (Some(a), Some(b)) if a < b && c.length(a, b) > TWO * s.tol.merge => {
+            (Some(a), Some(b)) if a < b && c.length(a, b) > TWO * s.tol.merge && !passes(c, to, &k, [a, b], (s.tol.merge, unsure)) => {
                 out.along.push([a, b]);
                 for (sign, t) in k.signs.into_iter().zip([a, b]) {
                     if sign != 0.0 {
@@ -88,7 +89,7 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
                 }
             }
             _ => {
-                out.at.push(settle(c, to, &k, s.tol.fit));
+                out.at.push(settle(c, to, &k, s.tol.fit, unsure));
                 out.over.push(k.range);
             }
         }
@@ -100,14 +101,14 @@ fn pierced(c: &Curve, range: [Real; 2], on: &Surface, sheet: &Sheet, tol: &Tol) 
     let d = c.tangent(range[0]);
     let mut all = Vec::new();
     for (q, t) in sheet.crossed(c.point(range[0]), d)? {
-        let (t, bend) = (range[0] + t, on.curvature(q));
+        let t = range[0] + t;
         let slope = on.normal(q).dot(d).abs();
         let wide = tol.merge / slope;
         if t + wide < range[0] || t - wide > range[1] {
             continue;
         }
         let ends = [-wide, wide].map(|w| t + w < range[0] || t + w > range[1] || sheet.ends(q, d * w));
-        if !(bend.most.abs().max(bend.least.abs()) * wide * wide <= tol.merge) || ends == [true; 2] && wide > tol.merge * TWO {
+        if !(slope >= on.curvature(q).steep(tol.merge)) || ends == [true; 2] && wide > tol.merge * TWO {
             return None;
         }
         let end = range.into_iter().find(|x| (t - *x).abs() * slope <= tol.fit);
@@ -121,12 +122,37 @@ fn pierced(c: &Curve, range: [Real; 2], on: &Surface, sheet: &Sheet, tol: &Tol) 
     Some(Hits { at, over, along: Vec::new() })
 }
 
-fn settle(c: &Curve, to: &Field, k: &Contact, fit: Real) -> Real {
-    let gap = |t: Real| to.gap(c.point(t));
-    if let Some(i) = (0..2).find(|&i| k.signs[i] == 0.0 && gap(k.range[i]).abs() <= fit) {
-        return k.range[i];
+fn passes(c: &Curve, to: &Field, k: &Contact, [a, b]: [Real; 2], (merge, unsure): (Real, Real)) -> bool {
+    let gaps = [a, HALF * (a + b), b].map(|t| to.gap(c.point(t)));
+    let onward = |i: usize| {
+        let by = (k.range[i] - a) / (b - a) * TWO - ONE;
+        let parts = [by * (by - ONE) * HALF, ONE - by * by, by * (by + ONE) * HALF];
+        let (value, blur) = gaps.iter().zip(parts).fold((ZERO, ZERO), |(v, u), (&g, p)| (v + g * p, u + p.abs() * unsure));
+        value * k.signs[i] + blur
+    };
+    let leaves = |i: usize| k.signs[i] != 0.0;
+    (0..2).any(leaves) && (0..2).all(|i| !leaves(i) || onward(i) >= HALF * merge)
+}
+
+pub fn through(c: &Curve, over: [Real; 2], to: &Field, unsure: Real, s: &Search) -> Vec<Real> {
+    let mut breaks = over.to_vec();
+    if let Curve::Spline(b) = c {
+        breaks.extend(b.breaks().into_iter().filter(|&k| k > over[0] && k < over[1]));
+        breaks.sort_by(|a, b| a.total_cmp(b));
     }
-    k.settled(&gap, &|t| to.slope(c.point(t), c.jet(t, 1)[1]))
+    let told = cheb::signs(&s.rule, &breaks, unsure, TWO * unsure, &|t| to.seen(c.point(t)));
+    let gap = |t: Real| to.gap(c.point(t));
+    told.iter().filter(|k| k.signs[0] * k.signs[1] < 0.0).map(|k| numeric::roots::between(&gap, k.range[0], k.range[1])).collect()
+}
+
+fn settle(c: &Curve, to: &Field, k: &Contact, fit: Real, unsure: Real) -> Real {
+    let gap = |t: Real| to.gap(c.point(t));
+    let [a, b] = k.range.map(&gap);
+    if a * b < 0.0 && a.abs().min(b.abs()) > unsure {
+        return numeric::roots::between(&gap, k.range[0], k.range[1]);
+    }
+    let end = (0..2).find(|&i| k.signs[i] == 0.0 && [a, b][i].abs() <= fit).map(|i| k.range[i]);
+    end.unwrap_or_else(|| k.settled(&gap, &|t| to.slope(c.point(t), c.jet(t, 1)[1])))
 }
 
 #[cfg(test)]
@@ -154,6 +180,26 @@ mod tests {
                     if x.y.atan2(x.x).abs() < wide * 0.99 {
                         assert!(first(&sheet).is_some_and(|u| (u - t).abs() <= s.tol.merge), "{k} {i} {way:?}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lines_past_a_corner_in_its_plane() {
+        let s = Search::new(Tol::of(10.0, 10.0));
+        let all = Bounds::of(&[v3(-9.0, -9.0, -9.0), v3(9.0, 9.0, 9.0)]);
+        let sheet = Surface::spline(Surface::Cylinder { f: Frame::WORLD, r: ONE }.to_spline([ZERO, ONE], [ZERO, ONE]));
+        let (sin, cos) = ONE.sin_cos();
+        let round = v3(-sin, cos, ZERO);
+        for by in [1e-3, 1e-2, 0.1, 0.5].map(Real::new) {
+            for lean in [0.3, 1.0, 3.0].map(Real::new) {
+                let way = (round - V3::Z * lean).unit() * 4.0;
+                let past = v3(cos, sin, ONE) + (round + V3::Z) * by;
+                let (l, r) = Curve::segment(past - way, past + way);
+                for c in [Curve::spline(l.to_spline(r[0], r[1])), l] {
+                    let h = hits(&c, r, &Field::of(&sheet), &all, &s);
+                    assert!(h.at.is_empty() && h.along.is_empty(), "{by} {lean} {h:?}");
                 }
             }
         }

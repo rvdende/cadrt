@@ -69,7 +69,48 @@ things coincide, and no operation has a tolerance of its own.
 **Charts.** A face has no seam. Each surface maps a face one-to-one into the plane: a cylinder's or a cone's side and a
 ball less a point go to a plane ring, with the angle round the axis as the angle and a length along it as the radius.
 Loops are then plane curves, regions are told apart by winding numbers, and neither a period nor a pole is a special case.
-The one closed surface with no such chart is a whole torus, which is made as two rings.
+A torus is closed both ways. It is cut along one of the face's own loops that goes round it, and unrolled across that
+loop, so that a face may wind about it on any slant. How often the loops of a region go round must add up to nothing.
+Which side of its loops a region lies on is told by the sign of the area they enclose, which stays right where a fitted
+edge crosses its neighbour by less than the fitting tolerance.
+
+## Where surfaces meet
+
+**Lines and conics are made, not traced.** The difference of two quadrics is linear where they share their second-degree
+part, and a product of two planes where they meet in plane curves. Either way the section is that of one of them with a
+plane: a line, a circle, an ellipse, or an arc of a conic as a rational quadratic over the part in question. Each formula
+is chosen so that the numbers it works with are no larger than the drawing needs, so it holds for planes a hair from an axis
+and for centres a million diameters off. A shortcut is taken only if its curve lies on both surfaces to within what
+rounding explains.
+
+**Everything else is traced**, from known places to known places. Known are the places where an edge of one face meets the
+other face, where edges meet, where surfaces touch, and the saddles at which lines cross. A line that closes inside both
+faces meets no edge. It turns back in each parameter of a surface, and is found there.
+
+- A place is left along every direction in which the surfaces part neither way. At a contact these come from the two second
+  forms: none where one surface stays on one side of the other, and four at a saddle.
+- Along a line the angle between the surfaces keeps its sign. Where it changes, two lines cross, and all ways that leave the
+  crossing are followed.
+- A step is the quintic that has both ends' directions and curvatures. It is taken if it stays within the fitting tolerance of
+  both surfaces, turns by less than a quarter, and passes no known place that is not also on it.
+- Where the surfaces lean by a small angle `θ`, a place on the line is known sideways only to rounding over `θ`. A line that
+  comes abreast of a known place within that ends there.
+- Lines drawn for one pair of faces are crossed with each other, and a point that cuts a line lies on every face that has the line
+  there.
+
+## What rounding leaves
+
+Three questions come up everywhere, and each has one answer in the kernel.
+
+1. **How well is a value known?** To the rounding of the largest number it was computed from (`noise(reach)`). For a surface that
+   includes the coordinates of its own centre, however far away. Nothing is searched for, fitted or told apart more finely.
+2. **Is a sign certain?** Only above what is unsure and what a fit may miss together. A search for changes of sign ends as soon as the
+   sign is certain over the stretch, or where the stretch is as short as places are known.
+3. **How closely can a curve be fitted?** No closer than its points are known. A fit measures this itself: it asks for the same
+   points a hair further along, and what then changes is noise. Where noise alone misses by more than `δ` the operation is
+   refused.
+
+What isn't known is never reported as nought: a search that cannot tell says so, and the operation is refused.
 
 ## Things a hair apart
 
@@ -86,8 +127,20 @@ which they cross sideways by more than the tolerance. Four rules keep the result
 4. **About an edge, faces too near each other for their order to be read off their directions** are put in the order in which
    solid and none take turns. Where two orders fit, the solid is asked.
 
+Curved faces that lie almost on each other follow the same rules, and four more:
+
+5. **What an edge lies on is claimed for the stretches where it does**, never for the whole edge. Between two places where it
+   crosses a face it may still lie in it to within the tolerance.
+6. **A contact is one place only as far as it is known**: along the direction in which the surfaces bend apart by `b`, to the
+   root of the rounding over `b`, and along the direction in which they do not, anywhere.
+7. **An outline that runs out along a line and straight back loses that stub.** Such stubs come from places known to the fitting
+   tolerance on lines that cross at a slight angle. Dropping them changes no edge's count.
+8. **Faces thinner than the tolerance may vanish.** The volume is then off by no more than twice the tolerance times their area.
+
 Checked on 6000 random pairs of boxes from 10⁻¹² to 10⁻⁴ apart: the volumes of all three booleans agree with rational
-arithmetic to within the tolerance times the area.
+arithmetic to within the tolerance times the area. Checked too on some 3600 pairs of curved bodies, each a copy of the other moved or
+turned by 10⁻¹⁰ to 10⁻⁴: every volume that is answered agrees with the integral over the skin of what the motion gains.
+About one pair in two hundred, all of them less than 4·10⁻⁶ apart, is refused.
 
 ## Blends
 
@@ -127,6 +180,21 @@ These rules hold for all of them:
   section and nothing is put between them.
 - Where texts differ on the result, both are offered. `Crossing` says whether two rounds that cross at a corner each run on
   into the face across, or end with their edges.
+
+## Numbers in the code
+
+The tolerances are in `numeric/src/tol.rt`, and every other number is derived. These are the ones whose reason is not plain where
+they stand:
+
+| Where | Number | Why |
+|---|---|---|
+| `measure/src/mass.rt` | 16 points a stretch | With `n` points a quarter turn of a cosine is off by `(π/2)^(2n+1) (n!)⁴ / ((2n+1) (2n)!³)`, less than rounding from 8 on. Moments hold products that turn up to twice as fast, and the same rule serves with half its points to tell what is missed. Rounding leaves a sum unsure by half a unit for each point |
+| `numeric/src/quad.rt` | the last four terms | What a rule misses is judged by the last terms of the integrand's Legendre series. The first term missed is twice as far along, and they go on falling as the last two pairs did |
+| `blend/src/tight.rt` | an eighth | A cubic rises over the straight line between its ends by no more than an eighth of the rise of the line |
+| `meet/src/section.rt` | 5 places | Two different conics share four points at most |
+| `shape/src/surface.rt`, `sheet.rt` | a quarter of a period | Newton's steps at least halve, so a first step of a quarter keeps the whole way under half a period, where the nearest turn is the right one |
+| `brep/src/region.rt` | the golden section | Other faces do nothing special at the ratio farthest from the simple ones, so a sample point there seldom lies on one |
+| `engine/src/split.rt` | 1/32 of a turn | Lines that leave a corner more nearly alike than this are compared again as far out as both still keep to how they set out |
 
 ## The boundary
 

@@ -4,7 +4,7 @@
 
 use numeric::{Elementary, HALF, ONE, Real, ZERO, lerp};
 use crate::arrange::{Cut, Piece, Run};
-use brep::{Made, Path, Refusal, Region, Side};
+use brep::{winding, Made, Path, Refusal};
 use geom::V3;
 use shape::{Surface, TURN};
 use std::collections::HashMap;
@@ -72,8 +72,6 @@ pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], poin
     Ok(loops)
 }
 
-/// How far a curve is followed from a vertex: while it keeps within this of how it sets out it only goes farther off, and
-/// what it turns by has no say in which of two is to the left.
 const SLIGHT: Real = Real::new(std::f64::consts::TAU / 32.0);
 
 fn reach(runs: &[Run], pieces: &[Piece]) -> HashMap<(usize, usize), (Real, Real)> {
@@ -129,14 +127,14 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3], merge: Real) -> Made<Vec<
     let holds = |o: usize, i: usize| {
         let own = |r: &Run| loops[o].contains(r) || loops[o].contains(&r.back());
         let off = |x: V3| loops[o].iter().all(|r| pieces[r.piece].off(x) > merge);
-        loops[i].iter().find(|r| !own(r)).is_some_and(|r| {
-            let p = &pieces[r.piece];
-            let (mut at, mut part) = (p.mid(), HALF);
-            while !off(at) && p.curve.point(lerp(p.range[0], p.range[1], part)).dist(p.curve.point(p.range[0])) > merge {
+        loops[i].iter().position(|r| !own(r)).is_some_and(|k| {
+            let p = &pieces[loops[i][k].piece];
+            let at = |part: Real| lerp(p.range[0], p.range[1], part);
+            let mut part = HALF;
+            while !off(p.curve.point(at(part))) && p.curve.point(at(part)).dist(p.curve.point(p.range[0])) > merge {
                 part *= HALF;
-                at = p.curve.point(lerp(p.range[0], p.range[1], part));
             }
-            all.around(o, at) == Some(ONE)
+            all.around(o, all.along(i, k, at(part))) == Some(ONE)
         })
     };
     let innermost = |regions: &[Vec<usize>], of: &dyn Fn(usize) -> bool| {
@@ -152,13 +150,15 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3], merge: Real) -> Made<Vec<
     if !rest.is_empty() {
         if f.region.chart.closed() {
             regions.push(rest);
-        } else if f.loops.is_empty() {
-            match innermost(&regions, &|o| all.circles(o)) {
-                Some(k) => regions[k].extend(rest),
-                None => regions.push(rest),
-            }
         } else {
             return Err(Refusal::Failed("a hole on a face is in none of its regions".to_string()));
+        }
+    }
+    let on = &f.region.surface;
+    if on.periods().iter().all(|p| p.is_some()) {
+        let ways: Vec<[Real; 2]> = paths(&loops, pieces).iter().map(|l| winding(on, l)).collect();
+        if regions.iter().any(|r| (0..2).any(|k| r.iter().map(|&i| ways[i][k]).fold(ZERO, |a, b| a + b) != 0.0)) {
+            return Err(Refusal::Failed("the outlines of a region do not go round alike".to_string()));
         }
     }
     Ok(regions.into_iter().map(|r| r.into_iter().map(|i| loops[i].clone()).collect()).collect())

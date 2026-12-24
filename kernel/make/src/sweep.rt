@@ -37,7 +37,7 @@ pub fn loft(first: &Wire, last: &Wire) -> Made<Body> {
     if !matched {
         return invalid("the two sections do not have the same parts");
     }
-    let side = |w: &Wire, f: &Frame| w.side(&|p| f.local(p).z, w.tol().merge);
+    let side = |w: &Wire, f: &Frame| w.side(&|p| f.local(p).z, w.tol().merge, w.tol().fit);
     let (Some(up), Some(down)) = (side(last, &first.frame), side(first, &last.frame)) else {
         return invalid("a section's plane meets the other section");
     };
@@ -230,7 +230,7 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
     if !(angle > 0.0 && angle <= TURN + noise(TURN)) {
         return invalid("the angle is not between nought and a whole turn");
     }
-    let fine = w.tol();
+    let fine = w.about(axis.o);
     let tol = fine.merge;
     let size = w.bounds().diagonal();
     let flat = w.frame.z.dot(axis.z).abs() * size <= tol && (axis.o - w.frame.o).dot(w.frame.z).abs() <= tol;
@@ -238,7 +238,7 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
         return invalid("the axis is not in the profile's plane");
     }
     let x = axis.z.cross(w.frame.z);
-    let Some(ahead) = w.side(&|p| (p - axis.o).dot(x), -tol) else {
+    let Some(ahead) = w.side(&|p| (p - axis.o).dot(x), -tol, fine.fit) else {
         return invalid("the profile crosses the axis");
     };
     let f = Frame::toward(axis.o, axis.z, if ahead { x } else { -x });

@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::engine::{made, meridian, on, skew, tumbled, volume};
+use brep::{Body, Made, Path};
+use engine::{common, cut, join};
+use geom::{v2, Frame, V2};
+use make::{arc, ball, block, cone, cylinder, extrude, line, revolve};
+use numeric::tol::noise;
+use numeric::{lerp, plain, real, Elementary, FRAC_PI_2, HALF, PI, Real, TAU, TWO, ZERO};
+use shape::Curve;
+
+const FAR: [Real; 5] = [Real::new(1e4), Real::new(1e5), Real::new(1e6), Real::new(1e7), Real::new(1e8)];
+
+fn near(b: Made<Body>, want: Real, far: Real) {
+    let got = volume(&made(b));
+    assert!((got - want).abs() <= want * 1e-9 + noise(far) * 10.0, "far {far}: volume {got} not {want}");
+}
+
+fn chain(corners: &[V2]) -> Vec<Path> {
+    corners.windows(2).map(|w| line(w[0], w[1])).collect()
+}
+
+fn sag(far: Real) -> Real {
+    Real::new(25.0) / (far + ((far - 5.0) * (far + 5.0)).sqrt())
+}
+
+#[test]
+fn bars_that_bulge_by_little() {
+    let f = skew();
+    for far in FAR {
+        let (up, half) = (sag(far), (Real::new(5.0) / far).asin());
+        let mut top = chain(&[v2(0.0, 0.0), v2(10.0, 0.0), v2(10.0, 8.0)]);
+        top.push(arc(v2(5.0, up + 8.0 - far), far, FRAC_PI_2 - half, half * 2.0));
+        top.push(line(v2(0.0, 8.0), v2(0.0, 0.0)));
+        let bar = made(extrude(&on(&f, top), f.z * 3.0));
+        let whole = (Real::new(250.0) / far / 3.0 + 80.0) * 3.0;
+        near(Ok(bar.clone()), whole, far);
+        let tool = made(block(&f.at(f.point(-1.0, -1.0, -1.0)), [Real::new(5.0), Real::new(20.0), Real::new(3.0)]));
+        let both = (up * 4.0 - Real::new(62.0) / far / 3.0 + 32.0) * 2.0;
+        near(common(&[&bar, &tool]), both, far);
+        near(cut(&bar, &[&tool]), whole - both, far);
+        near(join(&[&bar, &tool]), whole + 300.0 - both, far);
+        let drill = made(cylinder(&f.at(f.point(5.0, 4.0, -1.0)), TWO, Real::new(9.0)));
+        near(cut(&bar, &[&drill]), whole - PI * 12.0, far);
+    }
+}
+
+#[test]
+fn lenses_with_far_centres() {
+    let f = skew();
+    for far in FAR {
+        let (up, half) = (sag(far), (Real::new(5.0) / far).asin());
+        let mut l = chain(&[v2(0.0, 0.0), v2(5.0, 0.0), v2(5.0, 4.0)]);
+        l.push(arc(v2(ZERO, up + 4.0 - far), far, FRAC_PI_2 - half, half));
+        l.push(line(v2(ZERO, up + 4.0), v2(0.0, 0.0)));
+        let lens = made(revolve(&on(&meridian(&f), l), &f, TAU));
+        let whole = PI * 100.0 + PI * 625.0 / far / 4.0;
+        near(Ok(lens.clone()), whole, far);
+        let side = made(block(&f.at(f.point(0.0, -9.0, -9.0)), [Real::new(18.0); 3]));
+        near(common(&[&lens, &side]), whole * HALF, far);
+        near(cut(&lens, &[&side]), whole * HALF, far);
+    }
+}
+
+#[test]
+fn slight_tapers() {
+    let f = skew();
+    let five = Real::new(5.0);
+    for far in FAR {
+        let by = Real::new(50.0) / far;
+        let rod = made(cone(&f, five, five + by, Real::new(10.0)));
+        let upto = |h: Real| {
+            let top = five + by * h / 10.0;
+            PI * h / 3.0 * (five * five + five * top + top * top)
+        };
+        near(Ok(rod.clone()), upto(Real::new(10.0)), far);
+        let low = made(block(&f.at(f.point(-9.0, -9.0, -1.0)), [Real::new(18.0), Real::new(18.0), five]));
+        near(common(&[&rod, &low]), upto(Real::new(4.0)), far);
+        let side = made(block(&f.at(f.point(0.0, -9.0, -1.0)), [Real::new(18.0); 3]));
+        near(cut(&rod, &[&side]), upto(Real::new(10.0)) * HALF, far);
+    }
+}
+
+#[test]
+fn bars_bent_about_a_far_axis() {
+    let f = skew();
+    for far in FAR {
+        let axis = Frame { o: f.o - f.x * far, x: f.x, y: f.z, z: -f.y };
+        let l = chain(&[v2(far - 1.5, 0.0), v2(far + 1.5, 0.0), v2(far + 1.5, 2.0), v2(far - 1.5, 2.0), v2(far - 1.5, 0.0)]);
+        let bar = made(revolve(&on(&meridian(&axis), l), &axis, Real::new(10.0) / far));
+        near(Ok(bar.clone()), Real::new(60.0), far);
+        let end = made(ball(&f, Real::new(1.0)));
+        near(common(&[&bar, &end]), PI / 3.0, far);
+    }
+}
+
+#[test]
+fn grooves_that_are_read_back() {
+    let f = skew();
+    for far in FAR {
+        let (up, half) = (sag(far), (Real::new(5.0) / far).asin());
+        let mut l = chain(&[v2(0.0, 0.0), v2(3.0, 0.0), v2(3.0, 0.01), v2(3.02, 0.01), v2(3.02, 0.0), v2(10.0, 0.0), v2(10.0, 8.0)]);
+        l.push(arc(v2(5.0, up + 8.0 - far), far, FRAC_PI_2 - half, half * 2.0));
+        l.push(line(v2(0.0, 8.0), v2(0.0, 0.0)));
+        let bar = made(extrude(&on(&f, l), f.z * 3.0));
+        let back = made(step::read(&step::write(&bar, "bar").ok().unwrap()));
+        assert_eq!((back.faces().len(), back.edges().len()), (bar.faces().len(), bar.edges().len()));
+        near(Ok(back), (Real::new(250.0) / far / 3.0 + 80.0 - 0.0002) * 3.0, far);
+    }
+}
+
+fn closed_round(f: &Frame, r: Real, start: Real, first: usize) -> (String, String) {
+    let corner = |k: usize| {
+        let (s, c) = (start + real(k) * FRAC_PI_2 / 2.0).sin_cos();
+        let far = if k % 2 == 0 { r } else { r * TWO.sqrt() };
+        let p = f.point(far * c, far * s, ZERO);
+        format!("#{}=CARTESIAN_POINT('',({:.17},{:.17},{:.17}));\n", first + k, plain(p.x), plain(p.y), plain(p.z))
+    };
+    let points: Vec<String> = (0..9).map(|k| format!("#{}", first + k)).collect();
+    let weights: Vec<String> = (0..9).map(|k| if k % 2 == 0 { "1.".to_string() } else { format!("{:.17}", plain(HALF.sqrt())) }).collect();
+    let curve = format!(
+        "=( BOUNDED_CURVE() B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.T.,.F.) B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.) \
+         CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE(({})) REPRESENTATION_ITEM('') );",
+        points.join(","),
+        weights.join(",")
+    );
+    (curve, (0..9).map(corner).collect())
+}
+
+#[test]
+fn edges_that_pass_the_start_of_a_closed_curve() {
+    let [r, h] = [2.5, 1.75].map(Real::new);
+    for k in 0..12 {
+        let f = tumbled(k);
+        let half = made(extrude(&on(&f, vec![arc(v2(0.0, 0.0), r, -FRAC_PI_2, PI), line(v2(ZERO, r), v2(ZERO, -r))]), f.z * h));
+        let text = step::write(&half, "half").ok().unwrap();
+        let rounds: Vec<(&Frame, [Real; 2])> = half.edges().iter().filter_map(|e| if let Curve::Circle { f, .. } = &e.curve { Some((f, e.range)) } else { None }).collect();
+        assert_eq!(rounds.len(), 2);
+        let part = [0.0, 0.3, 0.5, 0.99, 1.0, 1.4][k % 6];
+        let (mut out, mut points, mut seen) = (String::new(), String::new(), 0);
+        for l in text.lines() {
+            let Some((id, _)) = l.split_once("=CIRCLE(") else {
+                out += &(if l == "ENDSEC;" && seen == 2 { format!("{points}{l}\n") } else { format!("{l}\n") });
+                continue;
+            };
+            let (g, range) = rounds[seen];
+            seen += 1;
+            let (curve, more) = closed_round(g, r, lerp(range[0], range[1], Real::new(part)), 100000 * seen);
+            points += &more;
+            out += &format!("{id}{curve}\n");
+        }
+        let back = made(step::read(&out));
+        assert_eq!((back.faces().len(), back.edges().len(), back.vertices().len()), (4, 6, 4));
+        near(Ok(back), HALF * PI * r * r * h, r);
+    }
+}

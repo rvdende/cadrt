@@ -2,13 +2,13 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, Tol, TWO, ZERO, lerp};
+use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, Tol, ZERO, lerp};
 use numeric::cheb::{self, smooth, Rule};
 use crate::folds::unfolded;
 use crate::walls::Walls;
 use brep::{lost, Body, Made, Path, Refusal, Region, Side};
 use engine::Solid;
-use geom::{v2, Bounds, Frame, V2, V3};
+use geom::{v2, Bounds, V2, V3};
 use make::{cover, sheet, Drive};
 use meet::{contours, laid, Tail};
 use nurbs::basis::clamped;

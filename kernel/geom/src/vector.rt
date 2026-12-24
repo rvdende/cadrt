@@ -102,6 +102,14 @@ impl V3 {
     }
 }
 
+pub fn both(n: V3, m: V3, [g, h]: [Real; 2]) -> Option<V3> {
+    let t = n.cross(m);
+    if numeric::negligible(t.norm(), 1.0) {
+        return None;
+    }
+    Some(n * g + t.cross(n) * ((h - g * n.dot(m)) / t.norm2()))
+}
+
 impl V2 {
     pub fn flat(self) -> V3 {
         v3(self.x, self.y, 0.0)
@@ -228,5 +236,28 @@ impl Div<Real> for V2 {
     type Output = V2;
     fn div(self, k: Real) -> V2 {
         v2(self.x / k, self.y / k)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![dialect(Rust)]
+    use super::*;
+
+    #[test]
+    fn as_far_along_both() {
+        for k in 1..60 {
+            let part = |n: f64| {
+                let x = Real::new(n).sqrt() * numeric::real::<i32>(k);
+                x - x.floor() - 0.5
+            };
+            let n = v3(part(2.0), part(3.0), part(5.0)).unit();
+            let m = (n + v3(part(7.0), part(11.0), part(13.0)) * Real::new(0.1).powi(k % 7)).unit();
+            let (g, h) = (part(17.0), part(19.0));
+            let by = both(n, m, [g, h]).unwrap();
+            let slack = by.norm() * 1e-15 + 1e-15;
+            assert!((by.dot(n) - g).abs() <= slack * 4.0 && (by.dot(m) - h).abs() <= slack * 4.0 && by.dot(n.cross(m)).abs() <= slack * 4.0, "{k}");
+        }
+        assert!(both(V3::X, V3::X, [ONE, ONE]).is_none() && both(V3::X, -V3::X, [ONE, ONE]).is_none());
     }
 }

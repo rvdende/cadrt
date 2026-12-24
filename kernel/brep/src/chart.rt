@@ -2,10 +2,10 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, real, whole};
-use geom::{v2, Frame, V2, V3};
+use numeric::{Elementary, DRAWN, HALF, INFINITY, ONE, Real, TWO, ZERO, real, whole};
+use geom::{v2, Frame, V2};
 use shape::{Surface, TURN};
-use crate::region::off;
+use crate::region::{off, Path};
 
 #[derive(Clone, Drop)]
 pub struct Chart {
@@ -25,29 +25,21 @@ fn units(s: &Surface) -> [Real; 2] {
 }
 
 impl Chart {
-    pub fn whole(s: &Surface, loops: &[Vec<V3>]) -> Chart {
-        let chart = Chart::new(s, loops);
-        if !matches!(chart.kind, Kind::Ring { cyclic: true, .. }) {
-            return chart;
-        }
-        let unit = units(s);
-        let tracks: Vec<Vec<V2>> = loops.iter().map(|l| track(s, l, unit)).collect();
-        Chart { kind: cut_up(&tracks), ..chart }
+    pub(crate) fn flat(s: &Surface) -> Chart {
+        Chart { surface: s.clone(), kind: Kind::Flat, closed: false }
     }
 
-    pub fn new(s: &Surface, loops: &[Vec<V3>]) -> Chart {
+    pub fn new(s: &Surface, tracks: &[Vec<V2>]) -> Chart {
         let periods = s.periods();
-        let flat = Chart { surface: s.clone(), kind: Kind::Flat, closed: false };
         let unit = units(s);
         match (periods[0].is_some(), periods[1].is_some()) {
-            (false, false) => flat,
+            (false, false) => Chart::flat(s),
             (true, false) | (false, true) => {
                 let way = if periods[0].is_some() { 0 } else { 1 };
                 let poles = s.poles().map(|p| p.map(|x| x / unit[1 - way]));
                 let mut lo = INFINITY;
                 let mut hi = -INFINITY;
-                for &p in loops.iter().flatten() {
-                    let q = s.invert(p, None);
+                for q in tracks.iter().flatten() {
                     let w = if way == 0 { q.y / unit[1] } else { q.x / unit[0] };
                     lo = lo.min(w);
                     hi = hi.max(w);
@@ -66,8 +58,14 @@ impl Chart {
                 Chart { surface: s.clone(), kind: ring(turn, out, lo, hi, core, false), closed }
             }
             (true, true) => {
-                let tracks: Vec<Vec<V2>> = loops.iter().map(|l| track(s, l, unit)).collect();
-                Chart { surface: s.clone(), kind: torus(&tracks), closed: false }
+                let first = tracks.iter().position(|t| turns(s, t) != [ZERO, ZERO]);
+                let [a, b] = first.map_or([ONE, ZERO], |i| turns(s, &tracks[i]));
+                let (c, d) = bezout(whole(a), whole(b));
+                let (turn, out) = ([-(real(c)), -(real(d))], [-b, a]);
+                let across = |q: &V2| out[0] * q.x / unit[0] + out[1] * q.y / unit[1];
+                let low = first.map_or(tracks, |i| &tracks[i..i + 1]).iter().flatten().map(across).fold(INFINITY, Real::min);
+                let lo = if low < INFINITY { low - 1.0 } else { ZERO };
+                Chart { surface: s.clone(), kind: ring(turn, out, lo, lo + 1.0, 1.0, true), closed: first.is_none() }
             }
         }
     }
@@ -79,11 +77,9 @@ impl Chart {
                 let unit = units(&self.surface);
                 let (a, b) = (q.x / unit[0], q.y / unit[1]);
                 let t = (turn[0] * a + turn[1] * b) * TURN;
-                let mut w = out[0] * a + out[1] * b;
-                if cyclic {
-                    w = w - (w - lo).floor();
-                }
-                let r = if hi > lo { (core + (w - lo) / (hi - lo)).max(ZERO) } else { core };
+                let w = out[0] * a + out[1] * b;
+                let far = if hi > lo { core + (w - lo) / (hi - lo) } else { core };
+                let r = if cyclic { far + (core - far).ceil().max(ZERO) } else { far.max(ZERO) };
                 v2(r * t.cos(), r * t.sin())
             }
         }
@@ -92,17 +88,38 @@ impl Chart {
     pub fn back(&self, x: V2) -> V2 {
         match self.kind {
             Kind::Flat => x,
-            Kind::Ring { turn, out, lo, hi, core, .. } => {
+            Kind::Ring { turn, out, lo, hi, core, cyclic } => {
                 let unit = units(&self.surface);
                 let t = x.y.atan2(x.x) / TURN;
                 let far = x.norm() - core;
-                let w = lo + if self.closed { far.min(ONE) } else { far } * (hi - lo);
+                let w = lo + if self.closed && !cyclic { far.min(ONE) } else { far } * (hi - lo);
                 let det = turn[0] * out[1] - turn[1] * out[0];
                 let a = (t * out[1] - w * turn[1]) / det;
                 let b = (w * turn[0] - t * out[0]) / det;
                 v2(a * unit[0], b * unit[1])
             }
         }
+    }
+
+    pub(crate) fn cyclic(&self) -> bool {
+        matches!(self.kind, Kind::Ring { cyclic: true, .. })
+    }
+
+    pub(crate) fn founds(&self, track: &[V2]) -> bool {
+        matches!(self.kind, Kind::Ring { out, cyclic: true, .. } if !self.closed && turns(&self.surface, track) == [out[1], -out[0]])
+    }
+
+    pub(crate) fn raised(&self, q: V2, by: Real) -> V2 {
+        let Kind::Ring { turn, out, cyclic: true, .. } = self.kind else { return q };
+        let (unit, det) = (units(&self.surface), turn[0] * out[1] - turn[1] * out[0]);
+        q + v2(-turn[1] * unit[0], turn[0] * unit[1]) * (by / det)
+    }
+
+    pub(crate) fn below(&self, track: &[V2]) -> Real {
+        let Kind::Ring { out, lo, cyclic: true, .. } = self.kind else { return ZERO };
+        let unit = units(&self.surface);
+        let low = track.iter().map(|q| out[0] * q.x / unit[0] + out[1] * q.y / unit[1]).fold(INFINITY, Real::min);
+        (lo + HALF - low).ceil()
     }
 
     pub fn ring(&self) -> Option<([Real; 2], [Real; 2], [Real; 2])> {
@@ -126,7 +143,7 @@ impl Chart {
             }
             return Some([p, q]);
         };
-        if cyclic && (held[1] || ways.iter().flatten().any(|(a, b, _)| (a.norm() - b.norm()).abs() > HALF)) {
+        if cyclic && held[1] {
             return None;
         }
         let mut round = held != [false; 2];
@@ -150,7 +167,7 @@ impl Chart {
         if round || p[1] - p[0] >= 1.0 {
             p = [ZERO, ONE];
         }
-        let far = [if held[0] { ZERO } else { q[0].max(core) }, if held[1] { core + 1.0 } else { q[1].min(core + 1.0) }];
+        let far = [if held[0] { ZERO } else { q[0].max(core) }, if held[1] { core + 1.0 } else if cyclic { q[1] } else { q[1].min(core + 1.0) }];
         let w = far.map(|r| lo + (r - core) * (hi - lo));
         let det = turn[0] * out[1] - turn[1] * out[0];
         let unit = units(&self.surface);
@@ -166,16 +183,16 @@ impl Chart {
                 x.x >= u[0] && x.x <= u[1] && x.y >= v[0] && x.y <= v[1]
             }
             (Kind::Flat, _) => true,
-            (Kind::Ring { core, .. }, _) => {
+            (Kind::Ring { core, cyclic, .. }, _) => {
                 let r = x.norm();
-                r >= *core && r <= core + 1.0
+                r >= *core && (*cyclic || r <= core + 1.0)
             }
         }
     }
 
     pub fn rim(&self) -> Option<Real> {
         match self.kind {
-            Kind::Ring { core, cyclic, .. } if cyclic || self.closed => Some(core + 1.0),
+            Kind::Ring { core, .. } if self.closed => Some(core + 1.0),
             _ => None,
         }
     }
@@ -189,99 +206,27 @@ fn ring(turn: [Real; 2], out: [Real; 2], lo: Real, hi: Real, core: Real, cyclic:
     Kind::Ring { turn, out, lo, hi, core, cyclic }
 }
 
-fn cut_up(tracks: &[Vec<V2>]) -> Kind {
-    let kind = torus(tracks);
-    let Kind::Ring { turn, out, .. } = kind else { return kind };
-    let mut spans: Vec<[Real; 2]> = Vec::new();
-    for t in tracks.iter().filter(|t| t.len() > 1) {
-        let d = t[t.len() - 1] - t[0];
-        if [d.x.round(), d.y.round()] == [ZERO, ZERO] {
-            continue;
-        }
-        let at: Vec<Real> = t.iter().map(|q| out[0] * q.x + out[1] * q.y).collect();
-        let (lo, hi) = at.iter().fold((INFINITY, -INFINITY), |(l, h), &x| (l.min(x), h.max(x)));
-        spans.push([lo - lo.floor(), hi - lo.floor()]);
+pub fn winding(s: &Surface, l: &[Path]) -> [Real; 2] {
+    let mut gone = v2(0.0, 0.0);
+    for p in l {
+        let t = p.sample(p.bounds().diagonal() * DRAWN);
+        let from = s.invert(p.curve.point(t[0]), None);
+        let to = t.windows(2).fold(from, |q, w| {
+            let straight = || s.beside(q, s.invert(p.curve.point(w[1]), Some(q)));
+            s.follow(&p.curve, (w[0], q), w[1]).unwrap_or_else(straight)
+        });
+        gone = gone + (to - from);
     }
-    spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    let mut best = (ZERO, ZERO);
-    let mut high = -INFINITY;
-    for (i, s) in spans.iter().enumerate() {
-        high = high.max(s[1]);
-        let next = if i + 1 < spans.len() { spans[i + 1][0] } else { spans[0][0] + 1.0 };
-        if next - high > best.0 {
-            best = (next - high, HALF * (next + high));
-        }
-    }
-    ring(turn, out, best.1, best.1 + 1.0, 1.0, true)
+    turns(s, &[v2(0.0, 0.0), gone])
 }
 
-pub fn winding(s: &Surface, points: &[V3]) -> [Real; 2] {
-    let t = track(s, points, units(s));
-    match (t.first(), t.last()) {
-        (Some(&a), Some(&b)) => {
-            let turns = |d: Real, way: usize| if s.periods()[way].is_some() { d.round() } else { ZERO };
-            [turns(b.x - a.x, 0), turns(b.y - a.y, 1)]
-        }
+pub(crate) fn turns(s: &Surface, track: &[V2]) -> [Real; 2] {
+    let [u, v] = s.periods();
+    let of = |d: Real, period: Option<Real>| period.map_or(ZERO, |p| (d / p).round());
+    match (track.first(), track.last()) {
+        (Some(a), Some(b)) => [of(b.x - a.x, u), of(b.y - a.y, v)],
         _ => [ZERO, ZERO],
     }
-}
-
-fn track(s: &Surface, points: &[V3], unit: [Real; 2]) -> Vec<V2> {
-    let mut out: Vec<V2> = Vec::with_capacity(points.len());
-    let cyclic = s.periods().map(|p| p.is_some());
-    for &p in points {
-        let q = s.invert(p, None);
-        let mut x = v2(q.x / unit[0], q.y / unit[1]);
-        if let Some(&last) = out.last() {
-            if cyclic[0] {
-                x.x -= (x.x - last.x).round();
-            }
-            if cyclic[1] {
-                x.y -= (x.y - last.y).round();
-            }
-        }
-        out.push(x);
-    }
-    out
-}
-
-fn torus(tracks: &[Vec<V2>]) -> Kind {
-    let wind = |t: &Vec<V2>| {
-        let d = t[t.len() - 1] - t[0];
-        [d.x.round(), d.y.round()]
-    };
-    let round = tracks.iter().filter(|t| t.len() > 1).map(wind).find(|w| *w != [ZERO, ZERO]);
-    let [a, b] = round.unwrap_or([ONE, ZERO]);
-    let (c, d) = bezout(whole(a), whole(b));
-    let turn = [-(real(c)), -(real(d))];
-    let out = [-b, a];
-    let way = |q: &V2| out[0] * q.x + out[1] * q.y;
-    let cut = match round {
-        Some(w) => {
-            let mut low = INFINITY;
-            let mut high = -INFINITY;
-            for t in tracks.iter().filter(|t| t.len() > 1) {
-                let x = wind(t);
-                if x == w {
-                    low = low.min(t.iter().map(way).fold(INFINITY, Real::min));
-                } else if x != [ZERO, ZERO] {
-                    high = high.max(t.iter().map(way).fold(-INFINITY, Real::max));
-                }
-            }
-            let gap = (low - high) - (low - high).floor();
-            low - HALF * gap
-        }
-        None => {
-            let mut lo = INFINITY;
-            let mut hi = -INFINITY;
-            for q in tracks.iter().flatten() {
-                lo = lo.min(way(q));
-                hi = hi.max(way(q));
-            }
-            if lo <= hi { HALF * (hi + lo + 1.0) } else { ZERO }
-        }
-    };
-    ring(turn, out, cut, cut + 1.0, 1.0, true)
 }
 
 fn bezout(a: i64, b: i64) -> (i64, i64) {
@@ -298,14 +243,12 @@ fn bezout(a: i64, b: i64) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use geom::v3;
+    use geom::{v3, V3};
 
     #[test]
     fn charts_go_both_ways() {
         let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
-        let ring = |s: &Surface, v: Real| -> Vec<V3> {
-            (0..33).map(|i| s.point(v2(real(i) / Real::new(32.0) * TURN, v))).collect()
-        };
+        let ring = |v: Real| -> Vec<V2> { (0..33).map(|i| v2(real(i) / Real::new(32.0) * TURN, v)).collect() };
         let all = [
             Surface::Cylinder { f, r: TWO },
             Surface::cone(&f, 1.0, 3.0, 4.0),
@@ -313,9 +256,9 @@ mod tests {
             Surface::Torus { f, major: Real::new(5.0), minor: TWO },
         ];
         for s in &all {
-            let mut high = ring(s, 1.2);
+            let mut high = ring(Real::new(1.2));
             high.reverse();
-            let c = Chart::new(s, &[ring(s, 0.2), high]);
+            let c = Chart::new(s, &[ring(Real::new(0.2)), high]);
             for q in [v2(0.3, 0.4), v2(3.0, 0.8), v2(5.0, 1.1)] {
                 let p = s.point(q);
                 let at = |p: V3| c.of(c.surface.invert(p, None));

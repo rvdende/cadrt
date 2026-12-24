@@ -10,4 +10,4 @@ mod vector;
 pub use bounds::Bounds;
 pub use frame::{Affine, Frame, Twist};
 pub use tree::Tree;
-pub use vector::{v2, v3, V2, V3};
+pub use vector::{both, v2, v3, V2, V3};

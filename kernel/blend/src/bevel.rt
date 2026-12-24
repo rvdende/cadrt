@@ -2,16 +2,17 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, lerp};
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO, lerp};
 use crate::across::knots;
 use crate::crease::{chained, dies, grown, onward, part, settled, Chain, Creases};
 use crate::patch::{beyond, both, changed, contact, edge, either, Wall};
-use brep::{Body, Edge, Face, Made, Parts, Refusal, Use};
+use crate::round::{misses, passed};
+use brep::{known, Body, Face, Made, Parts, Refusal, Use};
 use geom::{Affine, Frame, V3};
 use meet::{hits, Field, Search};
 use nurbs::basis::clamped;
 use nurbs::{fit_rows, BCurve, BSurface, H};
-use shape::{revolved, Curve, Surface, TURN};
+use shape::{revolved, Curve, Surface};
 use skin::{rail, Drawing, Near, DEGREE};
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -278,7 +279,7 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
                 let mut cuts = vec![lo];
                 cuts.extend(near.noughts([lo, hi], &off).into_iter().filter(|&t| e.curve.length(lo, t) > merge && e.curve.length(t, hi) > merge));
                 cuts.push(hi);
-                let is = |t: Real| foot(k, t).is_some_and(|x| crate::round::passed(near, last[k], x).iter().any(|o| o.edge == u.edge));
+                let is = |t: Real| foot(k, t).is_some_and(|x| passed(near, last[k], x).iter().any(|o| o.edge == u.edge));
                 let parts: Vec<([Real; 2], bool)> = cuts.windows(2).map(|w| ([w[0], w[1]], is(HALF * (w[0] + w[1])))).collect();
                 if parts.iter().any(|p| p.1) { Some((k, g, parts)) } else { None }
             };
@@ -353,19 +354,15 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
         };
         let (range, limits) = self.creases.ended(b.edge, open, (up, self.reach), (&curve, range), &past, &mut covers)?;
         let knots = || knots(&curve, range);
-        let rails = [0, 1].map(|k| {
-            rail(near, &curve, range, ring, &knots, &|t| foot(k, t) - curve.point(t)).map_or_else(|| Rail::At(foot(k, range[0])), Rail::Along)
+        let [one, other] = [0, 1].map(|k| {
+            rail(near, &curve, range, ring, &knots, &|t| foot(k, t) - curve.point(t)).map(|c| c.map_or_else(|| Rail::At(foot(k, range[0])), Rail::Along))
         });
+        let rails = [one?, other?];
         if lost.get() {
             return Err(Refusal::Unsupported("a chamfer that is wider than a face it would meet".to_string()));
         }
-        let mid = HALF * (lo + hi);
-        let beyond = |k: usize| {
-            let s = &near.parts.faces[on[k]].surface;
-            let x = s.point(s.invert(foot(k, mid), None));
-            !crate::round::over_hole(near, on[k], x) && crate::round::passed(near, on[k], x).iter().any(|u| self.creases.bend[u.edge] * up > 0.0 && !self.all.iter().any(|o| o.edge == u.edge))
-        };
-        if beyond(0) || beyond(1) {
+        let bars = |u: &Use| self.creases.bend[u.edge] * up > 0.0 && !self.all.iter().any(|o| o.edge == u.edge);
+        if (0..2).any(|k| misses(near, on[k], (&e.curve, [lo, hi]), self.reach, &|t| Some(foot(k, t)), &bars)) {
             return Err(Refusal::Invalid("a chamfer wider than the faces it cuts".to_string()));
         }
         let folds = |rail: &Rail| {
@@ -388,7 +385,7 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
             })
         };
         let n = b.section.points() - 1;
-        let surface = if bent { carried(near, &curve, range, ring, &knots, (n, clamped(&[ZERO, ONE], n, 0)), &shape) } else { strung(near, &rails, range)? };
+        let surface = if bent { carried(near, &curve, range, ring, &knots, (n, clamped(&[ZERO, ONE], n, 0)), &shape)? } else { strung(near, &rails, range)? };
         if lost.get() {
             return Err(Refusal::Unsupported("a bevel that cannot touch both of its faces".to_string()));
         }
@@ -600,7 +597,7 @@ fn across(s: Section, walls: &[Wall; 2], [a, b]: [V3; 2], d: V3) -> Option<Vec<H
     })
 }
 
-pub(crate) fn carried(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &dyn Fn() -> Vec<Real>, (degree, over): (usize, Vec<Real>), shape: &dyn Fn(Real) -> Vec<H>) -> Surface {
+pub(crate) fn carried(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &dyn Fn() -> Vec<Real>, (degree, over): (usize, Vec<Real>), shape: &dyn Fn(Real) -> Vec<H>) -> Made<Surface> {
     let [lo, hi] = range;
     let (first, last) = (shape(lo), shape(hi));
     let n = first.len();
@@ -619,21 +616,21 @@ pub(crate) fn carried(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knot
     };
     if goes(&steady) {
         let points = first.iter().chain(&last).copied().collect();
-        return Surface::spline(BSurface { degree: [1, degree], size: [2, n], knots: [vec![lo, lo, hi, hi], over], points });
+        return Ok(Surface::spline(BSurface { degree: [1, degree], size: [2, n], knots: [vec![lo, lo, hi, hi], over], points }));
     }
     if let Curve::Circle { f, .. } = c {
         let turned = |t: Real, i: usize| nurbs::lift(Affine::turn(f.o, f.z, t - lo).point(nurbs::drop(first[i])), first[i][3]);
         if goes(&turned) {
-            return Surface::spline(revolved(&BCurve { degree, knots: over, points: first }, f, 0.0, hi - lo));
+            return Ok(Surface::spline(revolved(&BCurve { degree, knots: over, points: first }, f, 0.0, hi - lo)));
         }
     }
-    Surface::spline(fit_rows(DEGREE, knots(), (degree, &over), ring, near.tol.fit, shape))
+    known(fit_rows(DEGREE, knots(), (degree, &over), ring, near.tol, &|t| near.loose(c, t), shape)).map(Surface::spline)
 }
 
 fn strung(near: &Near, rails: &[Rail; 2], range: [Real; 2]) -> Made<Surface> {
     let merge = near.tol.merge;
     match rails {
-        [Rail::Along(a), Rail::Along(b)] => Ok(skin::between(near, [a, b], range)),
+        [Rail::Along(a), Rail::Along(b)] => skin::between(near, [a, b], range),
         [Rail::Along(Curve::Circle { f, r }), Rail::At(p)] | [Rail::At(p), Rail::Along(Curve::Circle { f, r })] => {
             let q = f.local(*p);
             if q.x.hypot(q.y) > merge {

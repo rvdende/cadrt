@@ -3,9 +3,11 @@
 #![dialect(Rust)]
 
 use numeric::cheb::{contacts, pieces, smooth, Rule};
+use numeric::tol::noise;
 use numeric::{Elementary, HALF, INFINITY, PI, Real, Tol, ZERO};
 use brep::{Parts, Path, Region, Side, Use};
 use geom::{Bounds, V3};
+use shape::Curve;
 
 #[derive(Drop)]
 pub struct Near<'a> {
@@ -62,7 +64,7 @@ impl<'a> Near<'a> {
         let bounds = boxes.iter().fold(Bounds::EMPTY, |a, b| a.join(b));
         let most = thick[0].max(thick[1]);
         let grown = bounds.grow(most);
-        let tol = Tol::of(grown.diagonal(), grown.reach());
+        let tol = brep::tol(&grown, parts.faces.iter());
         let room = make::room(&grown);
         Near { parts, kept, thick, sharp, sheet, tol, rule: Rule::new(), regions, users, meeting, bounds, room, boxes }
     }
@@ -77,6 +79,10 @@ impl<'a> Near<'a> {
             let [a, b] = f(t);
             (a - b).norm2()
         })
+    }
+
+    pub fn loose(&self, c: &Curve, t: Real) -> Real {
+        noise(self.bounds.reach()) / c.jet(t, 1)[1].norm()
     }
 
     pub fn noughts(&self, range: [Real; 2], f: &dyn Fn(Real) -> Real) -> Vec<Real> {

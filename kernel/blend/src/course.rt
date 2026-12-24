@@ -5,8 +5,8 @@
 use numeric::{nears, Elementary, HALF, INFINITY, Real, ZERO};
 use crate::across::Across;
 use crate::crease::{gone, settled, Chain, Place, Stretch};
-use crate::round::Roll;
-use brep::{Edge, Refusal};
+use crate::round::{misses, Roll};
+use brep::{Edge, Refusal, Use};
 use geom::{V2, V3};
 use skin::Near;
 
@@ -129,6 +129,16 @@ pub(crate) fn placed(near: &Near, up: Real, e: usize, sides: [usize; 2], t: Real
 }
 
 impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
+    pub(crate) fn fits(&self, e: usize, r: Real) -> bool {
+        let (near, creases) = (self.near, self.creases);
+        let (edge, sides) = (&near.parts.edges[e], [0, 1].map(|k| near.users[e][k].0));
+        let bars = |u: &Use| creases.bend[u.edge] * self.up > 0.0 && !creases.chosen[u.edge];
+        !(0..2).any(|k| {
+            let contact = |t: Real| Some(stand(near, self.up, sides, spot(near, e, sides, t), &Hold::Here, r)?.end(k));
+            misses(near, sides[k], (&edge.curve, edge.range), self.reach, &contact, &bars)
+        })
+    }
+
     fn station(&self, e: usize, sides: [usize; 2], ball: &Across, from: Real) -> Option<Real> {
         let edge = &self.near.parts.edges[e];
         let w = ball.toward[0].cross(ball.toward[1]).unit();

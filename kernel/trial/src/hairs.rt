@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::engine::{made, meridian, on, skew, volume};
+use brep::Body;
+use draw::draw;
+use engine::{common, cut, join};
+use geom::{v2, v3, Affine, Frame, V2, V3};
+use make::{arc, ball, block, cone, cylinder, extrude, line, revolve, torus};
+use measure::mass;
+use numeric::{plain, real, Elementary, HALF, PI, Real, TWO, ZERO};
+use shape::TURN;
+
+fn shared(a: &[V2], b: &[V2]) -> Real {
+    let mut left = a.to_vec();
+    for (i, &p) in b.iter().enumerate() {
+        let d = b[(i + 1) % b.len()] - p;
+        let mut next = Vec::new();
+        for (j, &x) in left.iter().enumerate() {
+            let y = left[(j + 1) % left.len()];
+            let (h, k) = (d.cross(x - p), d.cross(y - p));
+            if h >= 0.0 {
+                next.push(x);
+            }
+            if h * k < 0.0 {
+                next.push(x + (y - x) * (h / (h - k)));
+            }
+        }
+        left = next;
+    }
+    (1..left.len().max(2) - 1).fold(ZERO, |sum, i| sum + (left[i] - left[0]).cross(left[i + 1] - left[0]) / 2.0)
+}
+
+#[test]
+fn boxes_a_hair_apart() {
+    let size = [3.0, 5.0, 2.0].map(Real::new);
+    let corners = [(0.0, 0.0), (3.0, 0.0), (3.0, 5.0), (0.0, 5.0)].map(|(x, y)| v2(Real::new(x), Real::new(y)));
+    for (i, f) in [Frame::WORLD, skew()].into_iter().enumerate() {
+        let a = block(&f, size).unwrap();
+        let whole = volume(&a);
+        let slack = mass(&a).area * a.tol().merge;
+        for k in 0..18 {
+            let hair = Real::new(0.1).powi(4 + k / 2);
+            let (turn, by) = [(hair, ZERO), (ZERO, hair), (hair, hair), (-hair, hair)][(i + k as usize) % 4];
+            let (sin, cos) = turn.sin_cos();
+            let moved = |p: V2| v2(p.x * cos - p.y * sin + by, p.x * sin + p.y * cos - by * 0.5);
+            let o = moved(corners[0]);
+            let b = block(&Frame { o: f.point(o.x, o.y, by * 0.25), x: f.x * cos + f.y * sin, y: f.y * cos - f.x * sin, z: f.z }, size).unwrap();
+            let both = shared(&corners, &corners.map(moved)) * (size[2] - by * 0.25);
+            for (got, want) in [(common(&[&a, &b]), both), (join(&[&a, &b]), whole * 2.0 - both), (cut(&a, &[&b]), whole - both)] {
+                let got = volume(&made(got));
+                assert!((got - want).abs() <= slack, "{i} {k}: {got} not {want}");
+            }
+        }
+    }
+}
+
+#[test]
+fn boxes_tipped_by_a_hair() {
+    let f = skew();
+    let size = [4.0, 1.5, 2.5].map(Real::new);
+    let a = block(&f, size).unwrap();
+    let whole = volume(&a);
+    let slack = mass(&a).area * a.tol().merge;
+    let middle = f.point(2.0, 0.75, 1.25);
+    for k in 0..12 {
+        let axis = v3(real(k % 5) - 2.0, real(k % 3) - 0.5, real(k % 4) - 1.5).unit();
+        let b = a.moved(&Affine::turn(middle, axis, Real::new(0.1).powf(real(k) * 0.7 + 4.0)));
+        let [both, all, less, more] = [common(&[&a, &b]), join(&[&a, &b]), cut(&a, &[&b]), cut(&b, &[&a])].map(|x| volume(&made(x)));
+        assert!((both + all - whole * 2.0).abs() <= slack * 2.0, "{k}");
+        assert!((less + both - whole).abs() <= slack * 2.0 && (more + both - whole).abs() <= slack * 2.0, "{k}");
+        assert!(both <= whole + slack && less >= -slack && more >= -slack);
+    }
+}
+
+#[test]
+fn convex_bodies_moved_by_a_hair() {
+    let f = skew();
+    let [r, s, h] = [2.0, 1.25, 3.0].map(Real::new);
+    let [rod, hill, bead] = [cylinder(&f, r, h), cone(&f, r, s, h), ball(&f, r)].map(made);
+    let round = PI * r * r;
+    let slant = |x: f64, y: f64, z: f64| (f.x * Real::new(x) + f.y * Real::new(y) + f.z * Real::new(z)).unit();
+    let cases = [
+        (&rod, f.x, r * h * 2.0),
+        (&rod, -f.z, round),
+        (&rod, slant(1.0, 2.0, 2.0), r * h * 2.0 * Real::new(5.0).sqrt() / 3.0 + round * 2.0 / 3.0),
+        (&hill, f.y, (r + s) * h),
+        (&hill, f.z, round),
+        (&bead, slant(3.0, -1.0, 2.0), round),
+    ];
+    for (i, (a, way, shadow)) in cases.into_iter().enumerate() {
+        let (whole, slack) = (volume(a), mass(a).area * a.tol().merge);
+        for k in [4, 7, 9, 12] {
+            let hair = Real::new(0.1).powi(k) * real(i + 2) * 0.4;
+            let b = a.moved(&Affine::shift(way * hair));
+            for (got, want) in [(cut(a, &[&b]), hair * shadow), (cut(&b, &[a]), hair * shadow), (common(&[a, &b]), whole - hair * shadow)] {
+                let got = volume(&made(got));
+                assert!((got - want).abs() <= slack + hair * hair * h, "{i} {k}: {got} not {want}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rod_tipped_by_a_hair() {
+    let f = skew();
+    let [r, h] = [2.0, 3.0].map(Real::new);
+    let a = made(cylinder(&f, r, h));
+    let slack = mass(&a).area * a.tol().merge;
+    for k in 3..13 {
+        let hair = Real::new(0.1).powi(k) * 0.7;
+        let axis = f.x * real(k % 3) + f.y;
+        let b = a.moved(&Affine::turn(f.o, axis, hair));
+        let want = hair * (r * h * h + r.powi(3) * 4.0 / 3.0);
+        for got in [cut(&a, &[&b]), cut(&b, &[&a])] {
+            let got = volume(&made(got));
+            assert!((got - want).abs() <= slack + hair * hair * 40.0, "{k}: {got} not {want}");
+        }
+    }
+}
+
+#[test]
+fn rods_that_cross_with_their_axes_a_hair_apart() {
+    let f = skew();
+    let r = Real::new(1.5);
+    let along = |o: V3, z: V3, x: V3| made(cylinder(&Frame::toward(o - z * 3.0, z, x), r, 6.0));
+    let a = along(f.o, f.z, f.x);
+    let merge = a.tol().merge;
+    for hair in [1e-2, 1e-4, 1e-6, 1e-7, 3e-8].map(Real::new).into_iter().chain([merge * 1.4, merge * 0.5, ZERO]) {
+        let b = along(f.point(ZERO, hair, ZERO), f.x, f.y);
+        let least = r - hair * HALF;
+        let slice = |t: Real| {
+            let c = (least * t.sin()).powi(2);
+            c * (r * hair * 2.0 + c).sqrt()
+        };
+        let mut both = ZERO;
+        for k in 0..60 {
+            let (lo, hi) = (HALF.powi(k + 1) * PI * HALF, HALF.powi(k) * PI * HALF);
+            both += numeric::quad::gauss(12).iter().fold(ZERO, |sum, &(x, w)| sum + slice(numeric::lerp(lo, hi, x)) * w) * (hi - lo);
+        }
+        let both = both * 8.0;
+        for (got, want) in [(common(&[&a, &b]), both), (join(&[&a, &b]), PI * r * r * 12.0 - both), (cut(&a, &[&b]), PI * r * r * 6.0 - both)] {
+            let got = volume(&made(got));
+            assert!((got - want).abs() <= merge, "{hair}: {got} not {want}");
+        }
+    }
+}
+
+fn closed(at: &[V2]) -> nurbs::BCurve {
+    let points = (0..at.len() + 3).map(|k| nurbs::lift(at[k % at.len()].flat(), 1.0)).collect();
+    nurbs::BCurve { degree: 3, knots: (0..at.len() + 7).map(|k| real::<usize>(k)).collect(), points }
+}
+
+fn parity(b: &Body) -> i64 {
+    let mut fans: Vec<usize> = (0..b.edges().len() * 2).collect();
+    let (mut uses, mut faces) = (0, 0);
+    for f in b.faces() {
+        faces += 2 - f.loops.len() as i64;
+        for l in &f.loops {
+            uses += l.len() as i64;
+            for (k, u) in l.iter().enumerate() {
+                let next = l[(k + 1) % l.len()];
+                let [i, j] = [u.edge * 2 + u.along as usize, next.edge * 2 + !next.along as usize].map(|mut i| {
+                    while fans[i] != i {
+                        i = fans[i];
+                    }
+                    i
+                });
+                fans[i.max(j)] = i.min(j);
+            }
+        }
+    }
+    let around = (0..fans.len()).filter(|&i| fans[i] == i).count() as i64;
+    (around - uses / 2 + faces) % 2
+}
+
+type Hair = ([f64; 3], [f64; 3], f64);
+
+fn hairs_apart(a: &Body, f: &Frame, hairs: &[Hair]) {
+    let (whole, merge) = (mass(a), a.tol().merge);
+    let size = a.bounds().diagonal();
+    let mesh = match draw(a, size * 1e-3).and_then(|d| d.mesh()) {
+        Ok(m) => m,
+        Err(_) => panic!("no mesh"),
+    };
+    for (k, &(by, axis, angle)) in hairs.iter().enumerate() {
+        let turn = Affine::turn(f.o, f.vector(Real::new(axis[0]), Real::new(axis[1]), Real::new(axis[2])), Real::new(angle));
+        let shift = Affine::shift(f.vector(Real::new(by[0]), Real::new(by[1]), Real::new(by[2])));
+        let gone = |p: V3| p - shift.point(turn.point(p));
+        let far = mesh.places().iter().map(|&p| gone(p).norm()).fold(ZERO, Real::max);
+        let bared = |t: &[usize; 3]| {
+            let p = t.map(|i| mesh.places()[i]);
+            let n = (p[1] - p[0]).cross(p[2] - p[0]) * HALF;
+            let g = p.map(|x| gone(x).dot(n));
+            let above = g.iter().filter(|x| **x > 0.0).count();
+            let odd = (0..3).find(|&k| (g[k] > 0.0) == (above == 1)).unwrap_or(0);
+            let part = g[odd] * (g[odd] / (g[odd] - g[(odd + 1) % 3])) * (g[odd] / (g[odd] - g[(odd + 2) % 3])) / 3.0;
+            let all = (g[0] + g[1] + g[2]) / 3.0;
+            [ZERO, part, all - part, all][above]
+        };
+        let want = mesh.triangles().iter().map(bared).fold(ZERO, |a, b| a + b);
+        let b = a.moved(&turn).moved(&shift);
+        let all = [common(&[a, &b]), join(&[a, &b]), cut(a, &[&b]), cut(&b, &[a])].map(made);
+        assert!(all.iter().all(|b| parity(b) == 0), "{k}");
+        let [both, all, less, more] = [0, 1, 2, 3].map(|i| volume(&all[i]));
+        let slack = whole.area * merge * TWO;
+        for (got, want) in [(both + all, whole.volume * TWO), (both + less, whole.volume), (both + more, whole.volume)] {
+            assert!((got - want).abs() <= slack, "{k}: {both} {all} {less} {more} of {}", whole.volume);
+        }
+        for got in [less, more] {
+            assert!((got - want).abs() <= slack + want * 0.01 + far * far * size * 20.0, "{k}: {got} not {want}");
+        }
+    }
+}
+
+fn hairs(merge: Real, size: Real) -> Vec<Hair> {
+    let still = [0.0; 3];
+    let up = [0.0, 0.0, 1.0];
+    let tip = [0.4, 1.0, 0.0];
+    let (merge, size) = (plain(merge), plain(size));
+    let mut out: Vec<Hair> = [0.7, 1.6, 40.0].map(|k| ([0.6 * k * merge, -0.8 * k * merge, 0.0], up, 0.0)).to_vec();
+    out.extend([(up, merge * 1.6), (up, 2.4e-6), (tip, merge * 2.0), (tip, 2.4e-6)].map(|(axis, by)| (still, axis, by / size)));
+    out.push(([merge, -0.6 * merge, 1e-3], up, 0.0));
+    out
+}
+
+#[test]
+fn a_free_form_post_moved_by_hairs() {
+    let f = skew();
+    let at = [v2(2.4, 0.0), v2(2.8, 1.6), v2(0.4, 3.3), v2(-1.9, 2.5), v2(-3.0, 1.3), v2(-2.6, -0.9), v2(-1.6, -1.9), v2(0.5, -2.5), v2(2.1, -1.4)];
+    let post = extrude(&on(&f, make::spline(&closed(&at))), f.z * 3.0).unwrap();
+    hairs_apart(&post, &f, &hairs(post.tol().merge, 4.0));
+}
+
+#[test]
+fn an_oval_drum_moved_by_hairs() {
+    let f = skew();
+    let quarter = |k: i32| make::elliptic(v2(0.0, 0.0), Real::new(2.1), Real::new(3.6), real::<i32>(k) * PI * HALF, PI * HALF);
+    let drum = extrude(&on(&f, (0..4).map(quarter).collect()), f.z * 2.0).unwrap();
+    hairs_apart(&drum, &f, &hairs(drum.tol().merge, 4.0));
+    hairs_apart(&drum, &f, &[([0.0; 3], [-0.240, -0.421, 0.875], 4.57e-8), ([0.0; 3], [0.199, 0.457, -0.867], 2.57e-6), ([0.0; 3], [0.694, 0.155, 0.703], 6.5e-7)]);
+}
+
+#[test]
+fn a_free_form_ring_moved_by_hairs() {
+    let f = skew();
+    let at = [v2(7.4, 0.0), v2(7.1, 1.1), v2(5.8, 2.3), v2(4.4, 1.5), v2(3.7, 1.6), v2(2.7, 0.0), v2(3.6, -1.4), v2(4.2, -2.2), v2(5.6, -1.5), v2(6.5, -1.0)];
+    let ring = revolve(&on(&meridian(&f), make::spline(&closed(&at))), &f, TURN).unwrap();
+    hairs_apart(&ring, &f, &hairs(ring.tol().merge, 8.0));
+}
+
+#[test]
+fn tori_moved_by_hairs() {
+    let f = skew();
+    let still = [0.0; 3];
+    for (major, minor, hairs) in [
+        (2.1126, 0.546, vec![(still, [0.294, -0.191, 0.937], 1.04e-7), (still, [0.068, 0.484, 0.873], 3.72e-6)]),
+        (3.8643, 0.7987, vec![([-6.06e-10, -1.27e-10, 1.07e-7], [0.0, 0.0, 1.0], 0.0), ([2.29e-10, -1.88e-10, -1.24e-12], [0.852, 0.423, -0.309], 7.83e-6)]),
+        (3.6629, 1.0699, vec![(still, [-0.877, 0.166, 0.451], 6.67e-5), ([2.19e-9, 3.44e-12, -3.12e-5], [-0.940, -0.238, 0.246], 4.47e-4)]),
+        (0.5467, 0.1888, vec![(still, [0.208, -0.655, -0.726], 2.47e-4)]),
+        (3.9426, 2.9104, vec![(still, [-0.189, -0.856, -0.481], 1.26e-7)]),
+    ] {
+        hairs_apart(&made(torus(&f, Real::new(major), Real::new(minor))), &f, &hairs);
+    }
+}
+
+#[test]
+fn cones_moved_by_hairs() {
+    let f = skew();
+    let still = [0.0; 3];
+    for (low, high, tall, hairs) in [
+        (1.1594, 0.8501, 3.4831, vec![(still, [-0.556, -0.831, -0.005], 8.88e-9)]),
+        (2.9256, 2.8111, 2.8348, vec![([1.23e-4, -1.94e-6, -7.41e-10], [-0.922, 0.271, 0.278], 8.7e-11)]),
+        (1.7743, 2.662, 3.5665, vec![([-5.31e-6, 1.55e-6, -3.02e-11], [-0.853, -0.370, -0.369], 7.43e-10)]),
+        (1.4621, 1.2116, 5.1579, vec![([2.04e-5, -5.69e-9, 2.93e-5], [0.682, 0.610, -0.403], 1.12e-10)]),
+        (1.8361, 1.5598, 4.2351, vec![(still, [-0.832, 0.546, -0.099], 1.16e-5), (still, [0.482, 0.865, 0.142], 6.33e-6)]),
+        (0.6264, 0.6274, 4.8413, vec![([2.22e-9, 7.07e-7, 1.44e-8], [0.0, 0.0, 1.0], 0.0)]),
+    ] {
+        hairs_apart(&made(cone(&f, Real::new(low), Real::new(high), Real::new(tall))), &f, &hairs);
+    }
+}
+
+#[test]
+fn a_rounded_box_moved_by_hairs() {
+    let f = skew();
+    let [w, d, r] = [3.7384, 7.1067, 1.0821].map(Real::new);
+    let middles = [v2(w - r, r), v2(w - r, d - r), v2(r, d - r), v2(r, r)];
+    let mut l = Vec::new();
+    for k in 0..4 {
+        let turn = PI * HALF * real(k);
+        let out = v2(turn.cos(), turn.sin()) * r;
+        l.push(arc(middles[k], r, turn - PI * HALF, PI * HALF));
+        l.push(line(middles[k] + out, middles[(k + 1) % 4] + out));
+    }
+    let bar = extrude(&on(&f, l), f.z * 1.5322).unwrap();
+    hairs_apart(&bar, &f, &[([-1.31e-11, -2.88e-4, 1.59e-12], [-0.056, 0.905, 0.422], 7.91e-8), ([0.0; 3], [0.804, 0.349, 0.481], 1.43e-7), ([0.0; 3], [-0.368, -0.928, -0.047], 7.63e-8)]);
+}
+
+#[test]
+fn a_free_form_ring_moved_by_a_hair() {
+    let f = skew();
+    let at = [v2(7.5, 0.0), v2(7.0, 1.0), v2(5.0, 2.5), v2(3.5, 1.5), v2(3.0, -0.5), v2(3.5, -1.5), v2(5.0, -2.0), v2(6.5, -1.5)];
+    let c = closed(&at);
+    let ring = revolve(&on(&meridian(&f), make::spline(&c)), &f, TURN).unwrap();
+    let nodes = numeric::quad::gauss(16);
+    let rises = |v: Real| {
+        let d = c.jet(v, 1);
+        d[0].x * d[1].y.abs()
+    };
+    let swept = (0..64).map(|i| nodes.iter().map(|&(x, w)| rises(real::<i32>(i) / 8.0 + 3.0 + x / 8.0) * w / 8.0).fold(ZERO, |a, b| a + b)).fold(ZERO, |a, b| a + b);
+    let far = Real::new(7e-5);
+    let moved = ring.moved(&Affine::shift(f.vector(-9e-10, -far, -2.2e-8)));
+    let (whole, less, both) = (volume(&ring), made(cut(&ring, &[&moved])), made(common(&[&ring, &moved])));
+    assert!((volume(&less) / (far * TWO * swept) - 1.0).abs() < 1e-3, "{} not {}", volume(&less), far * TWO * swept);
+    assert!((volume(&less) + volume(&both) - whole).abs() < whole * 1e-10);
+    let loops = both.faces().iter().map(|f| 2 - f.loops.len() as i64).sum::<i64>();
+    assert_eq!(both.vertices().len() as i64 - both.edges().len() as i64 + loops, 0);
+}
+
+#[test]
+fn turned_bodies_that_lean_by_little() {
+    let f = skew();
+    let at = [v2(7.5, 0.0), v2(7.0, 1.0), v2(5.0, 2.5), v2(3.5, 1.5), v2(3.0, -0.5), v2(3.5, -1.5), v2(5.0, -2.0), v2(6.5, -1.5)];
+    let free = revolve(&on(&meridian(&f), make::spline(&closed(&at))), &f, TURN).unwrap();
+    let ring = made(torus(&f, Real::new(3.4), Real::new(1.3)));
+    let cup = made(cone(&f, Real::new(2.1), Real::new(3.2), Real::new(1.7)));
+    for (b, angles) in [(ring, vec![1e-4, 1e-3, 5e-3, 1.5e-2]), (cup, vec![1e-4, 1e-3, 5e-3, 1.5e-2]), (free, vec![1e-4, 1.5e-2])] {
+        hairs_apart(&b, &f, &angles.iter().map(|&by| ([0.0; 3], [0.8, 0.6, 0.0], by)).collect::<Vec<Hair>>());
+    }
+}

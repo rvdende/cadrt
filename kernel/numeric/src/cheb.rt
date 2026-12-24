@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use crate::real::{Elementary, HALF, INFINITY, ONE, PI, Real, TWO, ZERO, lerp, real};
+use crate::real::{Elementary, EPSILON, HALF, INFINITY, ONE, PI, Real, TWO, ZERO, lerp, real};
 use crate::tol::{ORDER, PART};
 use crate::{roots, solve};
 
@@ -77,30 +77,43 @@ impl Rule {
         dot(&self.tail[0], values).abs() + dot(&self.tail[1], values).abs()
     }
 
-    fn tells(&self, seen: &[Seen], fit: Real) -> bool {
+    fn shaken(&self, c: &[Real], a: Real, b: Real) -> Real {
+        let steepest = c.windows(2).map(|w| (w[1] - w[0]).abs()).fold(ZERO, Real::max) * real(DEGREE);
+        steepest * EPSILON * a.abs().max(b.abs()) / (b - a)
+    }
+
+    fn tells(&self, seen: &[Seen]) -> bool {
         let on = |s: &Seen| s.past == [ZERO; 2];
         let beside = |a: &Seen, b: &Seen| on(a) || on(b) || (0..2).any(|way| a.past[way] * b.past[way] > 0.0);
-        let keeps = |way: usize| {
+        seen.windows(2).all(|w| next_to(&w[0], &w[1]) && beside(&w[0], &w[1])) && seen.iter().any(on)
+    }
+
+    fn passed(&self, seen: &[Seen], fit: Real) -> bool {
+        (0..2).any(|way| {
             let past: Vec<Real> = seen.iter().map(|s| s.past[way] * seen[0].past[way].signum()).collect();
             let least = self.missed(&past) - fit;
             past.iter().all(|&x| x > 0.0) && self.coefficients(&past).iter().all(|&x| x >= least)
-        };
-        seen.windows(2).all(|w| next_to(&w[0], &w[1]) && beside(&w[0], &w[1])) && (seen.iter().any(on) || keeps(0) || keeps(1))
+        })
     }
 
     pub fn extent(&self, range: [Real; 2], fit: Real, f: &dyn Fn(Real) -> Real) -> [Real; 2] {
+        self.spread(range, &|t| (f(t), fit))
+    }
+
+    pub fn spread(&self, range: [Real; 2], f: &dyn Fn(Real) -> (Real, Real)) -> [Real; 2] {
         let whole = range[1] - range[0];
         let mut out = [INFINITY, -INFINITY];
         let mut todo = vec![range];
         while let Some([a, b]) = todo.pop() {
-            let values: Vec<Real> = self.nodes.iter().map(|&t| f(lerp(a, b, t))).collect();
-            if self.missed(&values) > fit && b - a > whole * PART {
+            let (values, fits): (Vec<Real>, Vec<Real>) = self.nodes.iter().map(|&t| f(lerp(a, b, t))).unzip();
+            let c = self.coefficients(&values);
+            let fit = fits.into_iter().fold(INFINITY, Real::min);
+            if self.missed(&values) > fit + self.shaken(&c, a, b) && b - a > whole * PART {
                 let mid = HALF * (a + b);
                 todo.push([mid, b]);
                 todo.push([a, mid]);
                 continue;
             }
-            let c = self.coefficients(&values);
             let turns = roots::bernstein(&roots::derivative(&c), 0.0);
             for t in turns.into_iter().chain([ZERO, ONE]) {
                 let y = roots::value(&c, t);
@@ -119,13 +132,13 @@ impl Rule {
             if !values.iter().all(|&x| keeps(x)) {
                 return false;
             }
-            if self.missed(&values) > fit && b - a > whole * PART {
+            let c = self.coefficients(&values);
+            if self.missed(&values) > fit + self.shaken(&c, a, b) && b - a > whole * PART {
                 let mid = HALF * (a + b);
                 todo.push([mid, b]);
                 todo.push([a, mid]);
                 continue;
             }
-            let c = self.coefficients(&values);
             if c.iter().all(|&x| keeps(x)) {
                 continue;
             }
@@ -198,6 +211,20 @@ pub fn pieces(
     skip: &dyn Fn(Real, Real) -> bool,
     f: &dyn Fn(Real) -> Seen,
 ) -> Vec<Piece> {
+    told(rule, breaks, (fit, INFINITY), skip, f)
+}
+
+pub fn signs(rule: &Rule, breaks: &[Real], fit: Real, tol: Real, f: &dyn Fn(Real) -> Seen) -> Vec<Contact> {
+    contacts(&told(rule, breaks, (fit, tol), &|_, _| false, f), tol)
+}
+
+fn told(
+    rule: &Rule,
+    breaks: &[Real],
+    (fit, tol): (Real, Real),
+    skip: &dyn Fn(Real, Real) -> bool,
+    f: &dyn Fn(Real) -> Seen,
+) -> Vec<Piece> {
     let mut out = Vec::new();
     let whole = breaks[breaks.len() - 1] - breaks[0];
     for w in breaks.windows(2) {
@@ -211,10 +238,16 @@ pub fn pieces(
             let seen: Vec<Seen> = rule.nodes.iter().map(|&t| near(t).1).collect();
             let ends = [first, near(ONE - PART)];
             let values: Vec<Real> = seen.iter().map(|x| x.value).collect();
+            if !values.iter().any(|x| x.is_finite()) || rule.passed(&seen, fit) {
+                continue;
+            }
             let c = rule.coefficients(&values);
+            let fit = fit + rule.shaken(&c, a, b);
             let fits = || ends.iter().all(|(t, end)| !((roots::value(&c, *t) - end.value).abs() > fit));
             let small = b - a <= whole * PART;
-            if rule.missed(&values) <= fit && rule.tells(&seen, fit) && fits() || small && values.iter().all(|x| x.is_finite()) {
+            let missed = rule.missed(&values);
+            let sure = |sign: Real| c.iter().all(|x| x * sign > tol + missed);
+            if missed.is_finite() && missed <= fit && rule.tells(&seen) && fits() || sure(ONE) || sure(-ONE) || small && values.iter().all(|x| x.is_finite()) {
                 out.push(Piece { range: [a, b], c });
             } else if !small {
                 let mid = HALF * (a + b);

@@ -7,6 +7,10 @@ use crate::region::{Path, Region, Side};
 use crate::{Body, Edge, Face, Parts, Use};
 use geom::{Affine, Bounds, V3};
 
+pub fn tol<'a>(within: &Bounds, faces: impl Iterator<Item = &'a Face>) -> Tol {
+    Tol::of(within.diagonal(), faces.map(|f| f.surface.reach(within)).fold(within.reach(), Real::max))
+}
+
 impl Edge {
     pub fn at(&self, t: Real) -> V3 {
         self.curve.point(t)
@@ -46,8 +50,7 @@ impl Body {
     }
 
     pub fn tol(&self) -> Tol {
-        let b = self.bounds();
-        Tol::of(b.diagonal(), b.reach())
+        tol(&self.bounds(), self.faces().iter())
     }
 
     pub fn paths(&self, face: usize) -> Vec<Vec<Path>> {
@@ -169,7 +172,7 @@ impl<'a> Look<'a> {
         let boxes: Vec<Bounds> = regions.iter().map(|r| r.bounds()).collect();
         let spans = body.edges().iter().map(|e| e.bounds()).collect();
         let bounds = boxes.iter().fold(Bounds::EMPTY, |a, b| a.join(b));
-        Look { body, sides: body.sides(), tol: Tol::of(bounds.diagonal(), bounds.reach()), bounds, regions, boxes, spans }
+        Look { body, sides: body.sides(), tol: tol(&bounds, body.faces().iter()), bounds, regions, boxes, spans }
     }
 
     pub fn nearest(&self, p: V3) -> Option<V3> {

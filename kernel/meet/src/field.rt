@@ -2,8 +2,8 @@
 
 #![dialect(Rust)]
 
-use numeric::{cheb::{self, Seen}, Elementary, EPSILON, HALF, ONE, Real, ZERO};
-use geom::{v2, Frame, Twist, V2, V3};
+use numeric::{cheb::{self, Seen}, tol::noise, Elementary, EPSILON, HALF, ONE, Real, Tol, ZERO};
+use geom::{v2, Bounds, Frame, Twist, V2, V3};
 use shape::{Curve, Pole, Surface};
 use std::cell::Cell;
 
@@ -27,9 +27,24 @@ impl Form {
         Form { axes: self.axes, turn: [bent(self.turn[0]), self.turn[1], bent(self.turn[2])] }
     }
 
+    pub fn most(&self) -> Real {
+        self.turn[0].abs().max(self.turn[2].abs()) + self.turn[1].abs()
+    }
+
     pub fn bend(&self, d: V3, e: V3) -> Real {
         let ([a, b], [c, f]) = ([d, e].map(|x| x.dot(self.axes[0])), [d, e].map(|x| x.dot(self.axes[1])));
         self.turn[0] * a * b + self.turn[1] * (a * f + c * b) + self.turn[2] * c * f
+    }
+}
+
+impl<'a> Field<'a> {
+    pub fn again(&self) -> Field<'a> {
+        match self {
+            Field::Surface(s, _) => Field::of(*s),
+            Field::Wall { curve, range, on } => Field::Wall { curve: *curve, range: *range, on: *on },
+            Field::Slip { on, way, rate, .. } => Field::slip(*on, *way, *rate),
+            Field::Level { on, f, off } => Field::Level { on: *on, f: *f, off: *off },
+        }
     }
 }
 
@@ -44,6 +59,18 @@ impl Field<'_> {
 
     pub fn rate(&self) -> Real {
         if let Field::Slip { rate, .. } = self { *rate } else { ONE }
+    }
+
+    pub fn unsure(&self, c: &Curve, tol: &Tol, within: &Bounds) -> Real {
+        let wall = if let Field::Wall { curve, .. } = self { Some(*curve) } else { None };
+        if [Some(c), wall].into_iter().flatten().any(|c| matches!(c, Curve::Spline(_))) { tol.fit } else { noise(self.reach(within)) }
+    }
+
+    pub fn reach(&self, within: &Bounds) -> Real {
+        match self {
+            Field::Surface(s, _) | Field::Wall { on: s, .. } | Field::Slip { on: s, .. } => s.reach(within),
+            Field::Level { on, .. } => Surface::Plane(**on).reach(within),
+        }
     }
 
     pub fn surface(&self) -> Option<&Surface> {

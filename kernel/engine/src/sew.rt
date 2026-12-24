@@ -9,7 +9,7 @@ use crate::split::trace;
 use brep::{Body, Edge, Made, Parts, Refusal, Use};
 use geom::{Bounds, V3};
 use numeric::Tol;
-use shape::{Curve, Surface};
+use shape::Curve;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol, holds: &dyn Fn(V3) -> Option<bool>) -> Made<Body> {
@@ -177,7 +177,8 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
         prune(&mut runs, &a.pieces);
         let surface = &a.faces[first.face].region.surface;
         let loops = trace(surface, first.flip, &runs, &a.pieces, &a.points)?;
-        let rim = |l: &Vec<Run>| goes_round(surface, l, &a.pieces) && !l.iter().all(|r| runs.contains(&r.back()));
+        let round = |l: &[Run]| brep::winding(surface, &l.iter().map(|r| a.pieces[r.piece].path(r.along)).collect::<Vec<brep::Path>>()) != [ZERO, ZERO];
+        let rim = |l: &Vec<Run>| round(l) && !l.iter().all(|r| runs.contains(&r.back()));
         if surface.periods().iter().all(|p| p.is_some()) && !loops.iter().any(rim) {
             out.extend(members);
             continue;
@@ -185,19 +186,6 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
         out.push(Kept { face: first.face, flip: first.flip, loops });
     }
     Ok(out)
-}
-
-fn goes_round(s: &Surface, l: &[Run], pieces: &[Piece]) -> bool {
-    let mut points = Vec::new();
-    for r in l {
-        let p = &pieces[r.piece];
-        let mut t = p.curve.sample(p.range[0], p.range[1], p.bounds().diagonal() * numeric::DRAWN);
-        if !r.along {
-            t.reverse();
-        }
-        points.extend(t.into_iter().map(|t| p.curve.point(t)));
-    }
-    brep::winding(s, &points) != [ZERO, ZERO]
 }
 
 fn prune(runs: &mut Vec<Run>, pieces: &[Piece]) {

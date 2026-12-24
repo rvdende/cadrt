@@ -269,7 +269,7 @@ impl Go {
                 let go = m.twist();
                 let spins = |p: &Path| [p.from(), p.middle(), p.to()].iter().all(|&x| go.at(x).dist(m.axis.z * m.rise) <= tol.merge);
                 let wound = m.angle > 0.0 && m.rise != 0.0 && w.loops.iter().flatten().any(spins);
-                !wound && far > 0.0 && w.side(&|x| go.at(x).dot(w.frame.z), -tol.merge) == Some(true)
+                !wound && far > 0.0 && w.side(&|x| go.at(x).dot(w.frame.z), -tol.merge, tol.fit) == Some(true)
             }
             Go::Track(m) => {
                 let long = m.path.range[1] - m.path.range[0];
@@ -433,7 +433,7 @@ fn layout(w: &Wire, way: &[Step], law: &Law, mitred: bool) -> Made<Way> {
             return invalid("the section does not come back as it left");
         }
     }
-    let section = if w.side(&|x| goes[0].onward(x).dot(w.frame.z), -tol.merge) == Some(false) { w.turned() } else { w.clone() };
+    let section = if w.side(&|x| goes[0].onward(x).dot(w.frame.z), -tol.merge, tol.fit) == Some(false) { w.turned() } else { w.clone() };
     let corners = (0..n).filter(|&k| bent(k)).map(|k| (k, curves[k].to(), [heads[k][1], heads[(k + 1) % n][0]])).collect();
     Ok(Way { section, goes, places, corners, closed: closed && (mitred || !bent(n - 1)), tol })
 }

@@ -163,10 +163,7 @@ impl Reader {
                 }
             }
         }
-        let mut all = Bounds::EMPTY;
-        for p in r.file.named("CARTESIAN_POINT") {
-            all = all.with(r.point(p)?);
-        }
+        let all = r.bounds()?;
         r.merge = Tol::of(all.diagonal(), all.reach()).merge;
         r.within = r.merge;
         for u in r.file.named("UNCERTAINTY_MEASURE_WITH_UNIT") {
@@ -177,6 +174,45 @@ impl Reader {
             }
         }
         Ok(r)
+    }
+
+    fn bounds(&self) -> Made<Bounds> {
+        let mut out = Bounds::EMPTY;
+        for v in self.file.named("VERTEX_POINT") {
+            out = out.with(self.point(self.reference(self.record(v)?, 1)?)?);
+        }
+        for l in self.file.named("POLY_LOOP") {
+            for p in arg(self.record(l)?, 1)?.ids().unwrap_or_default() {
+                out = out.with(self.point(p)?);
+            }
+        }
+        for l in self.file.named("COORDINATES_LIST") {
+            for p in self.places(self.record(l)?)? {
+                out = out.with(p);
+            }
+        }
+        for e in self.file.named("EDGE_CURVE") {
+            let r = self.record(e)?;
+            if self.reference(r, 1)? != self.reference(r, 2)? {
+                continue;
+            }
+            let c = self.curve(self.reference(r, 3)?, &[], None);
+            let whole = c.as_ref().ok().and_then(|c| Some((c, c.period().map(|t| [ZERO, t]).or(c.range())?)));
+            if let Some((c, [a, b])) = whole {
+                out = out.join(&c.bounds(a, b));
+            }
+        }
+        Ok(out)
+    }
+
+    fn places(&self, coordinates: &Record) -> Made<Vec<V3>> {
+        let mut out = Vec::new();
+        for p in some(arg(coordinates, 2)?.list(), "has coordinates that are not a list")? {
+            let c = some(p.numbers(), "has a coordinate that is not numbers")?;
+            let at = |i: usize| c.get(i).map_or(ZERO, |&x| Real::new(x) * self.length);
+            out.push(v3(at(0), at(1), at(2)));
+        }
+        Ok(out)
     }
 
     fn unit(&self, id: usize) -> Made<Real> {
@@ -560,14 +596,7 @@ impl Reader {
     }
 
     fn triangles(&self, r: &Record) -> Made<Vec<[V3; 3]>> {
-        let coords = self.record(self.reference(r, 1)?)?;
-        let list = some(arg(coords, 2)?.list(), "has coordinates that are not a list")?;
-        let mut points = Vec::with_capacity(list.len());
-        for p in list {
-            let c = some(p.numbers(), "has a coordinate that is not numbers")?;
-            let at = |i: usize| c.get(i).map_or(ZERO, |&x| Real::new(x) * self.length);
-            points.push(v3(at(0), at(1), at(2)));
-        }
+        let points = self.places(self.record(self.reference(r, 1)?)?)?;
         let face = r.name.ends_with("_FACE");
         let first = if face { 5 } else { 4 };
         let index = arg(r, first)?.numbers().unwrap_or_default();
@@ -687,30 +716,18 @@ impl Reader {
         let c = self.curve(self.reference(&r, 3)?, &[p1, p2], None)?;
         let (t1, t2) = (c.nearest_whole(p1), c.nearest_whole(p2));
         let ([a, b], ends) = if same { ([t1, t2], [v1, v2]) } else { ([t2, t1], [v2, v1]) };
-        let closed = v1 == v2;
-        let whole = c.range().filter(|w| c.point(w[0]).dist(c.point(w[1])) <= self.merge);
-        if closed && c.period().is_none() && whole.is_none() {
-            self.edges.insert(id, None);
-            return Ok(None);
-        }
-        let range = match (c.period(), whole) {
-            (Some(t), _) => {
-                let mut b = b;
-                if closed {
-                    b = a + t;
-                }
-                while b <= a {
-                    b = b + t;
-                }
-                [a, b]
+        let range = match c.turn(self.merge) {
+            Some(turn) => [a, a + turn - shape::wrapped(a - b, ZERO, turn)],
+            None if v1 == v2 => {
+                self.edges.insert(id, None);
+                return Ok(None);
             }
-            (None, Some(whole)) if closed => whole,
-            _ => [a, b],
+            None => [a, b],
         };
         if !(range[0] < range[1]) {
             return broken(&format!("has an edge #{id} that runs against its curve"));
         }
-        let e = Some((self.parts.edge(c, range, ends), same));
+        let e = Some((self.parts.edge(c.around(range), range, ends), same));
         self.edges.insert(id, e);
         Ok(e)
     }

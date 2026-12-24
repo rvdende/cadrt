@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use blend::{fillet, Crossing};
+use brep::{Body, Made};
+use engine::{cut, join};
+use geom::{v3, Frame};
+use make::{block, cylinder};
+use numeric::Real;
+
+fn bracket() -> Made<Body> {
+    let at = |z: Real| Frame::WORLD.at(v3(30.0, 20.0, z));
+    let plate = block(&Frame::WORLD, [60.0, 40.0, 8.0])?;
+    let post = cylinder(&at(Real::new(8.0)), 12.0, 22.0)?;
+    let bore = cylinder(&at(Real::new(0.0)), 7.0, 30.0)?;
+    let part = cut(&join(&[&plate, &post])?, &[&bore])?;
+    let foot = part.edge_at(v3(42.0, 20.0, 8.0)).unwrap();
+    fillet(&part, &[foot], 4.0, Crossing::RunOn)
+}
+
+fn main() {
+    let part = bracket().ok().unwrap();
+    let m = measure::mass(&part);
+    eprintln!("volume {}, area {}", numeric::plain(m.volume), numeric::plain(m.area));
+    println!("{}", step::write(&part, "bracket").ok().unwrap());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use numeric::PI;
+
+    #[test]
+    fn volume() {
+        let exact = Real::new(19200.0) + Real::new(6566.0) / 3.0 * PI - Real::new(128.0) * PI * PI;
+        let is = measure::mass(&bracket().ok().unwrap()).volume;
+        assert!((is / exact - 1.0).abs() < 1e-12);
+    }
+}

@@ -2,15 +2,18 @@
 
 #![dialect(Rust)]
 
-use numeric::{lerp, real, Elementary, HALF, INFINITY, ONE, PI, Real, ZERO};
+use numeric::tol::noise;
+use numeric::{lerp, nears, real, Elementary, HALF, INFINITY, ONE, PI, Real, ZERO};
+use numeric::cheb::{contacts, pieces, smooth};
 use crate::across::{knots, Across};
+use crate::course::too_big;
 use crate::crease::{far, leaves, Creases, End};
-use crate::patch::{blended, contact, edge, region, some, Patch, Wall};
+use crate::patch::{blended, bounded, contact, edge, region, Patch, Wall};
 use crate::way::{ended, joined, taken, Way};
 use std::collections::BTreeSet;
-use brep::{Body, Edge, Made, Parts, Path, Refusal, Region, Side, Use};
-use engine::{arrange, Arrangement, Piece};
-use geom::{Frame, V3};
+use brep::{known, Body, Edge, Made, Parts, Path, Refusal, Side, Use};
+use engine::{arrange, Piece};
+use geom::{both, Frame, V3};
 use meet::{hits, Field, Search};
 use shape::{Curve, Surface, TURN};
 use skin::{draw, rail, Drawing, Near, Origin, DEGREE};
@@ -181,16 +184,41 @@ pub(crate) struct Rest {
     arcs: Vec<Arc>,
 }
 
+fn foot(near: &Near, o: Origin, q: V3) -> Option<V3> {
+    match o {
+        Origin::Face(f) => {
+            let s = &near.parts.faces[f].surface;
+            Some(s.point(s.invert(q, None)))
+        }
+        Origin::Edge(e) => {
+            let edge = &near.parts.edges[e];
+            Some(edge.curve.point(edge.curve.nearest(q, edge.range[0], edge.range[1])))
+        }
+        Origin::Vertex(v) => Some(near.parts.vertices[v]),
+        Origin::Other => None,
+    }
+}
+
 fn toward(near: &Near, up: Real, o: Origin, q: V3) -> V3 {
     match o {
         Origin::Face(f) => near.out(f, q) * up,
-        Origin::Edge(e) => {
-            let edge = &near.parts.edges[e];
-            (edge.curve.point(edge.curve.nearest(q, edge.range[0], edge.range[1])) - q).unit()
-        }
-        Origin::Vertex(v) => (near.parts.vertices[v] - q).unit(),
-        Origin::Other => V3::ZERO,
+        _ => foot(near, o, q).map_or(V3::ZERO, |x| (x - q).unit()),
     }
+}
+
+fn across(near: &Near, up: Real, c: &Curve, r: Real, t: Real, touched: [Origin; 2]) -> Across {
+    let q = c.point(t);
+    let ways = |q: V3| touched.map(|o| toward(near, up, o, q));
+    let seat = match c {
+        Curve::Spline(_) => {
+            let [n, m] = ways(q);
+            let off = |o: Origin, d: V3| (foot(near, o, q).unwrap_or(q + d * r) - q).dot(d) - r;
+            both(n, m, [off(touched[0], n), off(touched[1], m)])
+        }
+        _ => None,
+    };
+    let q = seat.map_or(q, |by| q + by);
+    Across::new(q, r, ways(q), c.tangent(t), near.tol.merge)
 }
 
 fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing, corners: &mut Vec<Arc>) -> Made<Vec<Patch>> {
@@ -262,18 +290,8 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing, corners: &mut
         let wanted = |f: usize| next.contains(&f) || ways.iter().any(|w| reaches(&near, f, &w.piece, r)) || !all && smooth(f).iter().any(|&g| kept[g]);
         let more: Vec<usize> = (0..kept.len()).filter(|&f| !kept[f] && (next.contains(&f) || heeded[f] && wanted(f))).collect();
         if more.is_empty() {
-            let beyond = |e: usize| {
-                let m = parts.edges[e].mid_point();
-                let foot = |w: &Way| w.piece.curve.point(w.piece.curve.nearest(m, w.piece.range[0], w.piece.range[1]));
-                let Some(q) = ways.iter().filter(|w| w.edges.contains(&e)).map(foot).min_by(|x, y| x.dist(m).total_cmp(&y.dist(m))) else { return false };
-                creases.near.users[e].iter().any(|&(f, _)| {
-                    let s = &parts.faces[f].surface;
-                    let x = s.point(s.invert(q, None));
-                    !over_hole(creases.near, f, x) && roll.passed(f, x).iter().any(|u| creases.bend[u.edge] * up > 0.0 && !creases.chosen[u.edge])
-                })
-            };
-            if chosen.iter().any(|&e| beyond(e)) {
-                return Err(Refusal::Invalid("a ball too big for the faces it blends".to_string()));
+            if chosen.iter().any(|&e| !roll.fits(e, r)) {
+                return Err(too_big());
             }
             return match brep::lost("the ball touches two faces", &a.lost) {
                 Some(why) => Err(why),
@@ -330,11 +348,19 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         toward(self.near, self.up, o, q)
     }
 
+    pub(crate) fn blur(&self, o: Origin, q: V3) -> Real {
+        let (d, by) = (self.toward(o, q), self.near.tol.merge);
+        let f = Frame::on(q, d);
+        let moved = [f.x, f.y].map(|e| self.toward(o, q + e * by).dist(d));
+        noise(self.near.bounds.reach()) * moved[0].max(moved[1]) / by
+    }
+
     pub(crate) fn sharp(&self, a: Origin, b: Origin, q: V3) -> bool {
-        match (a, b) {
-            (Origin::Face(f), Origin::Face(g)) => f != g && self.creases.sharp(f, g, self.up, q),
-            _ => false,
-        }
+        let (Origin::Face(f), Origin::Face(g)) = (a, b) else { return false };
+        let Some(e) = self.creases.between(f, g, self.up, q).filter(|&e| f != g && !self.creases.chosen[e]) else { return false };
+        let edge = &self.near.parts.edges[e];
+        let x = edge.curve.point(edge.curve.nearest(q, edge.range[0], edge.range[1]));
+        self.amid(q, [a, b].map(|o| (o, self.toward(o, q))), (e, x))
     }
 
     pub(crate) fn touches(&self, f: usize, q: V3, on: &[Origin]) -> bool {
@@ -342,8 +368,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
     }
 
     pub(crate) fn foot(&self, f: usize, q: V3) -> V3 {
-        let s = &self.near.parts.faces[f].surface;
-        s.point(s.invert(q, None))
+        foot(self.near, Origin::Face(f), q).unwrap_or(q)
     }
 
     pub(crate) fn touches_at(&self, f: usize, x: V3, q: V3, on: &[Origin]) -> bool {
@@ -434,12 +459,12 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         }
         let mid = HALF * (range[0] + range[1]);
         let ahead = c.tangent(mid).dot(edge.curve.tangent(foot(mid))) > 0.0;
-        let to = match edge.curve.period() {
+        let to = match edge.curve.turn(near.tol.merge) {
             Some(turn) if ring => from + if ahead { turn } else { -turn },
-            Some(_) => if ahead { shape::wrap(to, from) } else { shape::wrap(to, from - TURN) },
+            Some(turn) => shape::wrapped(to, if ahead { from } else { from - turn }, turn),
             None => to,
         };
-        Some((edge.curve.clone(), [from, to]))
+        Some((edge.curve.around([from.min(to), from.max(to)]), [from, to]))
     }
 
     fn rides(&self, c: &Curve, r: Real, t: Real, touched: [Origin; 2], arc: &dyn Fn(Real) -> V3) -> bool {
@@ -508,8 +533,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let c = &c.past(range);
         let ring = c.point(range[0]).dist(c.point(range[1])) <= near.tol.merge && c.tangent(range[0]).dist(c.tangent(range[1])) * near.bounds.diagonal() <= near.tol.merge;
         let knots = || knots(c, range);
-        let way = |k: usize, t: Real| toward(near, up, touched[k], c.point(t));
-        let at = |t: Real| Across::new(c.point(t), r, [way(0, t), way(1, t)], c.tangent(t), near.tol.merge);
+        let at = |t: Real| across(near, up, c, r, t, touched);
         // About a circle of radius `m` the pipe crosses itself where a direction `d` of its section has `r d·n ≥ m`, `n` toward
         // the circle's middle: a ball that would roll there cannot make the round.
         if let Curve::Circle { f, r: m } = c {
@@ -530,13 +554,14 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let surface = match c {
             Curve::Line { o, d } => Surface::Cylinder { f: Frame::on(*o, *d), r },
             Curve::Circle { f, r: major } => Surface::Torus { f: *f, major: *major, minor: r },
-            _ => Surface::spline(nurbs::fit_rows(DEGREE, knots(), (2, &Across::knots()), ring, near.tol.fit, &|t| at(t).row())),
+            _ => Surface::spline(known(nurbs::fit_rows(DEGREE, knots(), (2, &Across::knots()), ring, near.tol, &|t| near.loose(c, t), &|t| at(t).row()))?),
         };
         let rails = [0, 1].map(|k| match touched[k] {
-            Origin::Edge(e) => self.along(e, c, range, ring),
-            _ => Some((rail(near, c, range, ring, &knots, &|t| way(k, t) * r)?, range)),
+            Origin::Edge(e) => Ok(self.along(e, c, range, ring)),
+            _ => rail(near, c, range, ring, &knots, &|t| at(t).end(k) - c.point(t)).map(|c| c.map(|c| (c, range))),
         });
-        Ok(self.lay(surface, range, ring, rails, &at, (ends, held), touched, limits, out))
+        let [a, b] = rails;
+        Ok(self.lay(surface, range, ring, [a?, b?], &at, (ends, held), touched, limits, out))
     }
 
     pub(crate) fn lay(
@@ -691,7 +716,8 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                 for (j, (k, from)) in feet.into_iter().enumerate() {
                     if let Some(end) = self.creases.ends.iter().find(|end| (end.edge, end.k) == (e, k)) {
                         if end.bare {
-                            out.cover(&Surface::Plane(Frame::on(c.point(from), c.tangent(from))), near);
+                            let at = across(near, self.up, c, self.r, range[j], pair);
+                            out.cover(&Surface::Plane(Frame::on(at.o, at.ahead)), near);
                         }
                         ends[j] = At::Corner(edges[e].ends[k]);
                         continue;
@@ -734,14 +760,37 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let mid = c.nearest_whole(edge.mid_point());
         let first = if edge.curve.tangent(edge.mid()).dot(c.tangent(mid)) > 0.0 { 0 } else { 1 };
         let mut at = [first, 1 - first].map(|k| (k, foot(edge.ends[k])));
-        if let Some(turn) = c.period() {
-            let mid = shape::wrap(mid, HALF * (lo + hi - turn));
-            let part = |x: Real| if edge.ends[0] == edge.ends[1] { HALF * turn } else { shape::wrap(x, 0.0) };
+        if let Some(turn) = c.turn(near.tol.merge) {
+            let mid = shape::wrapped(mid, HALF * (lo + hi - turn), turn);
+            let part = |x: Real| shape::wrapped(x, ZERO, turn);
             at = [(at[0].0, mid - part(mid - at[0].1)), (at[1].0, mid + part(at[1].1 - mid))];
         }
         let whole = c.period().is_some() && w.piece.ends[0] == w.piece.ends[1];
         let [a, b] = if whole { [at[0].1, at[1].1] } else { [at[0].1.max(lo), at[1].1.min(hi)] };
         if b > a && c.length(a, b) > near.tol.merge && self.rounds(w, pairs, HALF * (a + b)).iter().any(|x| x.0 == e) { Some(at) } else { None }
+    }
+
+    fn squared(&self, c: &Curve, t: Real, e: usize, k: usize) -> Real {
+        let near = self.near;
+        let p = near.parts.vertices[near.parts.edges[e].ends[k]];
+        let [(f, _), (g, _)] = near.users[e][..] else { return t };
+        let ahead = |q: V3| near.out(f, q).cross(near.out(g, q)).unit();
+        let off = |t: Real| {
+            let q = c.point(t);
+            (p - q).dot(ahead(q))
+        };
+        let (mut a, mut from) = (t, off(t));
+        let mut b = a + from / c.jet(a, 1)[1].dot(ahead(c.point(a)));
+        let mut last = INFINITY;
+        loop {
+            let to = off(b);
+            let step = to * (b - a) / (from - to);
+            if !(step.is_finite() && nears(step.abs(), last)) {
+                return b;
+            }
+            last = step.abs();
+            (a, from, b) = (b, to, b + step);
+        }
     }
 
     fn end(&self, ways: &mut [Way], points: &mut Vec<V3>) {
@@ -755,6 +804,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                     if k != end.k || past > 0.0 && p.curve.length(t.min(p.range[j]), t.max(p.range[j])) > merge {
                         continue;
                     }
+                    let t = self.squared(&p.curve, t, end.edge, k);
                     if let Some(turn) = p.curve.period().filter(|_| p.ends[0] == p.ends[1]) {
                         p.range[1 - j] = t + if j == 0 { turn } else { -turn };
                     }
@@ -934,10 +984,14 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             all.extend(uses);
             loops.push(all);
         }
+        let sphere = Surface::Sphere { f: Frame::WORLD.at(q), r: self.r };
+        if arcs.is_empty() {
+            loops.retain(|l| bounded(&out.parts, &sphere, false, &[l.clone()]).runs_left(0, &|_| false));
+        }
         if loops.is_empty() {
             return None;
         }
-        let ball = out.face(Surface::Sphere { f: Frame::WORLD.at(q), r: self.r }, false, loops);
+        let ball = out.face(sphere, false, loops);
         for s in &shelves {
             out.cover(s, self.near);
         }
@@ -999,7 +1053,25 @@ pub(crate) fn passed(near: &Near, f: usize, x: V3) -> Vec<Use> {
     uses.filter(beyond).collect()
 }
 
-pub(crate) fn over_hole(near: &Near, f: usize, x: V3) -> bool {
-    let r = &near.regions[f];
-    r.nearest_edge(x).is_some_and(|(_, [i, _], _)| r.around(i, x).is_some_and(|n| n != 0.0))
+pub(crate) fn crossed(near: &Near, (f, u): (usize, &Use), (c, range): (&Curve, [Real; 2]), far: Real, foot: &dyn Fn(Real) -> Option<V3>) -> Vec<Real> {
+    let (e, merge) = (&near.parts.edges[u.edge], near.tol.merge);
+    let wall = Field::Wall { curve: &e.curve, range: e.range, on: &near.parts.faces[f].surface };
+    let skip = |a: Real, b: Real| wall.off(c.point(HALF * (a + b))) > far + c.bounds(a, b).diagonal() + merge;
+    let seen = |t: Real| foot(t).map_or_else(|| smooth(ZERO / ZERO), |x| wall.seen(x));
+    let found = pieces(&near.rule, &range, near.tol.fit, &skip, &seen);
+    contacts(&found, merge).iter().map(|k| k.at).filter(|&t| foot(t).is_some_and(|x| wall.off(x) <= merge)).collect()
+}
+
+pub(crate) fn misses(near: &Near, f: usize, c: (&Curve, [Real; 2]), far: Real, foot: &dyn Fn(Real) -> Option<V3>, bars: &dyn Fn(&Use) -> bool) -> bool {
+    let off = |a: Real, b: Real| foot(HALF * (a + b)).is_some_and(|x| passed(near, f, x).iter().any(|u| bars(u)));
+    let [lo, hi] = c.1;
+    if !off(lo, hi) {
+        return false;
+    }
+    let mut cuts = vec![lo, hi];
+    for u in near.parts.faces[f].loops.iter().flatten().filter(|u| bars(u)) {
+        cuts.extend(crossed(near, (f, u), c, far, foot));
+    }
+    cuts.sort_by(|a, b| a.total_cmp(b));
+    cuts.windows(2).all(|w| off(w[0], w[1]))
 }

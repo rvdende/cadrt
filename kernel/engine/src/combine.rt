@@ -6,11 +6,10 @@ use numeric::{Elementary, PI, Real, TWO};
 use crate::{build, Candidates, Solid};
 use brep::{Body, Made, Parts};
 use geom::Bounds;
-use numeric::Tol;
 
 pub fn combine(bodies: &[&Body], rule: &dyn Fn(&[bool]) -> bool) -> Made<Body> {
     let bounds = bodies.iter().fold(Bounds::EMPTY, |b, x| b.join(&x.bounds()));
-    let tol = Tol::of(bounds.diagonal(), bounds.reach());
+    let tol = brep::tol(&bounds, bodies.iter().flat_map(|b| b.faces().iter()));
     let mut parts = Parts::new();
     for b in bodies {
         parts.add(&Parts::from(*b));

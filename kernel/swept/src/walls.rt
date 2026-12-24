@@ -5,7 +5,7 @@
 use numeric::cheb::{contacts, pieces, smooth};
 use numeric::{Elementary, HALF, ONE, Real, ZERO, lerp};
 use crate::Screw;
-use brep::{Body, Made, Parts, Path, Refusal, Use};
+use brep::{Body, Made, Parts, Path, Use};
 use engine::{Candidates, Oracle, Solid};
 use geom::{Frame, Twist, V3};
 use meet::{hits, slips, Field, Search, Tail};
@@ -106,18 +106,11 @@ impl Walls {
         let mut out = Vec::new();
         for (f, face) in b.faces().iter().enumerate() {
             let slip = Field::slip(&face.surface, way, rate);
-            let mut points: Vec<V3> = Vec::new();
-            for u in face.loops.iter().flatten() {
+            let (found, met) = slips(&b.region(f), &way, rate, s);
+            for (u, met) in face.loops.iter().flatten().zip(met) {
                 users[u.edge].push((f, u.along));
-                let e = &b.edges()[u.edge];
-                for t in hits(&e.curve, e.range, &slip, &bounds, s).at {
-                    cuts[u.edge].push(t);
-                    if !points.iter().any(|&p| s.same(p, e.at(t))) {
-                        points.push(e.at(t));
-                    }
-                }
+                cuts[u.edge].extend(met);
             }
-            let found = slips(&b.region(f), &way, rate, &mut points, s);
             if let Some(why) = brep::lost("a moving face meets nothing", &found.lost) {
                 return Err(why);
             }

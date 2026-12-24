@@ -2,11 +2,9 @@
 
 #![dialect(Rust)]
 
-use numeric::cheb::{contacts, pieces};
 use numeric::{Elementary, HALF, PI, Real, ZERO};
 use std::collections::BTreeMap;
-use crate::round::{gap, Rest, Roll};
-use brep::Side;
+use crate::round::{crossed, gap, Rest, Roll};
 use engine::{Arrangement, Piece};
 use geom::{Frame, V3};
 use meet::{hits, Field, Search};
@@ -33,7 +31,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                 }
             }
         }
-        let (mut ways, mut points) = (Vec::new(), a.points.clone());
+        let (mut found, mut points) = (Vec::new(), a.points.clone());
         for (p, on) in a.pieces.iter().zip(&on).filter(|x| x.1.len() > 1) {
             let mut cuts = vec![(p.range[0], p.ends[0])];
             for t in self.passes(p, on) {
@@ -44,16 +42,50 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             for w in cuts.windows(2) {
                 let piece = Piece { range: [w[0].0, w[1].0], ends: [w[0].1, w[1].1], ..p.clone() };
                 let (touched, free) = self.stands(piece.mid(), on);
-                let pairs = if touched.len() < 2 { Vec::new() } else { self.pairs(&piece, &touched) };
-                if !pairs.is_empty() {
-                    let mut way = Way { piece, touched, pairs, edges: Vec::new(), free, own: false };
-                    let edges = self.rounds(&way, &way.pairs, HALF * (way.piece.range[0] + way.piece.range[1])).into_iter().map(|x| x.0).collect();
-                    way.edges = edges;
-                    ways.push(way);
-                }
+                found.push((piece, touched, free));
+            }
+        }
+        for f in (0..self.near.kept.len()).filter(|&f| self.near.kept[f]) {
+            self.reached(f, &mut found);
+        }
+        let mut ways = Vec::new();
+        for (piece, touched, free) in found {
+            let pairs = if touched.len() < 2 { Vec::new() } else { self.pairs(&piece, &touched) };
+            if !pairs.is_empty() {
+                let mut way = Way { piece, touched, pairs, edges: Vec::new(), free, own: false };
+                let edges = self.rounds(&way, &way.pairs, HALF * (way.piece.range[0] + way.piece.range[1])).into_iter().map(|x| x.0).collect();
+                way.edges = edges;
+                ways.push(way);
             }
         }
         (ways, points)
+    }
+
+    fn reached(&self, f: usize, found: &mut Vec<(Piece, Vec<Origin>, bool)>) {
+        let (near, o) = (self.near, Origin::Face(f));
+        let on = |p: &Piece, q: V3| {
+            let t = p.curve.nearest(q, p.range[0], p.range[1]);
+            gap(near, f, self.foot(f, p.curve.point(t))) <= near.tol.merge
+        };
+        let mine = near.parts.faces[f].loops.iter().flatten().filter(|u| self.creases.chosen[u.edge]);
+        let places: Vec<V3> = mine.map(|u| near.parts.edges[u.edge].mid_point()).collect();
+        let has: Vec<usize> = (0..found.len()).filter(|&i| found[i].1.contains(&o)).collect();
+        let (mut come, mut rest): (Vec<usize>, Vec<usize>) = has.into_iter().partition(|&i| {
+            let p = &found[i].0;
+            on(p, p.mid()) || places.iter().any(|&x| on(p, x))
+        });
+        if come.is_empty() {
+            return;
+        }
+        while let Some(i) = come.pop() {
+            let ends = found[i].0.ends;
+            let (next, left): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&j| found[j].0.ends.iter().any(|v| ends.contains(v)));
+            come.extend(next);
+            rest = left;
+        }
+        for i in rest {
+            found[i].1.retain(|x| *x != o);
+        }
     }
 
     fn passes(&self, p: &Piece, on: &[Origin]) -> Vec<Real> {
@@ -69,12 +101,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         for o in on {
             let Origin::Face(f) = *o else { continue };
             for u in near.parts.faces[f].loops.iter().flatten().filter(|u| near.ends(u.edge)) {
-                let e = &near.parts.edges[u.edge];
-                let wall = Field::Wall { curve: &e.curve, range: e.range, on: &near.parts.faces[f].surface };
-                let foot = |t: Real| self.foot(f, p.curve.point(t));
-                let skip = |a: Real, b: Real| wall.off(p.curve.point(HALF * (a + b))) > self.r + p.curve.bounds(a, b).diagonal() + merge;
-                let found = pieces(&near.rule, &p.range, near.tol.fit, &skip, &|t| wall.seen(foot(t)));
-                out.extend(contacts(&found, merge).iter().map(|k| k.at).filter(|&t| wall.off(foot(t)) <= merge));
+                out.extend(crossed(near, (f, u), (&p.curve, p.range), self.r, &|t| Some(self.foot(f, p.curve.point(t)))));
             }
         }
         out.sort_by(|a, b| a.total_cmp(b));
@@ -106,7 +133,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let mut groups: Vec<(Real, Vec<Origin>)> = Vec::new();
         for (a, o) in round {
             match groups.last_mut() {
-                Some(g) if a - g.0 <= small => g.1.push(o),
+                Some(g) if a - g.0 <= small + self.blur(o, q) + self.blur(g.1[0], q) => g.1.push(o),
                 _ => groups.push((a, vec![o])),
             }
         }
@@ -158,11 +185,8 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         links.sort_by(|a, b| a.1.dist2(q).total_cmp(&b.1.dist2(q)));
         let mut out = Vec::new();
         for &[a, b] in pairs {
-            let [s, t] = [a, b].map(|o| self.toward(o, q));
-            let n = s.cross(t);
-            let least = -n.norm2() * near.tol.merge;
-            let between = |x: V3| (x - q).cross(t).dot(n) >= least && s.cross(x - q).dot(n) >= least;
-            let links: Vec<(usize, V3)> = links.iter().copied().filter(|l| between(l.1)).collect();
+            let to = [a, b].map(|o| (o, self.toward(o, q)));
+            let links: Vec<(usize, V3)> = links.iter().copied().filter(|&l| self.amid(q, to, l)).collect();
             if !w.free {
                 out.extend(links.into_iter().filter(|l| creases.chosen[l.0]));
                 continue;
@@ -183,6 +207,20 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             }
         }
         out
+    }
+
+    pub(crate) fn amid(&self, q: V3, to: [(Origin, V3); 2], (e, x): (usize, V3)) -> bool {
+        let near = self.near;
+        let [s, t] = to.map(|c| c.1);
+        let n = s.cross(t);
+        let least = -n.norm2() * near.tol.merge;
+        let edge = &near.parts.edges[e];
+        let at = edge.curve.nearest(x, edge.range[0], edge.range[1]);
+        let faced = |(o, to): (Origin, V3)| {
+            let own: Vec<bool> = near.users[e].iter().filter(|u| o == Origin::Face(u.0)).map(|u| (q + to * self.r - x).dot(near.into(u.0, e, u.1, at)) >= -near.tol.merge).collect();
+            own.is_empty() || own.contains(&true)
+        };
+        (x - q).cross(t).dot(n) >= least && s.cross(x - q).dot(n) >= least && to.into_iter().all(faced)
     }
 
     fn faces(&self, o: Origin) -> Vec<usize> {
@@ -302,18 +340,23 @@ pub(crate) fn joined(ways: Vec<Way>, rests: &[Rest]) -> Vec<Way> {
     let count = ended(&ways);
     let onto = |a: &Way, b: &Way| {
         let v = b.piece.ends[0];
-        let alike = a.piece.line == b.piece.line && a.touched == b.touched && a.pairs == b.pairs;
-        alike && a.piece.ends[1] == v && count[&v] == 2 && !rests.iter().any(|r| r.at == v)
+        a.piece.line == b.piece.line && a.pairs == b.pairs && a.piece.ends[1] == v && count[&v] == 2 && !rests.iter().any(|r| r.at == v)
     };
     let mut out: Vec<Way> = Vec::new();
     for mut w in ways {
         while let Some(k) = out.iter().position(|x| onto(x, &w) || onto(&w, x)) {
             let x = out.swap_remove(k);
-            let (a, b) = if onto(&x, &w) { (x, w) } else { (w, x) };
+            let (mut a, b) = if onto(&x, &w) { (x, w) } else { (w, x) };
             let [from, to] = b.piece.range;
-            w = Way { piece: Piece { range: [a.piece.range[0], to + (a.piece.range[1] - from)], ends: [a.piece.ends[0], b.piece.ends[1]], ..a.piece }, ..a };
+            a.piece.range[1] = to + (a.piece.range[1] - from);
+            a.piece.ends[1] = b.piece.ends[1];
+            a.touched.extend(b.touched);
+            w = a;
         }
         out.push(w);
+    }
+    for w in &mut out {
+        w.piece.curve = w.piece.curve.around(w.piece.range);
     }
     out
 }

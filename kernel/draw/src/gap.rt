@@ -6,7 +6,7 @@ use crate::draw::draw;
 use crate::cloth::Id;
 use brep::{Body, Edge, Made, Refusal, Region};
 use engine::{Place, Solid};
-use geom::{v2, Bounds, Tree, V3};
+use geom::{Bounds, Tree, V3};
 use meet::{sections, Search};
 use numeric::solve::dense;
 use numeric::{Elementary, Real, Tol, DRAWN, HALF, INFINITY, ZERO};
@@ -45,7 +45,7 @@ pub fn gap(a: &Body, b: &Body) -> Made<Real> {
         return Err(Refusal::Invalid("no distance to a solid that is empty".to_string()));
     }
     let all = a.bounds().join(&b.bounds());
-    let tol = Tol::of(all.diagonal(), all.reach());
+    let tol = brep::tol(&all, a.faces().iter().chain(b.faces()));
     if holds(a, b, tol)? || holds(b, a, tol)? {
         return Ok(ZERO);
     }

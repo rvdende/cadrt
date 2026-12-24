@@ -1,0 +1,25 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_test")
+
+DEPS = [
+    "//kernel/blend",
+    "//kernel/brep",
+    "//kernel/engine",
+    "//kernel/geom",
+    "//kernel/make",
+    "//kernel/measure",
+    "//kernel/numeric",
+    "//kernel/step",
+    "@rattle//library/std",
+]
+
+rattle_binary(
+    name = "bracket",
+    deps = DEPS,
+)
+
+rattle_test(
+    name = "bracket_test",
+    size = "small",
+    crate = ":bracket",
+    proved = False,
+)

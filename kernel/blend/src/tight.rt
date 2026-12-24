@@ -153,7 +153,6 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             for k in 0..2 {
                 let from = b.feet[k];
                 let ahead = |x: Real| if k == 0 { from - x } else { x - from };
-                // The most that a cubic rises over a straight line between its ends is an eighth of the line's own rise.
                 let next = feet
                     .iter()
                     .enumerate()

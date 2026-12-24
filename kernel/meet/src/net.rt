@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::section::{cut, inside, spans, tips, Arc, Sections};
+use crate::shared::Shared;
+use crate::trace::{End, Jet, Pair};
+use crate::{hits, Field, Search};
+use brep::{Path, Region};
+use geom::{v2, Bounds, Frame, V2, V3};
+use numeric::cheb::{turns, Rect};
+use numeric::{lerp, Elementary, EPSILON, HALF, ONE, Real, TWO, ZERO};
+use shape::{Curve, Surface};
+
+pub type Tail = (V3, V3);
+
+#[derive(Drop)]
+pub struct Net<'a> {
+    pub a: &'a Region,
+    pub b: Option<&'a Region>,
+    pub to: Field<'a>,
+    pub within: Bounds,
+    pub both: &'a [Path],
+    pub onward: Option<&'a [Tail]>,
+}
+
+type Traced = (Curve, [Real; 2], bool);
+
+impl<'a> Net<'a> {
+    pub fn traced(self, points: &mut Vec<V3>, s: &Search) -> Sections {
+        let mut shared: Vec<Shared> = Vec::new();
+        if self.onward.is_none() {
+            shared.push(Shared::new(self.a, &self.to.again(), &self.within, s));
+            shared.extend(self.b.map(|b| Shared::new(b, &Field::of(&self.a.surface), &self.within, s)));
+        }
+        let rims: Vec<Path> = shared.iter().flat_map(|x| x.rims()).map(|c| Path { range: c.range().unwrap_or_default(), curve: c, along: true }).collect();
+        let walls = rims.iter().chain(self.both).map(|p| (p, p.bounds().grow(s.tol.merge))).collect();
+        let pair = Pair::with(&self.a.surface, self.to.again(), self.within, s);
+        let (rails, crossed) = self.both.iter().partition(|p| pair.touch(p));
+        let mut work = Work { net: &self, pair, walls, rails, passed: Vec::new(), todo: Vec::new(), points, out: Sections::default(), s };
+        work.borders(&rims);
+        work.passes(crossed);
+        let seeds = work.seeds(&shared);
+        for i in 0..work.points.len() {
+            work.open(i);
+        }
+        work.follow(seeds);
+        work.out
+    }
+
+    fn near(&self, x: V3, s: &Search) -> bool {
+        self.a.touches(x, s.tol.merge) && self.b.map_or(true, |b| b.touches(x, s.tol.merge))
+    }
+}
+
+#[derive(Drop)]
+struct Work<'a, 'p> {
+    net: &'a Net<'a>,
+    pair: Pair<'a>,
+    walls: Vec<(&'a Path, Bounds)>,
+    rails: Vec<&'a Path>,
+    passed: Vec<(usize, V3)>,
+    todo: Vec<(usize, Jet)>,
+    points: &'p mut Vec<V3>,
+    out: Sections,
+    s: &'a Search,
+}
+
+impl Work<'_, '_> {
+    fn near(&self, x: V3) -> bool {
+        self.net.near(x, self.s)
+    }
+
+    fn number(&mut self, p: V3) -> usize {
+        self.points.iter().position(|&q| self.s.same(p, q)).unwrap_or_else(|| {
+            self.points.push(p);
+            self.points.len() - 1
+        })
+    }
+
+    fn met(&self, c: &Curve, range: [Real; 2], walls: &[(&Path, Bounds)]) -> Vec<Real> {
+        let mut out: Vec<Real> = Vec::new();
+        for (p, b) in walls {
+            let wall = Field::Wall { curve: &p.curve, range: p.range, on: &self.net.a.surface };
+            let on = |t: &Real| wall.off(c.point(*t)) <= self.s.tol.merge && self.near(c.point(*t));
+            out.extend(hits(c, range, &wall, b, self.s).at.into_iter().filter(on));
+        }
+        out
+    }
+
+    fn borders(&mut self, rims: &[Path]) {
+        for (i, r) in rims.iter().enumerate() {
+            for t in r.range.into_iter().chain(self.met(&r.curve, r.range, &self.walls[..i])) {
+                if self.near(r.curve.point(t)) {
+                    self.number(r.curve.point(t));
+                }
+            }
+        }
+        for r in rims {
+            cut(&r.curve, self.net.a, self.net.b, self.points, self.s, &mut self.out.arcs);
+        }
+    }
+
+    fn passes(&mut self, crossed: Vec<&Path>) {
+        for p in crossed {
+            for (x, way, unsure) in self.pair.crossed(p).into_iter().filter(|c| self.near(c.0)).collect::<Vec<(V3, V3, Real)>>() {
+                let one = |q: V3| {
+                    let along = (q - x).dot(way);
+                    along.abs() <= unsure && (q - x - way * along).norm() <= self.s.tol.merge
+                };
+                let known = (0..self.points.len()).filter(|&i| one(self.points[i])).min_by(|&i, &j| self.points[i].dist(x).total_cmp(&self.points[j].dist(x)));
+                let at = known.unwrap_or_else(|| self.number(x));
+                self.passed.push((at, way));
+            }
+        }
+    }
+
+    fn on_rail(&self, x: V3) -> bool {
+        let s = self.s;
+        self.rails.iter().any(|p| {
+            let ends = p.range.map(|t| p.curve.point(t));
+            let along = p.curve.tangent(p.curve.nearest(x, p.range[0], p.range[1]));
+            let inner = s.same(ends[0], ends[1]) || !ends.iter().any(|&e| s.same(e, x));
+            s.same(foot(p, x), x) && (inner || self.pair.touching(x).is_some_and(|c| !self.pair.crosses(&c, along)))
+        })
+    }
+
+    fn held(&self, x: V3) -> bool {
+        self.net.both.iter().any(|p| self.s.same(foot(p, x), x))
+    }
+
+    fn beside(&self, x: V3) -> bool {
+        let (on, to, merge) = (&self.net.a.surface, &self.net.to, self.s.tol.merge);
+        self.net.both.iter().any(|p| {
+            let t = p.curve.nearest(x, p.range[0], p.range[1]);
+            let y = p.curve.point(t);
+            let between = on.point(on.invert((x + y) * HALF, None));
+            let square = (x - y).dot(p.curve.tangent(t)).abs() <= merge;
+            square && !self.s.same(x, y) && to.gap(x).abs().max(to.gap(between).abs()) <= merge
+        })
+    }
+
+    fn seeds(&mut self, shared: &[Shared]) -> Vec<V3> {
+        let (net, s) = (self.net, self.s);
+        let mut seeds = Vec::new();
+        let begun = shared.first().map_or(Vec::new(), |shared| starts(net.a, &net.to.again(), &net.within, shared, s));
+        let tips = tips(net.a, net.b);
+        for x in begun.into_iter().filter(|&x| !tips.iter().any(|&t| s.same(t, x))) {
+            match self.pair.touching(x) {
+                Some(c) if self.pair.crossing(&c).is_empty() => {}
+                Some(c) if self.pair.meets(&c) => {
+                    if !self.points.iter().any(|&p| self.pair.at(&c, p)) && self.near(c.x) && !self.beside(c.x) && !self.on_rail(c.x) {
+                        self.points.push(c.x);
+                    }
+                }
+                _ => seeds.extend(self.pair.onto(x).filter(|&x| !self.held(x) && !self.beside(x))),
+            }
+        }
+        for x in tips.into_iter().filter(|&x| !shared.iter().any(|on| on.amid(x, s))) {
+            let on = net.a.surface.off(x, None).max(net.b.map_or(ZERO, |b| b.surface.off(x, None))) <= s.tol.merge;
+            if on && self.near(x) && !self.points.iter().any(|&p| s.same(p, x)) && !self.pair.leaving(x).is_empty() {
+                self.points.push(x);
+            }
+        }
+        seeds
+    }
+
+    fn new(&self, j: &Jet) -> bool {
+        let (size, merge) = (self.net.within.diagonal(), self.s.tol.merge);
+        let clear = (merge * size).sqrt();
+        let sets_out = || {
+            self.net.both.iter().any(|p| {
+                let t = p.curve.nearest(j.x, p.range[0], p.range[1]);
+                self.s.same(p.curve.point(t), j.x) && p.curve.tangent(t).cross(j.t).norm() * clear <= merge
+            })
+        };
+        let mut by = clear;
+        while by < size {
+            if let Some(x) = self.pair.aimed(j.x, j.t, by) {
+                return !self.held(x) && !(self.beside(x) && sets_out());
+            }
+            by *= TWO;
+        }
+        true
+    }
+
+    fn leaving(&self, i: usize) -> Vec<Jet> {
+        let p = self.points[i];
+        match self.net.onward.unwrap_or(&[]).iter().find(|t| self.s.same(t.0, p)) {
+            Some(&(x, way)) => self.pair.limit(x, way, self.pair.aside()).into_iter().collect(),
+            None if self.on_rail(p) => Vec::new(),
+            None => {
+                let across = self.passed.iter().find(|x| x.0 == i).map_or(Vec::new(), |x| self.pair.across(p, x.1));
+                let mut ways = if across.is_empty() { self.pair.leaving(p) } else { across };
+                ways.retain(|j| self.new(j));
+                ways
+            }
+        }
+    }
+
+    fn bridge(&self, x: V3, p: V3) -> Option<Traced> {
+        let on = &self.net.a.surface;
+        let cross = Surface::Plane(Frame::on(x, (p - x).cross(on.normal(on.invert(x, None)))));
+        let over = Pair::new(on, &cross, self.net.within, self.s);
+        match over.follow(&over.jet(x, p - x)?, Some(0), &[x, p], &|_| true) {
+            Ok((at, jets, End::At(1))) => Some(over.curve(&at, &jets)),
+            _ => None,
+        }
+    }
+
+    fn open(&mut self, i: usize) {
+        let p = self.points[i];
+        for j in self.leaving(i) {
+            if self.s.same(j.x, p) {
+                self.todo.push((i, j));
+                continue;
+            }
+            let Some(way) = self.bridge(j.x, p) else { continue };
+            if spans(self.net.a, self.net.b, [p, j.x], &way.0, way.1, self.s) {
+                let k = self.number(j.x);
+                self.lay(way, [k, i]);
+                self.todo.push((k, j));
+            }
+        }
+    }
+
+    fn lay(&mut self, (curve, range, along): Traced, [i, k]: [usize; 2]) {
+        let line = self.out.arcs.len();
+        self.out.arcs.push(Arc { line, curve, range, ends: if along { [i, k] } else { [k, i] } });
+    }
+
+    fn parted(&mut self, c: &Curve, range: [Real; 2], ends: Vec<(Real, usize)>) {
+        let (line, mut on) = (self.out.arcs.len(), ends);
+        for t in self.met(c, range, &self.walls) {
+            if on.iter().all(|&(u, _)| c.length(t.min(u), t.max(u)) > self.s.tol.merge) {
+                on.push((t, self.number(c.point(t))));
+            }
+        }
+        on.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for w in on.windows(2) {
+            let (range, ends) = ([w[0].0, w[1].0], [w[0].1, w[1].1]);
+            if spans(self.net.a, self.net.b, ends.map(|i| self.points[i]), c, range, self.s) {
+                self.out.arcs.push(Arc { line, curve: c.clone(), range, ends });
+            }
+        }
+    }
+
+    fn fresh(&mut self, seeds: &mut dyn Iterator<Item = V3>, seen: &[(Curve, [Real; 2])]) -> bool {
+        let s = self.s;
+        for x in seeds {
+            let on = |(c, r): &(Curve, [Real; 2])| c.point(c.nearest(x, r[0], r[1])).dist(x) <= s.tol.merge;
+            if !inside(self.net.a, x, s) || !self.net.b.map_or(true, |b| inside(b, x, s)) || seen.iter().any(on) {
+                continue;
+            }
+            let Some(&j) = self.pair.leaving(x).first() else { continue };
+            self.todo.push((self.points.len(), j));
+            self.points.push(x);
+            return true;
+        }
+        false
+    }
+
+    fn follow(&mut self, seeds: Vec<V3>) {
+        let s = self.s;
+        let mut seeds = seeds.into_iter();
+        let mut seen: Vec<(Curve, [Real; 2])> = Vec::new();
+        let (mut stuck, mut arrived): (Vec<(usize, V3)>, Vec<usize>) = (Vec::new(), Vec::new());
+        loop {
+            let fresh = self.todo.is_empty();
+            if fresh && !self.fresh(&mut seeds, &seen) {
+                break;
+            }
+            let (i, j) = self.todo.remove(0);
+            let found = self.pair.follow(&j, Some(i), self.points, &|x| self.near(x));
+            let round = matches!(&found, Ok((_, _, End::At(k))) if *k == i);
+            if fresh && !round {
+                self.points.pop();
+            }
+            let (at, jets, end) = match found {
+                Ok(x) => x,
+                Err(x) => {
+                    stuck.push((i, x));
+                    continue;
+                }
+            };
+            let to = match end {
+                End::At(k) => Some(k),
+                End::Through(x) => {
+                    let new = self.points.len();
+                    let k = self.number(x);
+                    if k == new {
+                        self.open(k);
+                    }
+                    Some(k)
+                }
+                _ => None,
+            };
+            if fresh && !round || jets.len() == 1 {
+                continue;
+            }
+            let last = jets[jets.len() - 1];
+            let (curve, range, along) = self.pair.curve(&at, &jets);
+            if let Some(k) = to {
+                let back = self.todo.iter().enumerate().filter(|(_, w)| w.0 == k).map(|(n, w)| (n, -w.1.t.dot(last.t))).filter(|w| w.1 > 0.0);
+                if let Some((n, _)) = back.max_by(|a, b| a.1.total_cmp(&b.1)) {
+                    self.todo.remove(n);
+                }
+                self.parted(&curve, range, range.into_iter().zip(if along { [i, k] } else { [k, i] }).collect());
+                seen.push((curve, range));
+            } else if let End::Beside(k) = end {
+                if s.same(last.x, self.points[k]) {
+                    self.lay((curve, range, along), [i, k]);
+                } else {
+                    let m = self.number(last.x);
+                    let Some(rest) = self.bridge(last.x, self.points[k]) else { continue };
+                    self.lay((curve, range, along), [i, m]);
+                    self.lay(rest, [m, k]);
+                }
+                arrived.push(k);
+            } else {
+                self.parted(&curve, range, vec![(if along { range[0] } else { range[1] }, i)]);
+            }
+        }
+        for (i, x) in stuck {
+            match arrived.iter().position(|&k| k == i && s.same(self.points[k], x)) {
+                Some(n) => {
+                    arrived.swap_remove(n);
+                }
+                None => self.out.lost.push(x),
+            }
+        }
+    }
+}
+
+fn foot(p: &Path, x: V3) -> V3 {
+    p.curve.point(p.curve.nearest(x, p.range[0], p.range[1]))
+}
+
+fn starts(a: &Region, field: &Field, within: &Bounds, shared: &Shared, s: &Search) -> Vec<V3> {
+    let (u, v) = a.window();
+    let breaks = |way: usize, r: [Real; 2]| {
+        let mut out = vec![r[0]];
+        if let Surface::Spline(sheet) = &a.surface {
+            for &k in sheet.stretches(way) {
+                if k > r[0] && k < r[1] {
+                    out.push(k);
+                }
+            }
+        }
+        out.push(r[1]);
+        out
+    };
+    let (us, vs) = (breaks(0, u), breaks(1, v));
+    let mut rects: Vec<Rect> = Vec::new();
+    for p in us.windows(2) {
+        for q in vs.windows(2) {
+            rects.push([[p[0], p[1]], [q[0], q[1]]]);
+        }
+    }
+    let skip = |r: Rect| {
+        let part = a.surface.bounds(r[0], r[1]);
+        let mid = r.map(|x| HALF * (x[0] + x[1]));
+        if !part.meets(within) || shared.has(mid) {
+            return true;
+        }
+        field.off(part.middle()) > HALF * part.diagonal() + s.tol.merge
+    };
+    let point = |q: V2| a.surface.point(q);
+    let gap = |u: Real, v: Real| field.seen(point(v2(u, v)));
+    let mut out: Vec<V3> =
+        turns(&s.rule, &rects, s.tol.merge, s.tol.fit, &skip, &gap).into_iter().map(|q| point(v2(q[0], q[1]))).collect();
+    let periods = a.surface.periods();
+    for way in 0..2 {
+        let range = [u, v][way];
+        if !periods[way].is_some_and(|p| range[1] - range[0] >= p * (ONE - EPSILON.sqrt())) {
+            continue;
+        }
+        let other = [v, u][way];
+        let patch = match way {
+            0 => a.surface.to_spline([u[0], lerp(u[0], u[1], Real::new(0.25))], other).iso(1, u[0]),
+            _ => a.surface.to_spline(other, [v[0], lerp(v[0], v[1], Real::new(0.25))]).iso(0, v[0]),
+        };
+        let line = Curve::spline(patch);
+        let Some(r) = line.range() else { continue };
+        let h = hits(&line, r, field, within, s);
+        for t in h.at.into_iter().chain(h.along.iter().map(|r| HALF * (r[0] + r[1]))) {
+            out.push(line.point(t));
+        }
+    }
+    out
+}

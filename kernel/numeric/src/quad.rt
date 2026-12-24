@@ -24,15 +24,12 @@ pub fn gauss(n: usize) -> Vec<(Real, Real)> {
     rule
 }
 
-/// Weights that give, from values at the nodes of `rule`, the last four terms of their series of Legendre polynomials.
 pub fn tail(rule: &[(Real, Real)]) -> Vec<[Real; 4]> {
     let n = rule.len();
     let term = |k: usize, x: Real, w: Real| if k == 0 { w } else { legendre(k, x).0 * w * (TWO * real(k) + 1.0) };
     rule.iter().map(|&(x, w)| [4, 3, 2, 1].map(|k: usize| term(n.saturating_sub(k), TWO * x - 1.0, w))).collect()
 }
 
-/// What the rule with `n` points is off by, from those terms of what it sums. The first term that it misses is twice as far
-/// along, and they go on falling as the last two have from the two before.
 pub fn off(n: usize, [a, b, c, d]: [Real; 4]) -> Real {
     let (before, last) = (a.abs() + b.abs(), c.abs() + d.abs());
     let mut out = last;

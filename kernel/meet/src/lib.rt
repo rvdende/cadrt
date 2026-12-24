@@ -6,15 +6,18 @@ mod conic;
 mod field;
 mod graze;
 mod hits;
+mod net;
 mod section;
+mod shared;
 mod trace;
 
 pub use conic::{flat, levels, planes};
 pub use field::Field;
-pub use hits::{hits, Hits};
+pub use hits::{hits, through, Hits};
 pub use graze::{contours, grazed, laid};
-pub use section::{leaning, parted, sections, slips, Arc, Sections, Tail};
-pub use trace::Pair;
+pub use net::Tail;
+pub use section::{leaning, parted, sections, slips, Arc, Sections};
+pub use trace::{Contact, Pair};
 
 use geom::V3;
 use numeric::{cheb::Rule, Tol};

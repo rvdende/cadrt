@@ -2,8 +2,9 @@
 
 #![dialect(Rust)]
 
-use numeric::{EPSILON, Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, lerp};
-use crate::section::{cut, traced};
+use numeric::{EPSILON, Elementary, HALF, ONE, Real, TWO, ZERO, lerp};
+use crate::net::Net;
+use crate::section::cut;
 use crate::{hits, Field, Search, Sections};
 use brep::{Path, Region};
 use geom::{v2, v3, Frame, V2, V3};
@@ -172,18 +173,17 @@ pub fn contours(wide: [Real; 2], f: &dyn Fn(V2) -> (Real, V2), off: &dyn Fn(V2) 
     let sides: Vec<Path> = (0..4).map(side).collect();
     let on = Frame::WORLD;
     let square = Region::new(&Surface::Plane(on), false, vec![sides.clone()]);
-    let field = || Field::Level { on: &on, f, off };
+    let field = Field::Level { on: &on, f, off };
     let mut points: Vec<V3> = Vec::new();
     for p in &sides {
-        for t in hits(&p.curve, p.range, &field(), &square.bounds(), s).at {
+        for t in hits(&p.curve, p.range, &field, &square.bounds(), s).at {
             let x = p.curve.point(t);
             if !points.iter().any(|&q| s.same(q, x)) {
                 points.push(x);
             }
         }
     }
-    let mut out = Sections::default();
-    traced(&square, None, &field, square.bounds().grow(s.tol.merge), &mut points, &[], None, s, &mut out);
+    let out = Net { a: &square, b: None, to: field, within: square.bounds().grow(s.tol.merge), both: &[], onward: None }.traced(&mut points, s);
     (out.arcs.into_iter().map(|a| Path { curve: a.curve, range: a.range, along: true }).collect(), out.lost)
 }
 

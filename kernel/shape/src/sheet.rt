@@ -5,6 +5,7 @@
 use numeric::{drawn_turn, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, PI, Real, ZERO};
 use geom::{v2, v3, Bounds, Frame, Tree, V2, V3};
 use nurbs::{BCurve, BSurface, Patch, H};
+use crate::Curvature;
 use std::cell::OnceCell;
 
 #[derive(Drop)]
@@ -276,7 +277,8 @@ impl Sheet {
                 slopes = here;
             }
             let (by, moved) = step(&slopes)?;
-            if !(told.max(moved) <= HALF * last) {
+            let round = taken == 0 && [by.x, by.y].iter().zip(size).zip(self.wraps).any(|((x, r), wraps)| wraps && !(x.abs() <= r * HALF * HALF));
+            if round || !(told.max(moved) <= HALF * last) {
                 if last <= EPSILON.sqrt() {
                     break;
                 }
@@ -361,18 +363,25 @@ impl Sheet {
         let Pieces { cells, tree } = self.pieces();
         tree.all(&|b| b.grow(self.close).hit(o, inv), &mut on);
         let mut out = Vec::new();
-        let told = on.iter().map(|&i| &cells[i]).all(|c| self.pierced(&f, &c.piece, &c.frame, &c.within, &mut out));
+        let told = on.iter().map(|&i| &cells[i]).all(|c| self.pierced(&f, &c.piece, &mut out));
         if told { Some(out) } else { None }
     }
 
-    fn pierced(&self, f: &Frame, s: &BSurface, along: &Frame, within: &Bounds, out: &mut Vec<(V2, Real)>) -> bool {
+    fn pierced(&self, f: &Frame, s: &BSurface, out: &mut Vec<(V2, Real)>) -> bool {
         let close = self.close;
-        let d = along.along(f.z);
-        if !within.grow(close).hit(along.local(f.o), v3(ONE / d.x, ONE / d.y, ONE / d.z)) {
+        let net: Vec<V3> = s.points.iter().map(|h| f.local(nurbs::drop(*h))).collect();
+        let beside = |way: V3| {
+            let off = |sign: Real| net.iter().all(|p| p.dot(way) * sign > close * way.norm());
+            off(ONE) || off(-ONE)
+        };
+        let (last, end) = (net.len() - 1, s.size[1] - 1);
+        let (one, other) = (net[last] - net[0], net[last - end] - net[end]);
+        let sides = [one + other, one - other].map(|d| v3(d.x, d.y, 0.0));
+        if net.iter().all(|p| p.z < -close) || sides.iter().any(|&d| beside(d) || beside(V3::Z.cross(d))) {
             return true;
         }
         if folds(s, &|h| f.local(nurbs::drop(*h)) * h[3], close) {
-            if within.size().z <= close {
+            if grazes(s, f.z, close) {
                 return false;
             }
         } else if let Some(x) = self.passed(f, s) {
@@ -385,11 +394,8 @@ impl Sheet {
             let p = f.local(nurbs::drop(*h));
             v3(p.x, p.y, 0.0)
         };
-        let parts = if within.diagonal() <= close { Vec::new() } else { halves(s, &|way| reach(s, way, &flat)) };
-        !parts.is_empty() && parts.iter().all(|h| {
-            let (_, along, within) = laid(h);
-            self.pierced(f, h, &along, &within, out)
-        })
+        let parts = if Bounds::of(&net).diagonal() <= close { Vec::new() } else { halves(s, &|way| reach(s, way, &flat)) };
+        !parts.is_empty() && parts.iter().all(|h| self.pierced(f, h, out))
     }
 
     fn passed(&self, f: &Frame, s: &BSurface) -> Option<(V2, Real)> {
@@ -529,6 +535,20 @@ fn laid(s: &BSurface) -> (V2, Frame, Bounds) {
     let frame = Frame::toward(j.p, j.u.cross(j.v), j.u);
     let within = s.points.iter().fold(Bounds::EMPTY, |b, h| b.with(frame.local(nurbs::drop(*h))));
     (middle, frame, within)
+}
+
+fn grazes(s: &BSurface, way: V3, close: Real) -> bool {
+    let [u, v] = [0, 1].map(|k| {
+        let [a, b] = s.range(k);
+        [a, HALF * (a + b), b]
+    });
+    let slope = |x: Real, y: Real| {
+        let j = s.patch(x, y, 1);
+        j.u.cross(j.v).unit().dot(way).abs()
+    };
+    let j = s.patch(u[1], v[1], 2);
+    let steep = Curvature::of(&j, j.u.cross(j.v).unit()).steep(close);
+    [u[0], u[2]].iter().all(|&x| [v[0], v[2]].iter().all(|&y| slope(x, y) <= steep))
 }
 
 fn folds(s: &BSurface, net: &dyn Fn(&H) -> V3, close: Real) -> bool {

@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::{Real, Tol, ZERO};
+use numeric::{Real, ZERO};
 use crate::draw::{draw, Drawing};
 use crate::Near;
 use brep::{Body, Made, Parts, Refusal};
@@ -52,7 +52,7 @@ pub fn shell(body: &Body, open: &[usize], t: Real, outward: bool, sharp: bool) -
 
 pub fn hollows(body: &Body, shell: &Body) -> bool {
     let bounds = body.bounds();
-    let (size, merge) = (bounds.diagonal(), Tol::of(bounds.diagonal(), bounds.reach()).merge);
+    let (size, merge) = (bounds.diagonal(), body.tol().merge);
     (0..shell.faces().len()).any(|i| {
         let at = shell.region(i).loops.iter().flatten().next().map(|e| e.curve.point(e.range[0]));
         at.is_none_or(|x| !body.faces().iter().any(|g| shell.faces()[i].surface.same(&g.surface, x, size, merge).is_some()))

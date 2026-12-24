@@ -8,11 +8,10 @@ use crate::invalid;
 use brep::{Body, Edge, Made, Parts, Refusal, Use};
 use engine::{Points, Solid};
 use geom::Bounds;
-use shape::Curve;
 
 pub fn sewn(sheets: &[Parts]) -> Made<Body> {
     let bounds = sheets.iter().fold(Bounds::EMPTY, |b, s| (0..s.faces.len()).fold(b, |b, f| b.join(&s.region(f).bounds())));
-    let tol = Tol::of(bounds.diagonal(), bounds.reach());
+    let tol = brep::tol(&bounds, sheets.iter().flat_map(|s| s.faces.iter()));
     let mut points = Points::new(tol.merge);
     let mut out = Parts::new();
     for s in sheets {

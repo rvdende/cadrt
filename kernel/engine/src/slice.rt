@@ -7,9 +7,9 @@ use crate::ask::fair;
 use crate::split::{paths, split};
 use crate::Solid;
 use brep::{Body, Made, Parts, Path, Refusal, Region, Use};
-use geom::{Frame, V3};
+use geom::Frame;
 use meet::Search;
-use numeric::{Tol, ZERO};
+use numeric::ZERO;
 use shape::{Curve, Surface};
 use std::collections::HashMap;
 
@@ -38,7 +38,7 @@ pub fn slice(body: &Body, plane: &Frame) -> Made<Slice> {
     }
     parts.face(Surface::Plane(square), false, vec![rim]);
     let all = bounds.join(&parts.region(parts.faces.len() - 1).bounds());
-    let tol = Tol::of(all.diagonal(), all.reach());
+    let tol = brep::tol(&all, parts.faces.iter());
     let group: Vec<usize> = (0..parts.faces.len()).map(|f| (f >= body.faces().len()) as usize).collect();
     let a = arrange(&Candidates::new(&parts, &group), &Search::new(tol));
     if let Some(why) = brep::lost("faces meet", &a.lost) {

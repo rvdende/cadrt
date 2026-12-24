@@ -13,8 +13,7 @@ pub use make::{Drive, Screw, Stride};
 pub use rounded::rounded;
 
 use brep::{Body, Made, Parts};
-use geom::{Affine, Bounds};
-use numeric::Tol;
+use geom::Affine;
 use course::Course;
 use pass::Pass;
 use walls::Walls;
@@ -27,7 +26,7 @@ pub fn swept(body: &Body, way: &[Screw]) -> Made<Body> {
         place = m.at(1.0).after(&place);
     }
     let bounds = legs.iter().fold(body.moved(&place).bounds(), |b, (x, m)| b.join(&m.room(&x.bounds())));
-    let tol = Tol::of(bounds.diagonal(), bounds.reach());
+    let tol = brep::tol(&bounds, legs.iter().flat_map(|(x, _)| x.faces().iter()));
     let mut out = Walls::new(Parts::new(), tol);
     let search = meet::Search::new(tol);
     let mut passes = Vec::new();
@@ -42,7 +41,7 @@ pub fn swept(body: &Body, way: &[Screw]) -> Made<Body> {
 
 pub fn driven(body: &Body, way: &Drive) -> Made<Body> {
     let all = way.room(&body.bounds());
-    let tol = Tol::of(all.diagonal(), all.reach());
+    let tol = brep::tol(&all, body.faces().iter());
     let search = meet::Search::new(tol);
     let mut out = Walls::new(Parts::new(), tol);
     let solid = out.drift(body, way, &all)?;

@@ -8,7 +8,7 @@ use crate::bevel::{carried, narrowing, spread, Width};
 use crate::course::{bent, placed, too_big};
 use crate::crease::{dies, grown, onward, Chain, Creases, Stretch};
 use crate::patch::{blended, Patch, Wall};
-use crate::round::{fillet, over_hole, passed, At, Crossing, Roll};
+use crate::round::{fillet, At, Crossing, Roll};
 use brep::{Body, Made, Parts, Path, Refusal};
 use geom::{Frame, V3};
 use shape::{Curve, Surface};
@@ -80,14 +80,8 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let turned = first.sweep() < 0.0;
         let sides = if turned { [sides[1], sides[0]] } else { sides };
         for t in [s.span[0], mid, s.span[1]] {
-            let Some(a) = stands(t) else { return Err(too_big()) };
-            for k in 0..2 {
-                let f = sides[k];
-                let x = a.end(if turned { 1 - k } else { k });
-                let ends = |u: &brep::Use| near.parts.edges[u.edge].ends.iter().any(|v| edge.ends.contains(v));
-                if !over_hole(creases.near, f, x) && passed(creases.near, f, x).iter().any(|u| creases.bend[u.edge] * up > 0.0 && !creases.chosen[u.edge] && !ends(u)) {
-                    return Err(too_big());
-                }
+            if !stands(t).is_some_and(|a| self.fits(s.edge, a.r)) {
+                return Err(too_big());
             }
         }
         let range = [0, 1].map(|k| {
@@ -125,21 +119,25 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let knots = || knots(&curve, range);
         let even = near.within(range, [-near.tol.fit, near.tol.fit], &|t| at(t).r - first.r);
         let rests = even && near.together(range, &|t| [at(t).o, first.o]);
-        let way = if even && !rests { rail(near, &curve, range, false, &knots, &|t| at(t).o - curve.point(t)) } else { None };
+        let way = if even && !rests { rail(near, &curve, range, false, &knots, &|t| at(t).o - curve.point(t))? } else { None };
         if let Some(c) = way.filter(|_| !lost.get()) {
             return self.tube(&c, first.r, range, [At::Open; 2], touched, (limits, line), out);
         }
-        let surface = if rests { Surface::Sphere { f: Frame::WORLD.at(first.o), r: first.r } } else { carried(near, &curve, range, false, &knots, (2, Across::knots()), &|t| at(t).row()) };
+        let surface = if rests { Surface::Sphere { f: Frame::WORLD.at(first.o), r: first.r } } else { carried(near, &curve, range, false, &knots, (2, Across::knots()), &|t| at(t).row())? };
         let rails = [0, 1].map(|k| {
             let foot = |t: Real| at(t).end(k);
             let ends = range.map(foot);
             if near.together(range, &|t| [foot(t), ends[0]]) {
-                return None;
+                return Ok(None);
             }
-            let c = rail(near, &curve, range, false, &knots, &|t| foot(t) - curve.point(t))?;
             let straight = |t: Real| [foot(t), ends[0].lerp(ends[1], (t - range[0]) / (range[1] - range[0]))];
-            Some(if near.together(range, &straight) { Curve::segment(ends[0], ends[1]) } else { (c, range) })
+            if near.together(range, &straight) {
+                return Ok(Some(Curve::segment(ends[0], ends[1])));
+            }
+            rail(near, &curve, range, false, &knots, &|t| foot(t) - curve.point(t)).map(|c| c.map(|c| (c, range)))
         });
+        let [a, b] = rails;
+        let rails = [a?, b?];
         if lost.get() {
             return Err(too_big());
         }

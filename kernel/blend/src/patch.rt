@@ -178,10 +178,14 @@ pub fn edge(near: &Near, c: Curve, range: [Real; 2], ends: [usize; 2], out: &mut
 }
 
 pub fn region(parts: &Parts, f: usize) -> Region {
+    let face = &parts.faces[f];
+    bounded(parts, &face.surface, face.flip, &face.loops)
+}
+
+pub fn bounded(parts: &Parts, s: &Surface, flip: bool, loops: &[Vec<Use>]) -> Region {
     let path = |u: &Use| {
         let e = &parts.edges[u.edge];
         Path { curve: e.curve.clone(), range: e.range, along: u.along }
     };
-    let face = &parts.faces[f];
-    Region::new(&face.surface, face.flip, face.loops.iter().map(|l| l.iter().map(path).collect()).collect())
+    Region::new(s, flip, loops.iter().map(|l| l.iter().map(path).collect()).collect())
 }

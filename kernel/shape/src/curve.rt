@@ -2,8 +2,8 @@
 
 #![dialect(Rust)]
 
-use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, INFINITY, ONE, PI, Real, TWO, ZERO, lerp, real, whole};
-use crate::{near, spline, wrap, Strand, TURN};
+use numeric::{Elementary, FRAC_PI_2, HALF, INFINITY, ONE, PI, Real, TWO, ZERO, lerp, real, whole};
+use crate::{near, spline, wrap, wrapped, Strand, TURN};
 use geom::{Affine, Bounds, Frame, V3};
 use nurbs::{lift, BCurve, Jet, H};
 use std::sync::Arc;
@@ -53,7 +53,7 @@ impl Curve {
         match self {
             Curve::Line { d, .. } => near(*d),
             Curve::Circle { .. } | Curve::Ellipse { .. } => b - a <= PI && near(self.tangent(a)) && near(self.tangent(b)),
-            Curve::Spline(c) => c.between(a, b).points.windows(2).all(|w| {
+            Curve::Spline(c) => !(a < b) || c.between(a, b).points.windows(2).all(|w| {
                 let (p, q) = (nurbs::drop(w[0]), nurbs::drop(w[1]));
                 numeric::negligible(p.dist(q), p.largest().max(q.largest())) || near(q - p)
             }),
@@ -65,6 +65,25 @@ impl Curve {
             Curve::Circle { .. } | Curve::Ellipse { .. } => Some(TURN),
             _ => None,
         }
+    }
+
+    pub fn turn(&self, merge: Real) -> Option<Real> {
+        let Curve::Spline(c) = self else { return self.period() };
+        let [a, b] = c.range();
+        if c.point(a).dist(c.point(b)) <= merge { Some(b - a) } else { None }
+    }
+
+    pub fn around(&self, [a, b]: [Real; 2]) -> Curve {
+        let Curve::Spline(c) = self else { return self.clone() };
+        let [lo, hi] = c.range();
+        if a >= lo && b <= hi {
+            return self.clone();
+        }
+        let by = a - wrapped(a, lo, hi - lo);
+        let end = b - by;
+        let c = if end > hi { c.between(a - by, hi).then(&c.between(lo, end - (hi - lo))) } else { (**c).clone() };
+        let [from, to] = c.range();
+        Curve::spline(c.over(from + by, to + by))
     }
 
     pub fn range(&self) -> Option<[Real; 2]> {
@@ -135,7 +154,8 @@ impl Curve {
             Curve::Spline(c) => {
                 let [a, b] = c.range();
                 let [p, q, r] = [a, HALF * (a + b), b].map(|t| self.point(t));
-                Some(Frame::on(p, (q - p).cross(r - p)))
+                let n = (q - p).cross(r - p);
+                if n.norm() > 0.0 { Some(Frame::on(p, n)) } else { None }
             }
         }
     }
@@ -146,6 +166,13 @@ impl Curve {
             Curve::Line { .. } => self.nearest(p, -INFINITY, INFINITY),
             _ => near(self.nearest(p, 0.0, TURN), guess),
         }
+    }
+
+    pub fn reach(&self, within: &Bounds) -> Real {
+        within.far(V3::ZERO).max(match self {
+            Curve::Line { o, .. } | Curve::Circle { f: Frame { o, .. }, .. } | Curve::Ellipse { f: Frame { o, .. }, .. } => within.far(*o),
+            Curve::Spline(_) => ZERO,
+        })
     }
 
     pub fn moved(&self, m: &Affine) -> (Curve, [Real; 2]) {
@@ -305,6 +332,24 @@ mod tests {
             assert!(e.point(e.nearest(p, 0.0, 5.0)).dist(p) < 1e-13);
         }
         assert!((e.length(0.0, TURN) - 13.364893220555258).abs() < 1e-5);
+    }
+
+    #[test]
+    fn stretches_round_a_closed_curve() {
+        let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
+        let e = Curve::Ellipse { f, a: Real::new(3.0), b: ONE };
+        assert!(Curve::spline(e.to_spline(0.0, 5.0)).turn(1e-9).is_none());
+        let c = Curve::spline(e.to_spline(0.0, TURN));
+        let turn = c.turn(1e-9).unwrap();
+        for a in [-5.0, -0.3, 0.0, 3.0, 6.0, 7.5].map(Real::new) {
+            for sweep in [0.2, 3.0, 6.0].map(Real::new) {
+                let part = c.around([a, a + sweep]);
+                for i in 0..31 {
+                    let t = a + sweep * real(i) / 30.0;
+                    assert!(part.point(t).dist(c.point(wrapped(t, ZERO, turn))) < 1e-12, "{a} {sweep} {t}");
+                }
+            }
+        }
     }
 
     #[test]

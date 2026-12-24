@@ -94,3 +94,23 @@ fn slabs_that_share_an_edge() {
         near(thicken(&sheet, 0.0, 1.0, sharp), volume, faces);
     }
 }
+
+#[test]
+fn capsule_open_at_its_dome() {
+    let (r, high, t) = (Real::new(5.0), Real::new(10.0), Real::new(1.0));
+    for f in [Frame::WORLD, Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X)] {
+        let rod = make::cylinder(&f, r, high).unwrap();
+        let both = engine::join(&[&rod, &make::ball(&f.at(f.point(ZERO, ZERO, high)), r).unwrap()]).unwrap();
+        let bullet = engine::cut(&both, &[&make::block(&f.at(f.point(-r, -r, -r * 2.0)), [r * 2.0, r * 2.0, r * 2.0]).unwrap()]).unwrap();
+        let top = brep::Look::new(&bullet).face_at(f.point(ZERO, ZERO, high + r)).unwrap().0;
+        let dome: Vec<usize> = (0..bullet.faces().len()).filter(|&i| bullet.faces()[i].surface.same(&bullet.faces()[top].surface, f.point(ZERO, ZERO, high + r), high + r * 2.0, bullet.tol().merge) == Some(true)).collect();
+        let wide = r - t;
+        let up = (r * r - wide * wide).sqrt();
+        let cap = (r - up).powi(2) * (r * 2.0 + up) / 3.0;
+        let room = (wide * wide * (high + up - t) + cap) * PI;
+        let whole = (r * r * high + r.powi(3) * TWO / 3.0) * PI;
+        near(Ok(bullet.clone()), whole, bullet.faces().len());
+        let open = shell(&bullet, &dome, t, false, true).unwrap();
+        near(Ok(open.clone()), whole - room, open.faces().len());
+    }
+}

@@ -2,9 +2,9 @@
 
 #![dialect(Rust)]
 
-use numeric::{real, Elementary, ONE, Real, Tol, ZERO};
+use numeric::{Elementary, ONE, Real, Tol, ZERO};
 use crate::{flat, invalid, tube::outward, Leg, Made, Tube, Wire};
-use brep::{Body, Path};
+use brep::{known, Body, Path};
 use geom::{Bounds, V3};
 use nurbs::{basis::clamped, fit_all, lift, through, BCurve, BSurface, H};
 use shape::{Curve, Surface};
@@ -152,15 +152,15 @@ fn breaks(walks: &[Walk], tol: Tol) -> Vec<Real> {
     out
 }
 
-fn side(walks: &[Walk], span: [Real; 2], closed: bool, at: &[Real], tol: Tol) -> (Surface, Vec<BCurve>) {
-    let rows = fit_all(CUBIC, clamped(&span, CUBIC, 1), closed, tol.fit, walks.len(), &|i, s| lift(walks[i].at(s), ONE));
+fn side(walks: &[Walk], span: [Real; 2], closed: bool, at: &[Real], tol: Tol) -> Made<(Surface, Vec<BCurve>)> {
+    let rows = known(fit_all(CUBIC, clamped(&span, CUBIC, 1), closed, tol, &|_| ZERO, &|s| walks.iter().map(|w| lift(w.at(s), ONE)).collect()))?;
     let across = (at.len() - 1).min(CUBIC);
     let columns: Vec<BCurve> = (0..rows[0].points.len()).map(|i| through(across, at, rows.iter().map(|r| r.points[i]).collect())).collect();
     let (n, m) = (columns.len(), at.len());
     let points: Vec<H> = columns.iter().flat_map(|c| c.points.clone()).collect();
     let s = BSurface { degree: [CUBIC, across], knots: [rows[0].knots.clone(), columns[0].knots.clone()], size: [n, m], points };
     let flat = flat(&s.points.iter().map(|&h| nurbs::drop(h)).collect::<Vec<V3>>(), tol.fit);
-    (flat.map_or_else(|| Surface::spline(s), Surface::Plane), rows)
+    Ok((flat.map_or_else(|| Surface::spline(s), Surface::Plane), rows))
 }
 
 pub fn loft_through(sections: &[Wire]) -> Made<Body> {
@@ -173,7 +173,7 @@ pub fn loft_through(sections: &[Wire]) -> Made<Body> {
     let (o, up) = (sections[0].frame.o, sections[0].frame.z);
     let at: Vec<Real> = sections.iter().map(|w| (w.frame.o - o).dot(up)).collect();
     for w in sections.windows(2) {
-        if w[1].side(&|p| w[0].frame.local(p).z, tol.merge) != Some(true) || w[1].frame.z.dot(up) <= ZERO {
+        if w[1].side(&|p| w[0].frame.local(p).z, tol.merge, tol.fit) != Some(true) || w[1].frame.z.dot(up) <= ZERO {
             return invalid("a section does not lie wholly beyond the plane of the one before");
         }
     }
@@ -204,7 +204,7 @@ pub fn loft_through(sections: &[Wire]) -> Made<Body> {
         } else {
             (0..cuts.len()).map(|j| [cuts[j], if j + 1 < cuts.len() { cuts[j + 1] } else { cuts[0] + ONE }]).collect()
         };
-        let made: Vec<(Surface, Vec<BCurve>)> = spans.iter().map(|&span| side(&walks, span, ring, &at, tol)).collect();
+        let made = spans.iter().map(|&span| side(&walks, span, ring, &at, tol)).collect::<Made<Vec<(Surface, Vec<BCurve>)>>>()?;
         let path = |c: &BCurve, span: [Real; 2]| Path { curve: Curve::spline(c.clone()), range: span, along: true };
         let (mut low, mut high, mut rails, mut sides) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for ((s, rows), &span) in made.iter().zip(&spans) {

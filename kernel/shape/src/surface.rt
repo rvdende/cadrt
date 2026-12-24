@@ -39,6 +39,26 @@ pub struct Curvature {
     pub along: V3,
 }
 
+impl Curvature {
+    pub fn of(j: &Patch, n: V3) -> Curvature {
+        let a = if j.u.norm2() >= j.v.norm2() { j.u.unit() } else { j.v.unit() };
+        let b = n.cross(a);
+        let (ua, ub, va, vb) = (j.u.dot(a), j.u.dot(b), j.v.dot(a), j.v.dot(b));
+        let det = ua * vb - ub * va;
+        let (l, m, k) = (-j.uu.dot(n), -j.uv.dot(n), -j.vv.dot(n));
+        let aa = (l * vb * vb - TWO * m * vb * ub + k * ub * ub) / (det * det);
+        let bb = (l * va * va - TWO * m * va * ua + k * ua * ua) / (det * det);
+        let ab = (-l * vb * va + m * (vb * ua + ub * va) - k * ub * ua) / (det * det);
+        let (mean, half) = (HALF * (aa + bb), (HALF * (aa - bb)).hypot(ab));
+        let t = HALF * (TWO * ab).atan2(aa - bb);
+        Curvature { most: mean + half, least: mean - half, along: a * t.cos() + b * t.sin() }
+    }
+
+    pub fn steep(&self, merge: Real) -> Real {
+        (self.most.abs().max(self.least.abs()) * merge).sqrt()
+    }
+}
+
 impl Surface {
     pub fn spline(s: BSurface) -> Surface {
         Surface::Spline(Arc::new(Sheet::new(s)))
@@ -356,19 +376,7 @@ impl Surface {
 
     pub fn curvature(&self, q: V2) -> Curvature {
         let q = self.off_pole(q);
-        let j = self.patch(q.x, q.y, 2);
-        let n = self.normal(q);
-        let a = if j.u.norm2() >= j.v.norm2() { j.u.unit() } else { j.v.unit() };
-        let b = n.cross(a);
-        let (ua, ub, va, vb) = (j.u.dot(a), j.u.dot(b), j.v.dot(a), j.v.dot(b));
-        let det = ua * vb - ub * va;
-        let (l, m, k) = (-j.uu.dot(n), -j.uv.dot(n), -j.vv.dot(n));
-        let aa = (l * vb * vb - TWO * m * vb * ub + k * ub * ub) / (det * det);
-        let bb = (l * va * va - TWO * m * va * ua + k * ua * ua) / (det * det);
-        let ab = (-l * vb * va + m * (vb * ua + ub * va) - k * ub * ua) / (det * det);
-        let (mean, half) = (HALF * (aa + bb), (HALF * (aa - bb)).hypot(ab));
-        let t = HALF * (TWO * ab).atan2(aa - bb);
-        Curvature { most: mean + half, least: mean - half, along: a * t.cos() + b * t.sin() }
+        Curvature::of(&self.patch(q.x, q.y, 2), self.normal(q))
     }
 
     fn off_pole(&self, q: V2) -> V2 {
@@ -466,14 +474,51 @@ impl Surface {
         sheet.s.past(to[0], to[1]).map_or_else(|| self.clone(), Surface::spline)
     }
 
+    pub fn reach(&self, within: &Bounds) -> Real {
+        within.far(V3::ZERO).max(match self {
+            Surface::Plane(f) | Surface::Cylinder { f, .. } | Surface::Cone { f, .. } | Surface::Sphere { f, .. } | Surface::Torus { f, .. } => within.far(f.o),
+            Surface::Spline(_) => ZERO,
+        })
+    }
+
+    pub fn beside(&self, a: V2, b: V2) -> V2 {
+        let [u, v] = self.periods();
+        let near = |x: Real, y: Real, period: Option<Real>| period.map_or(y, |p| y - ((y - x) / p).round() * p);
+        v2(near(a.x, b.x, u), near(a.y, b.y, v))
+    }
+
+    fn steep(&self, c: &Curve, (t, q): (Real, V2), to: Real) -> bool {
+        let [u, v] = self.periods();
+        if u.is_none() && v.is_none() {
+            return false;
+        }
+        let (j, d) = (self.patch(q.x, q.y, 1), c.jet(t, 1)[1] * (to - t));
+        self.far(v2(d.dot(j.u) / j.u.norm2(), d.dot(j.v) / j.v.norm2()))
+    }
+
+    fn far(&self, gone: V2) -> bool {
+        self.periods().into_iter().zip([gone.x, gone.y]).any(|(period, x)| period.is_some_and(|p| x.abs() > p * HALF * HALF))
+    }
+
+    fn onward(&self, c: &Curve, (t, q): (Real, V2), to: Real) -> Option<V2> {
+        if self.steep(c, (t, q), to) {
+            return None;
+        }
+        let p = c.point(to);
+        let x = match self {
+            Surface::Spline(sheet) => self.beside(q, sheet.next(p, q)?),
+            _ => self.invert(p, Some(q)),
+        };
+        if self.far(x - q) || self.steep(c, (to, x), t) { None } else { Some(x) }
+    }
+
     pub fn follow(&self, c: &Curve, from: (Real, V2), to: Real) -> Option<V2> {
-        let Surface::Spline(sheet) = self else { return Some(self.invert(c.point(to), Some(from.1))) };
         let (mut t, mut q) = from;
         let mut step = to - t;
         let least = step.abs() * PART;
         while t != to {
             let ahead = if step.abs() < (to - t).abs() { t + step } else { to };
-            match sheet.next(c.point(ahead), q) {
+            match self.onward(c, (t, q), ahead) {
                 Some(there) => {
                     (t, q) = (ahead, there);
                     step *= TWO;
@@ -492,36 +537,46 @@ impl Surface {
         if (0..2).all(|way| ends[way] + 1 >= knots[way].len()) {
             return out;
         }
-        let last = Cell::new(self.invert(c.point(HALF * (breaks[0] + breaks[breaks.len() - 1])), None));
-        let middle = [last.get().x, last.get().y];
-        let wide = [0, 1].map(|way| knots[way][knots[way].len() - 1] - knots[way][0]);
-        let round = |x: Real, way: usize| if sheet.wraps[way] { x - ((x - middle[way]) / wide[way]).round() * wide[way] } else { x };
-        let at = |t: Real| {
-            last.set(self.invert(c.point(t), Some(last.get())));
-            [round(last.get().x, 0), round(last.get().y, 1)]
-        };
         let mut places: Vec<Real> = breaks.windows(2).flat_map(|w| [PART, HALF].map(|k| lerp(w[0], w[1], k))).collect();
         places.extend(breaks.windows(2).last().map(|w| lerp(w[0], w[1], ONE - PART)));
-        let seen: Vec<(Real, [Real; 2])> = places.into_iter().map(|t| (t, at(t))).collect();
+        places.reverse();
+        let least = (breaks[breaks.len() - 1] - breaks[0]) * PART;
+        let mut seen: Vec<(Real, V2)> = Vec::with_capacity(places.len());
+        while let Some(t) = places.pop() {
+            let last = seen.last().copied();
+            if let Some((s, _)) = last.filter(|&(s, q)| t - s > least && self.steep(c, (s, q), t)) {
+                places.extend([t, HALF * (s + t)]);
+                continue;
+            }
+            let guess = last.map(|x| x.1);
+            let q = self.invert(c.point(t), guess);
+            seen.push((t, guess.map_or(q, |g| self.beside(g, q))));
+        }
+        let last = Cell::new(seen[0].1);
+        let at = |t: Real, by: V2| {
+            last.set(self.beside(by, self.invert(c.point(t), Some(last.get()))));
+            [last.get().x, last.get().y]
+        };
         for way in 0..2 {
-            for k in knots[way].iter().take(knots[way].len() - 1).skip(ends[way]) {
-                let k = round(*k, way);
-                let (mut before, mut on): (Option<(Real, bool)>, Option<Real>) = (None, None);
-                for &(t, x) in &seen {
-                    let off = x[way] - k;
-                    if off.abs() <= wide[way] * PART {
+            let wide = knots[way][knots[way].len() - 1] - knots[way][0];
+            for &k in knots[way].iter().take(knots[way].len() - 1).skip(ends[way]) {
+                let (mut before, mut on): (Option<(Real, Real)>, Option<Real>) = (None, None);
+                for &(t, q) in &seen {
+                    let off = ([q.x, q.y][way] - k) / wide;
+                    let near = if sheet.wraps[way] { off.round() } else { ZERO };
+                    if (off - near).abs() <= PART {
                         on = Some(t);
                         continue;
                     }
-                    if let Some((from, up)) = before {
-                        if up != (off > 0.0) {
-                            let t = on.unwrap_or_else(|| between(&|t| at(t)[way] - k, from, t));
-                            if (at(t)[way] - k).abs() < wide[way] * HALF * HALF {
-                                out.push(t);
-                            }
+                    let now = if off > near { near } else { near - 1.0 };
+                    if let Some((from, was)) = before {
+                        let mut turn = was.min(now);
+                        while turn < was.max(now) {
+                            turn += 1.0;
+                            out.push(on.unwrap_or_else(|| between(&|t| at(t, q)[way] - (k + turn * wide), from, t)));
                         }
                     }
-                    (before, on) = (Some((t, off > 0.0)), None);
+                    (before, on) = (Some((t, now)), None);
                 }
             }
         }
@@ -686,6 +741,21 @@ mod tests {
         }
         if let Surface::Spline(s) = &all()[4] {
             assert_eq!(s.wraps, [true, true]);
+        }
+    }
+
+    #[test]
+    fn follows_a_thin_ring() {
+        let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
+        let (major, far) = (Real::new(5.0), TURN - 0.1);
+        for k in 0..8 {
+            let thin = Real::new(0.1).powi(k);
+            let ring = Surface::Torus { f, major, minor: thin };
+            let level = Curve::Circle { f: f.at(f.point(0.0, 0.0, thin * ONE.sin())), r: major + thin * ONE.cos() };
+            let about = Curve::Circle { f: Frame { o: f.point(major, 0.0, 0.0), x: f.x, y: f.z, z: -f.y }, r: thin };
+            for (c, from, to) in [(&level, v2(ZERO, ONE), v2(far, ONE)), (&about, v2(ZERO, ZERO), v2(ZERO, far))] {
+                assert!(ring.follow(c, (ZERO, from), far).is_some_and(|q| q.dist(to) < 1e-6), "{k}");
+            }
         }
     }
 

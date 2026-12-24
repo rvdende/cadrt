@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::{Field, Search};
+use brep::Region;
+use geom::{Bounds, V3};
+use numeric::{HALF, INFINITY, Real};
+use shape::{Curve, Sheet, Surface};
+
+#[derive(Clone, Copy)]
+struct Span {
+    at: usize,
+    range: [Real; 2],
+}
+
+#[derive(Drop)]
+pub struct Shared<'a> {
+    on: &'a Surface,
+    cells: Vec<[Span; 2]>,
+}
+
+impl<'a> Shared<'a> {
+    pub fn new(a: &'a Region, field: &Field, within: &Bounds, s: &Search) -> Shared<'a> {
+        let mut out = Shared { on: &a.surface, cells: Vec::new() };
+        let Surface::Spline(sheet) = &a.surface else { return out };
+        let spans = |way: usize| -> Vec<Span> {
+            sheet.stretches(way).windows(2).enumerate().map(|(at, w)| Span { at, range: [w[0], w[1]] }).collect()
+        };
+        for p in spans(0) {
+            for q in spans(1) {
+                let gap = |u: Real, v: Real| field.gap(sheet.s.point(u, v));
+                let near = |u: Real, v: Real| gap(u, v).abs() <= s.tol.merge;
+                let most = |u: Real| {
+                    let [lo, hi] = s.rule.extent(q.range, s.tol.fit, &|v| gap(u, v));
+                    hi.max(-lo)
+                };
+                if near(HALF * (p.range[0] + p.range[1]), HALF * (q.range[0] + q.range[1]))
+                    && p.range.iter().all(|&u| q.range.iter().all(|&v| near(u, v)))
+                    && sheet.s.bounds(p.range, q.range).meets(within)
+                    && s.rule.within(p.range, [-INFINITY, s.tol.merge], s.tol.fit, &most)
+                {
+                    out.cells.push([p, q]);
+                }
+            }
+        }
+        out
+    }
+
+    fn sheet(&self) -> Option<&'a Sheet> {
+        if let Surface::Spline(sheet) = self.on { Some(sheet) } else { None }
+    }
+
+    pub fn rims(&self) -> Vec<Curve> {
+        let Some(sheet) = self.sheet() else { return Vec::new() };
+        let mut out = Vec::new();
+        for way in 0..2 {
+            let count = sheet.stretches(way).len() - 1;
+            let has = |at: usize, across: usize| self.cells.iter().any(|c| c[way].at == at && c[1 - way].at == across);
+            for c in &self.cells {
+                let Span { at, range } = c[way];
+                for (end, last, next) in [(0, at == 0, (at + count - 1) % count), (1, at + 1 == count, (at + 1) % count)] {
+                    if last && !sheet.wraps[way] || has(next, c[1 - way].at) {
+                        continue;
+                    }
+                    let across = c[1 - way].range;
+                    let part = if way == 0 { sheet.s.between(range, across) } else { sheet.s.between(across, range) };
+                    out.push(Curve::spline(part.iso(1 - way, range[end])));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn amid(&self, x: V3, s: &Search) -> bool {
+        let Some(sheet) = self.sheet() else { return false };
+        let poles = sheet.poles_at(x, s.tol.merge);
+        !poles.is_empty() && poles.iter().all(|&(way, at, _)| {
+            let about = self.cells.iter().filter(|c| c[way].range.contains(&at)).count();
+            about + 1 == sheet.stretches(1 - way).len()
+        })
+    }
+
+    pub fn has(&self, q: [Real; 2]) -> bool {
+        self.cells.iter().any(|c| (0..2).all(|k| q[k] > c[k].range[0] && q[k] < c[k].range[1]))
+    }
+}
