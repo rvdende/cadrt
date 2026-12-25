@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use numeric::{cheb::Track, Elementary, EPSILON, HALF, ONE, PI, Real, TWO, ZERO};
+use crate::Field;
+use geom::{Frame, V3};
+use shape::{wrap, Curve, Surface, TURN};
+
+#[derive(Clone, Copy)]
+enum Way {
+    Line { at: Real, rate: Real },
+    Bowl { mid: Real, least: Real, rate: Real },
+    Wave { at: Real, own: Real, wide: Real, ahead: Real },
+}
+
+enum Over {
+    Flat { o: V3, n: V3 },
+    Tube { f: Frame, r: Real, sign: Real },
+    Ball { o: V3, r: Real },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Height {
+    way: Way,
+    round: Option<Real>,
+    sign: Real,
+    range: [Real; 2],
+}
+
+fn alike(a: V3, b: V3) -> bool {
+    a.cross(b).norm2() <= EPSILON
+}
+
+fn over(to: &Field) -> Option<Over> {
+    match to {
+        Field::Surface(Surface::Plane(f), _) => Some(Over::Flat { o: f.o, n: f.z }),
+        Field::Surface(Surface::Cylinder { f, r }, _) => Some(Over::Tube { f: *f, r: *r, sign: ONE }),
+        Field::Surface(Surface::Sphere { f, r }, _) => Some(Over::Ball { o: f.o, r: *r }),
+        Field::Wall { curve: Curve::Line { o, d }, range, on, .. } if matches!(on, Surface::Plane(_) | Surface::Cylinder { .. } | Surface::Cone { .. }) => {
+            let x = *o + *d * (HALF * (range[0] + range[1]));
+            Some(Over::Flat { o: x, n: on.normal(on.invert(x, None)).cross(*d) })
+        }
+        Field::Wall { curve: Curve::Circle { f, r }, on: Surface::Plane(g), .. } if alike(f.z, g.z) => Some(Over::Tube { f: *f, r: *r, sign: -f.z.dot(g.z).signum() }),
+        Field::Wall { curve: Curve::Circle { f, .. }, on: Surface::Cylinder { f: g, .. }, .. } if alike(f.z, g.z) => Some(Over::Flat { o: f.o, n: f.z }),
+        _ => None,
+    }
+}
+
+fn wave(at: Real, own: Real, x: Real, y: Real) -> Way {
+    Way::Wave { at, own, wide: x.hypot(y), ahead: y.atan2(x) }
+}
+
+impl Height {
+    pub(crate) fn of(c: &Curve, range: [Real; 2], to: &Field) -> Option<Height> {
+        let over = over(to)?;
+        let (round, sign) = match &over {
+            Over::Flat { .. } => (None, ONE),
+            Over::Tube { r, sign, .. } => (Some(*r), *sign),
+            Over::Ball { r, .. } => (Some(*r), ONE),
+        };
+        let bowl = |p: V3, d: V3| {
+            let rate = d.norm();
+            Way::Bowl { mid: -p.dot(d) / (rate * rate), least: p.cross(d).norm() / rate, rate }
+        };
+        let way = match (c, &over) {
+            (Curve::Line { o: p, d }, Over::Flat { o, n }) => Way::Line { at: (*p - *o).dot(*n), rate: d.dot(*n) },
+            (Curve::Line { o: p, d }, Over::Ball { o, .. }) => bowl(*p - *o, *d),
+            (Curve::Line { o: p, d }, Over::Tube { f, .. }) if !alike(*d, f.z) => {
+                let flat = |x: V3| x - f.z * x.dot(f.z);
+                bowl(flat(*p - f.o), flat(*d))
+            }
+            (Curve::Circle { f: g, r: own }, Over::Flat { o, n }) => wave((g.o - *o).dot(*n), ZERO, own * g.x.dot(*n), own * g.y.dot(*n)),
+            (Curve::Ellipse { f: g, a, b }, Over::Flat { o, n }) => wave((g.o - *o).dot(*n), ZERO, a * g.x.dot(*n), b * g.y.dot(*n)),
+            (Curve::Circle { f: g, r: own }, Over::Ball { o, .. }) => {
+                let d = g.o - *o;
+                wave(d.norm2(), *own, TWO * own * d.dot(g.x), TWO * own * d.dot(g.y))
+            }
+            (Curve::Circle { f: g, r: own }, Over::Tube { f, .. }) if alike(g.z, f.z) => {
+                let d = g.o - f.o;
+                let d = d - f.z * d.dot(f.z);
+                wave(d.norm2(), *own, TWO * own * d.dot(g.x), TWO * own * d.dot(g.y))
+            }
+            _ => return None,
+        };
+        Some(Height { way, round, sign, range })
+    }
+
+    pub(crate) fn over(self, range: [Real; 2]) -> Height {
+        Height { range, ..self }
+    }
+
+    fn within(&self, t: Real, out: &mut Vec<Real>) {
+        let [lo, hi] = self.range;
+        if let Way::Wave { .. } = self.way {
+            let t = wrap(t, lo);
+            out.extend([t, t + TURN].into_iter().filter(|&t| t <= hi));
+        } else if t >= lo && t <= hi {
+            out.push(t);
+        }
+    }
+
+    pub(crate) fn root(&self) -> Option<Real> {
+        let mut at = Vec::new();
+        self.levels(ZERO, &mut at);
+        at.first().copied()
+    }
+}
+
+impl Track for Height {
+    fn range(&self) -> [Real; 2] {
+        self.range
+    }
+
+    fn levels(&self, y: Real, out: &mut Vec<Real>) {
+        let to = self.round.unwrap_or(ZERO) + y * self.sign;
+        if self.round.is_some() && to < 0.0 {
+            return;
+        }
+        match self.way {
+            Way::Line { at, rate } => {
+                if rate != 0.0 {
+                    self.within((to - at) / rate, out);
+                }
+            }
+            Way::Bowl { mid, least, rate } => {
+                if to >= least {
+                    let by = ((to - least) * (to + least)).sqrt() / rate;
+                    self.within(mid - by, out);
+                    self.within(mid + by, out);
+                }
+            }
+            Way::Wave { at, own, wide, ahead } => {
+                let to = if self.round.is_some() { (to - own) * (to + own) - at } else { to - at };
+                if to.abs() <= wide && wide > 0.0 {
+                    let by = (to / wide).acos();
+                    self.within(ahead - by, out);
+                    self.within(ahead + by, out);
+                }
+            }
+        }
+    }
+
+    fn turns(&self, out: &mut Vec<Real>) {
+        match self.way {
+            Way::Line { .. } => {}
+            Way::Bowl { mid, .. } => self.within(mid, out),
+            Way::Wave { ahead, .. } => {
+                self.within(ahead, out);
+                self.within(ahead + PI, out);
+            }
+        }
+    }
+
+    fn value(&self, t: Real) -> Real {
+        let value = match self.way {
+            Way::Line { at, rate } => at + rate * t,
+            Way::Bowl { mid, least, rate } => least.hypot(rate * (t - mid)),
+            Way::Wave { at, own, wide, ahead } => {
+                let x = at + wide * (t - ahead).cos();
+                if self.round.is_some() { (own * own + x).max(0.0).sqrt() } else { x }
+            }
+        };
+        (value - self.round.unwrap_or(ZERO)) * self.sign
+    }
+}

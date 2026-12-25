@@ -4,7 +4,8 @@
 
 use crate::{Field, Search};
 use brep::Region;
-use geom::{Bounds, V3};
+use geom::{v2, Bounds, V3};
+use numeric::cheb::{extent, within};
 use numeric::{HALF, INFINITY, Real};
 use shape::{Curve, Sheet, Surface};
 
@@ -21,7 +22,7 @@ pub struct Shared<'a> {
 }
 
 impl<'a> Shared<'a> {
-    pub fn new(a: &'a Region, field: &Field, within: &Bounds, s: &Search) -> Shared<'a> {
+    pub fn new(a: &'a Region, field: &Field, room: &Bounds, s: &Search) -> Shared<'a> {
         let mut out = Shared { on: &a.surface, cells: Vec::new() };
         let Surface::Spline(sheet) = &a.surface else { return out };
         let spans = |way: usize| -> Vec<Span> {
@@ -29,16 +30,20 @@ impl<'a> Shared<'a> {
         };
         for p in spans(0) {
             for q in spans(1) {
-                let gap = |u: Real, v: Real| field.gap(sheet.s.point(u, v));
+                let gap = |u: Real, v: Real| field.gap(sheet.jet(v2(u, v), 0).p);
                 let near = |u: Real, v: Real| gap(u, v).abs() <= s.tol.merge;
                 let most = |u: Real| {
-                    let [lo, hi] = s.rule.extent(q.range, s.tol.fit, &|v| gap(u, v));
+                    let across = |v: Real| gap(u, v);
+                    if !within(q.range, [-s.tol.merge, s.tol.merge], s.tol.fit, &across) {
+                        return INFINITY;
+                    }
+                    let [lo, hi] = extent(q.range, s.tol.fit, &across);
                     hi.max(-lo)
                 };
                 if near(HALF * (p.range[0] + p.range[1]), HALF * (q.range[0] + q.range[1]))
                     && p.range.iter().all(|&u| q.range.iter().all(|&v| near(u, v)))
-                    && sheet.s.bounds(p.range, q.range).meets(within)
-                    && s.rule.within(p.range, [-INFINITY, s.tol.merge], s.tol.fit, &most)
+                    && sheet.s.bounds(p.range, q.range).meets(room)
+                    && within(p.range, [-INFINITY, s.tol.merge], s.tol.fit, &most)
                 {
                     out.cells.push([p, q]);
                 }
@@ -75,7 +80,7 @@ impl<'a> Shared<'a> {
     pub fn amid(&self, x: V3, s: &Search) -> bool {
         let Some(sheet) = self.sheet() else { return false };
         let poles = sheet.poles_at(x, s.tol.merge);
-        !poles.is_empty() && poles.iter().all(|&(way, at, _)| {
+        poles != [None; 4] && poles.into_iter().flatten().all(|(way, at, _)| {
             let about = self.cells.iter().filter(|c| c[way].range.contains(&at)).count();
             about + 1 == sheet.stretches(1 - way).len()
         })

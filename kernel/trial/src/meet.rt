@@ -122,9 +122,12 @@ fn planes_that_lean_by_a_hair() {
         let side = d.cross(f.z);
         let g = Frame { o: f.point(1.0, 0.5, 0.0), x: d, y: side * cos + f.z * sin, z: f.z * cos - side * sin };
         let b = make::block(&g.at(g.point(-2.0, -3.0, 0.0)), [8.0, 6.0, 1.0]).unwrap();
-        let low = |b: &brep::Body, f: &Frame| (0..6).map(|i| b.region(i)).find(|r| r.surface.normal(r.inner()).cross(f.z).norm() < 1e-12 && r.surface.off(f.o, None) < 1e-12).unwrap();
-        let (p, q) = (low(&a, &f), low(&b, &g));
-        let Some((line, range)) = leaning(&p, &q, &s) else {
+        let low = |b: &brep::Body, f: &Frame| {
+            let on = |r: &brep::Region| r.surface.normal(r.inner()).cross(f.z).norm() < 1e-12 && r.surface.off(f.o, None) < 1e-12;
+            (0..6).find(|&i| on(b.region(i))).unwrap()
+        };
+        let (p, q) = (a.region(low(&a, &f)), b.region(low(&b, &g)));
+        let Some((line, range)) = leaning(p, q, &s) else {
             assert!(sin * s.tol.fit > slack, "{k}");
             continue;
         };

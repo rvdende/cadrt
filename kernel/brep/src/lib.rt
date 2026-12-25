@@ -5,6 +5,7 @@
 mod body;
 mod chart;
 mod look;
+mod outline;
 mod parts;
 mod refusal;
 mod region;

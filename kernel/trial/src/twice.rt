@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::engine::{made, meridian, on, skew};
+use crate::blend::bevels;
+use crate::make::teardrop;
+use ::blend::{bevel, fillet, vary, Crossing, Width};
+use ::draw::draw;
+use ::edit::draft;
+use ::swept::{swept, Screw};
+use brep::{Body, Made};
+use engine::{common, cut, join};
+use geom::{v2, Frame};
+use make::{circle, cylinder, extrude, revolve, screw, torus};
+use measure::mass;
+use numeric::{Real, ONE, ZERO};
+use shape::TURN;
+use skin::{grow, shell, shrink};
+
+fn told(b: Made<Body>) -> String {
+    step::write(&made(b), "twice").ok().unwrap()
+}
+
+#[test]
+fn what_was_asked_before_changes_no_answer() {
+    let f = skew();
+    let (thin, long) = (Real::new(0.75), Real::new(12.0));
+    let leaning = Frame::toward(f.point(-6.0, 0.5, 1.0), f.x + f.z * 0.25, f.y);
+    let rod = made(cylinder(&leaning, thin, long));
+    let coil = made(screw(&on(&meridian(&f), circle(v2(4.0, 0.0), ONE)), &f, Real::new(0.5), Real::new(5.0)));
+    let drop = on(&meridian(&f), teardrop());
+    let spun = made(revolve(&drop, &f.at(f.point(-3.0, 0.0, 0.0)), TURN));
+    let fin = made(extrude(&on(&f, teardrop()), f.z * 3.0));
+    let ring = made(torus(&f, Real::new(4.0), ONE));
+    let rims: Vec<usize> = (0..fin.edges().len()).filter(|&e| (fin.edges()[e].mid_point() - f.o).dot(f.z) > 2.5).collect();
+    let sides: Vec<usize> = (0..fin.faces().len()).filter(|&i| !fin.region(i).surface.is_plane()).collect();
+    let top: Vec<usize> = (0..fin.faces().len()).filter(|&i| fin.region(i).surface.off(f.point(ONE, ZERO, 3.0), None) < 1e-6).collect();
+    let sharp = fin.edge_at(f.point(ZERO, ZERO, 1.5)).unwrap();
+    let slant = bevels(&fin, &rims, &|p| (p - f.o).dot(f.z) > 2.5, Width::Both(Real::new(0.125), Real::new(0.125)));
+    let asks: Vec<Box<dyn Fn() -> Made<Body> + '_>> = vec![
+        Box::new(|| common(&[&coil, &rod])),
+        Box::new(|| cut(&coil, &[&rod])),
+        Box::new(|| join(&[&coil, &rod, &spun])),
+        Box::new(|| cut(&spun, &[&ring])),
+        Box::new(|| common(&[&spun, &fin])),
+        Box::new(|| grow(&fin, Real::new(0.125), false)),
+        Box::new(|| shrink(&spun, Real::new(0.0625), true)),
+        Box::new(|| shell(&fin, &top, Real::new(0.125), false, true)),
+        Box::new(|| fillet(&fin, &rims, Real::new(0.125), Crossing::RunOn)),
+        Box::new(|| vary(&fin, sharp, fin.vertices()[fin.edges()[sharp].ends[0]], [Real::new(0.125), Real::new(0.25)])),
+        Box::new(|| bevel(&fin, &slant, false)),
+        Box::new(|| draft(&fin, &sides, Real::new(0.0625), f.z, f.o)),
+        Box::new(|| swept(&fin, &[Screw::slide(f.x * 2.0 + f.z)])),
+        Box::new(|| swept(&ring, &[Screw::slide(f.x + f.z)])),
+    ];
+    let first: Vec<String> = asks.iter().map(|ask| told(ask())).collect();
+    for b in [&rod, &coil, &spun, &fin, &ring] {
+        mass(b);
+        assert!(draw(b, Real::new(0.125)).is_ok());
+    }
+    for k in (0..asks.len()).rev() {
+        assert!(told(asks[k]()) == first[k], "answer {k} changed");
+    }
+}

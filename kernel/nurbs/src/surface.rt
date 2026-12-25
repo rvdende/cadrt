@@ -2,10 +2,10 @@
 
 #![dialect(Rust)]
 
-use numeric::cheb::Rule;
-use numeric::{Elementary, INFINITY, ONE, Real, TWO, ZERO, lerp, real};
-use crate::basis::{basis, breaks, span, ANY, COMMON, DEGREE};
-use crate::{drop, lift, BCurve, H};
+use numeric::cheb::{nodes, parts};
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, lerp, real};
+use crate::basis::{basis, breaks, clamped, shares, single, span, ANY, COMMON, DEGREE};
+use crate::{blend, drop, lift, BCurve, H};
 use geom::{v3, Affine, Bounds, V3};
 
 #[derive(Clone, Copy)]
@@ -16,6 +16,30 @@ pub struct Patch {
     pub uu: V3,
     pub uv: V3,
     pub vv: V3,
+}
+
+impl Patch {
+    pub(crate) fn of(h: &[[H; 3]; 3], order: usize) -> Patch {
+        let w = ONE / h[0][0][3];
+        let part = |k: usize, l: usize| geom::v3(h[k][l][0], h[k][l][1], h[k][l][2]);
+        let p = part(0, 0) * w;
+        let mut out = Patch { p, u: V3::ZERO, v: V3::ZERO, uu: V3::ZERO, uv: V3::ZERO, vv: V3::ZERO };
+        if order > 0 {
+            out.u = (part(1, 0) - p * h[1][0][3]) * w;
+            out.v = (part(0, 1) - p * h[0][1][3]) * w;
+        }
+        if order > 1 {
+            out.uu = (part(2, 0) - out.u * (TWO * h[1][0][3]) - p * h[2][0][3]) * w;
+            out.vv = (part(0, 2) - out.v * (TWO * h[0][1][3]) - p * h[0][2][3]) * w;
+            out.uv = (part(1, 1) - out.v * h[1][0][3] - out.u * h[0][1][3] - p * h[1][1][3]) * w;
+        }
+        out
+    }
+
+    pub fn ahead(&self, x: Real, y: Real) -> Patch {
+        let (u, v) = (self.u + self.uu * x + self.uv * y, self.v + self.uv * x + self.vv * y);
+        Patch { p: self.p + (self.u + u) * (HALF * x) + (self.v + v) * (HALF * y), u, v, ..*self }
+    }
 }
 
 #[derive(Clone, Drop)]
@@ -97,34 +121,23 @@ impl BSurface {
         let nv = basis::<N>(&self.knots[1], q, sv, v, order);
         let mut h = [[[ZERO; 4]; 3]; 3];
         for i in 0..p + 1 {
-            let mut rows = [[ZERO; 4]; 3];
             let at = (su - p + i) * self.size[1] + sv - q;
-            for j in 0..q + 1 {
-                let c = &self.points[at + j];
-                for l in 0..order + 1 {
-                    let b = nv[l][j];
+            let row = &self.points[at..at + q + 1];
+            for l in 0..order + 1 {
+                let mut sum = [ZERO; 4];
+                for (c, &b) in row.iter().zip(&nv[l]) {
                     for d in 0..4 {
-                        rows[l][d] += b * c[d];
+                        sum[d] += b * c[d];
                     }
                 }
-            }
-            for k in 0..order + 1 {
-                for l in 0..order + 1 - k {
+                for k in 0..order + 1 - l {
                     for d in 0..4 {
-                        h[k][l][d] += nu[k][i] * rows[l][d];
+                        h[k][l][d] += nu[k][i] * sum[d];
                     }
                 }
             }
         }
-        let w = h[0][0][3];
-        let part = |h: H| geom::v3(h[0], h[1], h[2]);
-        let s = part(h[0][0]) / w;
-        let su = (part(h[1][0]) - s * h[1][0][3]) / w;
-        let sv = (part(h[0][1]) - s * h[0][1][3]) / w;
-        let suu = (part(h[2][0]) - su * (TWO * h[1][0][3]) - s * h[2][0][3]) / w;
-        let svv = (part(h[0][2]) - sv * (TWO * h[0][1][3]) - s * h[0][2][3]) / w;
-        let suv = (part(h[1][1]) - sv * h[1][0][3] - su * h[0][1][3] - s * h[1][1][3]) / w;
-        Patch { p: s, u: su, v: sv, uu: suu, uv: suv, vv: svv }
+        Patch::of(&h, order)
     }
 
     pub fn strip(&self, way: usize, x: Real, y: Real) -> Strip<'_> {
@@ -150,20 +163,16 @@ impl BSurface {
         self.patch(u, v, 0).p
     }
 
-    fn bearing(&self, u: [Real; 2], v: [Real; 2]) -> [[usize; 2]; 2] {
-        let of = |k: usize, r: [Real; 2]| {
-            let p = self.degree[k];
-            [span(&self.knots[k], p, r[0]) - p, span(&self.knots[k], p, r[1]) + 1]
-        };
-        [of(0, u), of(1, v)]
-    }
-
     pub fn bounds(&self, u: [Real; 2], v: [Real; 2]) -> Bounds {
-        let whole = |k: usize, r: [Real; 2]| self.knots[k].contains(&r[0]) && self.knots[k].contains(&r[1]);
-        if !(whole(0, u) && whole(1, v)) {
+        let held = |k: usize, [a, b]: [Real; 2]| {
+            let (p, knots) = (self.degree[k], &self.knots[k]);
+            let (first, last) = (span(knots, p, a), knots.partition_point(|&x| x < b));
+            let whole = a < b && a >= knots[p] && b <= knots[self.size[k]] && knots[first] == a && knots[last] == b;
+            if whole { Some([first - p, last]) } else { None }
+        };
+        let (Some([a, b]), Some([c, d])) = (held(0, u), held(1, v)) else {
             return self.between(u, v).points.iter().fold(Bounds::EMPTY, |b, &h| b.with(drop(h)));
-        }
-        let [[a, b], [c, d]] = self.bearing(u, v);
+        };
         let mut out = Bounds::EMPTY;
         for i in a..b {
             for j in c..d {
@@ -194,7 +203,7 @@ impl BSurface {
         }
     }
 
-    pub fn each(&self, way: usize, f: &dyn Fn(BCurve) -> BCurve) -> BSurface {
+    pub fn each(&self, way: usize, f: &impl Fn(BCurve) -> BCurve) -> BSurface {
         if way == 1 {
             let m = self.size[1];
             let mut points = Vec::new();
@@ -222,6 +231,17 @@ impl BSurface {
     }
 
     pub fn between(&self, u: [Real; 2], v: [Real; 2]) -> BSurface {
+        let ([p, q], m) = (self.degree, self.size[1]);
+        if let (Some(a), Some(b)) = (single(&self.knots[0], p, u[0], u[1]), single(&self.knots[1], q, v[0], v[1])) {
+            let (over, across) = (shares(&self.knots[0], p, a, u), shares(&self.knots[1], q, b, v));
+            let mut points = Vec::with_capacity((p + 1) * (q + 1));
+            let column = |j: usize| self.points[(a - p) * m + b - q + j..].iter().step_by(m);
+            for w in &over {
+                let row: Vec<H> = (0..q + 1).map(|j| blend(w, column(j))).collect();
+                points.extend(across.iter().map(|w| blend(w, row.iter())));
+            }
+            return BSurface { degree: [p, q], size: [p + 1, q + 1], knots: [clamped(&u, p, 0), clamped(&v, q, 0)], points };
+        }
         self.near([u, v]).each(0, &|c| c.between(u[0], u[1])).each(1, &|c| c.between(v[0], v[1]))
     }
 
@@ -247,7 +267,6 @@ impl BSurface {
             return self.swapped().stretches(1, fit);
         }
         let all = self.breaks(1);
-        let rule = Rule::new();
         let [n, m] = self.size;
         let p = self.degree[1];
         let row = |x: Real| -> Vec<H> {
@@ -258,14 +277,14 @@ impl BSurface {
         };
         let inside = |w: &[Real], t: Real| lerp(w[0], w[1], t);
         let held: Vec<Vec<(Real, Vec<H>)>> =
-            all.windows(2).map(|w| rule.nodes.iter().map(|&t| (inside(w, t), row(inside(w, t)))).collect()).collect();
+            all.windows(2).map(|w| nodes().iter().map(|&t| (inside(w, t), row(inside(w, t)))).collect()).collect();
         let least = self.points.iter().fold(INFINITY, |a, h| a.min(h[3]));
         let reach = self.points.iter().fold(ZERO, |a, &h| a.max(drop(h).norm()));
         let one = |from: usize, to: usize| {
             let ends = [all[from], all[to]];
-            let given: Vec<Vec<H>> = rule.nodes.iter().map(|&t| row(inside(&ends, t))).collect();
+            let given: Vec<Vec<H>> = nodes().iter().map(|&t| row(inside(&ends, t))).collect();
             held[from..to].iter().flatten().all(|(x, there)| {
-                let parts = rule.parts((*x - ends[0]) / (ends[1] - ends[0]));
+                let parts = parts((*x - ends[0]) / (ends[1] - ends[0]));
                 (0..n).all(|i| {
                     let off = [0, 1, 2, 3].map(|d| parts.iter().zip(&given).map(|(w, g)| *w * g[i][d]).fold(-there[i][d], |a, b| a + b));
                     v3(off[0], off[1], off[2]).norm() + off[3].abs() * reach <= fit * least
@@ -322,12 +341,24 @@ impl BSurface {
         BCurve { degree: self.degree[way], knots: self.knots[way].clone(), points }
     }
 
+    pub fn meets(&self, way: usize, tol: Real) -> bool {
+        let [first, last] = self.range(way).map(|x| self.iso(1 - way, x));
+        first.points.iter().zip(&last.points).all(|(&p, &q)| drop(p).dist(drop(q)) <= tol)
+    }
+
+    pub fn kinks(&self, way: usize) -> Vec<Real> {
+        let ([c, d], n) = (self.range(1 - way), self.size[1 - way]);
+        let mut out: Vec<Real> = (0..n).flat_map(|i| self.iso(way, lerp(c, d, (real(i) + 0.5) / real(n))).kinks()).collect();
+        out.sort_by(|a, b| a.total_cmp(b));
+        out.dedup();
+        out
+    }
+
     pub fn wraps(&self, way: usize, tol: Real) -> bool {
-        let [a, b] = self.range(way);
-        let (first, last) = (self.iso(1 - way, a), self.iso(1 - way, b));
-        if !first.points.iter().zip(&last.points).all(|(&p, &q)| drop(p).dist(drop(q)) <= tol) {
+        if !self.meets(way, tol) {
             return false;
         }
+        let [a, b] = self.range(way);
         let [c, d] = self.range(1 - way);
         let n = self.size[1 - way];
         (0..n).all(|i| {

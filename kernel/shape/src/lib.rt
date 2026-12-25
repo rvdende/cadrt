@@ -5,13 +5,15 @@ use numeric::{PI, Real, TWO};
 #![targets("x86_64-linux")]
 
 mod curve;
+mod orbit;
 mod sheet;
 mod spline;
 mod surface;
 
 pub use curve::Curve;
 pub use nurbs::{BCurve, BSurface, Jet, Patch};
-pub use sheet::{Pole, revolved, Sheet};
+pub use orbit::Orbit;
+pub use sheet::{Foot, Pole, revolved, Sheet};
 pub use spline::{integral, off as off_chord, Strand};
 pub use surface::{Curvature, Surface};
 

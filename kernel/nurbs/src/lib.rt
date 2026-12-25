@@ -4,17 +4,19 @@
 //! Control points are homogeneous, `[w x, w y, w z, w]`, so that every algorithm is a polynomial's. The algorithms are
 //! those of Piegl and Tiller, *The NURBS Book* (1997), and the fits use blossoms (Ramshaw, 1989).
 
-use numeric::Real;
+use numeric::{Real, ZERO};
 
 #![targets("x86_64-linux")]
 
 pub mod basis;
 mod curve;
 mod fit;
+mod spans;
 mod surface;
 
 pub use curve::{BCurve, Jet};
 pub use fit::{fit, fit_all, fit_rows, fit_surface, fit_values, hermite, interpolate, interpolate_surface, quintic_places, skin, skin_fit, through, Section};
+pub use spans::Spans;
 pub use surface::{BSurface, Patch};
 
 pub type H = [Real; 4];
@@ -25,6 +27,16 @@ pub fn lift(p: geom::V3, w: Real) -> H {
 
 pub fn drop(h: H) -> geom::V3 {
     geom::v3(h[0] / h[3], h[1] / h[3], h[2] / h[3])
+}
+
+pub(crate) fn blend<'a>(weights: &[Real], points: impl Iterator<Item = &'a H> + Drop) -> H {
+    let mut out = [ZERO; 4];
+    for (w, h) in weights.iter().zip(points) {
+        for d in 0..4 {
+            out[d] += *w * h[d];
+        }
+    }
+    out
 }
 
 pub fn mix(a: H, k: Real, b: H, l: Real) -> H {

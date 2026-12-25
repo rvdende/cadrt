@@ -5,22 +5,28 @@
 use crate::real::{Elementary, EPSILON, HALF, INFINITY, ONE, PI, Real, TWO, ZERO, lerp, real};
 use crate::tol::{ORDER, PART};
 use crate::{roots, solve};
+use std::array::from_fn;
+use std::sync::LazyLock;
 
 const DEGREE: usize = ORDER;
 const N: usize = DEGREE + 1;
 
-#[derive(Clone, Drop)]
-pub struct Rule {
-    pub nodes: Vec<Real>,
-    bernstein: Vec<Vec<Real>>,
-    tail: [Vec<Real>; 2],
+struct Rule {
+    nodes: [Real; N],
+    bernstein: [[Real; N]; N],
+    tail: [[Real; N]; 2],
 }
 
-#[derive(Clone, Drop)]
-pub struct Piece {
+static RULE: LazyLock<Rule> = LazyLock::new(Rule::new);
+
+#[derive(Clone, Copy)]
+pub struct Piece<const M: usize> {
     pub range: [Real; 2],
-    pub c: Vec<Real>,
+    pub c: [Real; M],
 }
+
+pub type Part = Piece<N>;
+pub type Sum = Piece<{ N + 1 }>;
 
 #[derive(Clone, Copy)]
 pub struct Contact {
@@ -30,18 +36,23 @@ pub struct Contact {
 }
 
 impl Contact {
-    pub fn settled(&self, f: &dyn Fn(Real) -> Real, slope: &dyn Fn(Real) -> Real) -> Real {
+    pub fn settled(&self, f: &impl Fn(Real) -> Real, slope: &impl Fn(Real) -> Real) -> Real {
+        let of = |crosses: bool| if crosses { self.root(f) } else { self.root(slope) };
+        let crosses = self.signs[0] * self.signs[1] < 0.0;
+        of(crosses).or_else(|| of(!crosses)).unwrap_or(self.at)
+    }
+
+    fn root(&self, f: &impl Fn(Real) -> Real) -> Option<Real> {
         let [lo, hi] = self.range;
-        let both = if self.signs[0] * self.signs[1] < 0.0 { [f, slope] } else { [slope, f] };
-        both.into_iter().find(|g| g(lo) * g(hi) < 0.0).map_or(self.at, |g| roots::between(g, lo, hi))
+        if f(lo) * f(hi) < 0.0 { Some(roots::between(f, lo, hi)) } else { None }
     }
 }
 
 impl Rule {
-    pub fn new() -> Rule {
+    fn new() -> Rule {
         let angle = |i: usize| PI * (real(i) + 0.5) / real(N);
-        let nodes: Vec<Real> = (0..N).map(|i| HALF - HALF * angle(i).cos()).collect();
-        let mut bernstein = vec![vec![ZERO; N]; N];
+        let nodes = from_fn(|i| HALF - HALF * angle(i).cos());
+        let mut bernstein = [[ZERO; N]; N];
         for i in 0..N {
             let mut a = Vec::with_capacity(N * N);
             for &x in &nodes {
@@ -54,135 +65,153 @@ impl Rule {
             let mut b = vec![ZERO; N];
             b[i] = ONE;
             if let Some(x) = solve::dense(a, b, N) {
-                for j in 0..N {
-                    bernstein[j][i] = x[j];
-                }
+                bernstein[i].copy_from_slice(&x);
             }
         }
-        let row = |k: usize| (0..N).map(|i| TWO / real(N) * (real(k) * angle(i)).cos()).collect();
+        let row = |k: usize| from_fn(|i| TWO / real(N) * (real(k) * angle(i)).cos());
         Rule { nodes, bernstein, tail: [row(DEGREE - 1), row(DEGREE)] }
     }
 
-    pub fn parts(&self, t: Real) -> Vec<Real> {
-        (0..N).map(|i| roots::value(&self.bernstein.iter().map(|r| r[i]).collect::<Vec<Real>>(), t)).collect()
-    }
-
-    fn coefficients(&self, values: &[Real]) -> Vec<Real> {
-        self.bernstein.iter().map(|r| dot(r, values)).collect()
-    }
-
-    /// How much of the function the polynomial may miss. The coefficients of a smooth function fall off at least
-    /// geometrically, so what is left out is of the size of the last ones kept.
-    fn missed(&self, values: &[Real]) -> Real {
-        dot(&self.tail[0], values).abs() + dot(&self.tail[1], values).abs()
-    }
-
-    fn shaken(&self, c: &[Real], a: Real, b: Real) -> Real {
-        let steepest = c.windows(2).map(|w| (w[1] - w[0]).abs()).fold(ZERO, Real::max) * real(DEGREE);
-        steepest * EPSILON * a.abs().max(b.abs()) / (b - a)
-    }
-
-    fn tells(&self, seen: &[Seen]) -> bool {
-        let on = |s: &Seen| s.past == [ZERO; 2];
-        let beside = |a: &Seen, b: &Seen| on(a) || on(b) || (0..2).any(|way| a.past[way] * b.past[way] > 0.0);
-        seen.windows(2).all(|w| next_to(&w[0], &w[1]) && beside(&w[0], &w[1])) && seen.iter().any(on)
-    }
-
-    fn passed(&self, seen: &[Seen], fit: Real) -> bool {
-        (0..2).any(|way| {
-            let past: Vec<Real> = seen.iter().map(|s| s.past[way] * seen[0].past[way].signum()).collect();
-            let least = self.missed(&past) - fit;
-            past.iter().all(|&x| x > 0.0) && self.coefficients(&past).iter().all(|&x| x >= least)
-        })
-    }
-
-    pub fn extent(&self, range: [Real; 2], fit: Real, f: &dyn Fn(Real) -> Real) -> [Real; 2] {
-        self.spread(range, &|t| (f(t), fit))
-    }
-
-    pub fn spread(&self, range: [Real; 2], f: &dyn Fn(Real) -> (Real, Real)) -> [Real; 2] {
-        let whole = range[1] - range[0];
-        let mut out = [INFINITY, -INFINITY];
-        let mut todo = vec![range];
-        while let Some([a, b]) = todo.pop() {
-            let (values, fits): (Vec<Real>, Vec<Real>) = self.nodes.iter().map(|&t| f(lerp(a, b, t))).unzip();
-            let c = self.coefficients(&values);
-            let fit = fits.into_iter().fold(INFINITY, Real::min);
-            if self.missed(&values) > fit + self.shaken(&c, a, b) && b - a > whole * PART {
-                let mid = HALF * (a + b);
-                todo.push([mid, b]);
-                todo.push([a, mid]);
-                continue;
-            }
-            let turns = roots::bernstein(&roots::derivative(&c), 0.0);
-            for t in turns.into_iter().chain([ZERO, ONE]) {
-                let y = roots::value(&c, t);
-                out = [out[0].min(y), out[1].max(y)];
+    fn coefficients(&self, values: &[Real; N]) -> [Real; N] {
+        let mut out = [ZERO; N];
+        for i in 0..N {
+            for j in 0..N {
+                out[j] += self.bernstein[i][j] * values[i];
             }
         }
         out
     }
 
-    pub fn within(&self, range: [Real; 2], bounds: [Real; 2], fit: Real, f: &dyn Fn(Real) -> Real) -> bool {
-        let keeps = |x: Real| x >= bounds[0] && x <= bounds[1];
-        let whole = range[1] - range[0];
-        let mut todo = vec![range];
-        while let Some([a, b]) = todo.pop() {
-            let values: Vec<Real> = self.nodes.iter().map(|&t| f(lerp(a, b, t))).collect();
-            if !values.iter().all(|&x| keeps(x)) {
-                return false;
+    /// How much of the function the polynomial may miss. The coefficients of a smooth function fall off at least
+    /// geometrically, so what is left out is of the size of the last ones kept.
+    fn missed(&self, values: &[Real; N]) -> Real {
+        dot(&self.tail[0], values).abs() + dot(&self.tail[1], values).abs()
+    }
+
+    fn passed(&self, seen: &[Seen; N], fit: Real) -> bool {
+        (0..2).any(|way| {
+            let past = seen.map(|s| s.past[way] * seen[0].past[way].signum());
+            past.iter().all(|&x| x > 0.0) && {
+                let least = self.missed(&past) - fit;
+                self.coefficients(&past).iter().all(|&x| x >= least)
             }
-            let c = self.coefficients(&values);
-            if self.missed(&values) > fit + self.shaken(&c, a, b) && b - a > whole * PART {
-                let mid = HALF * (a + b);
-                todo.push([mid, b]);
-                todo.push([a, mid]);
-                continue;
-            }
-            if c.iter().all(|&x| keeps(x)) {
-                continue;
-            }
-            let turns = roots::bernstein(&roots::derivative(&c), 0.0);
-            if !turns.into_iter().chain([ZERO, ONE]).all(|t| keeps(roots::value(&c, t))) {
-                return false;
-            }
-        }
-        true
+        })
     }
 }
 
-impl Default for Rule {
-    fn default() -> Rule {
-        Rule::new()
-    }
-}
-
-fn dot(a: &[Real], b: &[Real]) -> Real {
+fn dot(a: &[Real; N], b: &[Real; N]) -> Real {
     a.iter().zip(b).map(|(x, y)| x * y).fold(ZERO, |a, b| a + b)
 }
 
-impl Piece {
+fn shaken(c: &[Real; N], a: Real, b: Real) -> Real {
+    let steepest = c.windows(2).map(|w| (w[1] - w[0]).abs()).fold(ZERO, Real::max) * real(DEGREE);
+    steepest * EPSILON * a.abs().max(b.abs()) / (b - a)
+}
+
+fn tells(seen: &[Seen; N]) -> bool {
+    let on = |s: &Seen| s.past == [ZERO; 2];
+    let beside = |a: &Seen, b: &Seen| on(a) || on(b) || (0..2).any(|way| a.past[way] * b.past[way] > 0.0);
+    seen.windows(2).all(|w| next_to(&w[0], &w[1]) && beside(&w[0], &w[1])) && seen.iter().any(on)
+}
+
+fn halved([mut a, mut b]: [Real; 2], tell: &mut impl FnMut([Real; 2]) -> Option<bool>) -> bool {
+    let mut ends = Vec::new();
+    loop {
+        match tell([a, b]) {
+            Some(false) => return false,
+            Some(true) => {
+                a = b;
+                let Some(end) = ends.pop() else { return true };
+                b = end;
+            }
+            None => {
+                ends.push(b);
+                b = HALF * (a + b);
+            }
+        }
+    }
+}
+
+pub fn nodes() -> &'static [Real] {
+    &RULE.nodes
+}
+
+pub fn parts(t: Real) -> Vec<Real> {
+    RULE.bernstein.iter().map(|c| roots::value(c, t)).collect()
+}
+
+fn extremes(c: &[Real; N]) -> [Real; 2] {
+    let mut slope = *c;
+    let turns = roots::bernstein(roots::derivative(&mut slope), 0.0);
+    let all = turns.into_iter().chain([ZERO, ONE]).map(|t| roots::value(c, t));
+    all.fold([INFINITY, -INFINITY], |[lo, hi], y| [lo.min(y), hi.max(y)])
+}
+
+pub fn extent(range: [Real; 2], fit: Real, f: &impl Fn(Real) -> Real) -> [Real; 2] {
+    spread(range, &|t| (f(t), fit))
+}
+
+pub fn spread(range: [Real; 2], f: &impl Fn(Real) -> (Real, Real)) -> [Real; 2] {
+    let rule = &*RULE;
+    let least = (range[1] - range[0]) * PART;
+    let mut out = [INFINITY, -INFINITY];
+    halved(range, &mut |[a, b]| {
+        let told = rule.nodes.map(|t| f(lerp(a, b, t)));
+        let values = told.map(|x| x.0);
+        let c = rule.coefficients(&values);
+        let fit = told.iter().fold(INFINITY, |m, x| m.min(x.1));
+        if rule.missed(&values) > fit + shaken(&c, a, b) && b - a > least {
+            return None;
+        }
+        let [lo, hi] = extremes(&c);
+        out = [out[0].min(lo), out[1].max(hi)];
+        Some(true)
+    });
+    out
+}
+
+pub fn within(range: [Real; 2], bounds: [Real; 2], fit: Real, f: &impl Fn(Real) -> Real) -> bool {
+    let rule = &*RULE;
+    let keeps = |x: Real| x >= bounds[0] && x <= bounds[1];
+    let least = (range[1] - range[0]) * PART;
+    halved(range, &mut |[a, b]| {
+        let mut values = [ZERO; N];
+        for i in 0..N {
+            values[i] = f(lerp(a, b, rule.nodes[i]));
+            if !keeps(values[i]) {
+                return Some(false);
+            }
+        }
+        let c = rule.coefficients(&values);
+        if rule.missed(&values) > fit + shaken(&c, a, b) && b - a > least {
+            return None;
+        }
+        Some(c.iter().all(|&x| keeps(x)) || extremes(&c).iter().all(|&x| keeps(x)))
+    })
+}
+
+impl<const M: usize> Piece<M> {
     fn at(&self, t: Real) -> Real {
         lerp(self.range[0], self.range[1], t)
-    }
-
-    pub fn sums(pieces: &[Piece]) -> Vec<Piece> {
-        let mut sum = ZERO;
-        let add = |p: &Piece| {
-            let step = (p.range[1] - p.range[0]) / real(p.c.len());
-            let mut c = vec![sum];
-            for x in &p.c {
-                sum = sum + *x * step;
-                c.push(sum);
-            }
-            Piece { range: p.range, c }
-        };
-        pieces.iter().map(add).collect()
     }
 
     pub fn value(&self, x: Real) -> Real {
         roots::value(&self.c, (x - self.range[0]) / (self.range[1] - self.range[0]))
     }
+}
+
+pub fn sums(pieces: &[Part]) -> Vec<Sum> {
+    let mut sum = ZERO;
+    let add = |p: &Part| {
+        let step = (p.range[1] - p.range[0]) / real(N);
+        let mut c = [sum; N + 1];
+        for i in 0..N {
+            sum += p.c[i] * step;
+            c[i + 1] = sum;
+        }
+        Piece { range: p.range, c }
+    };
+    pieces.iter().map(add).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -204,93 +233,142 @@ fn next_to(a: &Seen, b: &Seen) -> bool {
     })
 }
 
-pub fn pieces(
-    rule: &Rule,
-    breaks: &[Real],
-    fit: Real,
-    skip: &dyn Fn(Real, Real) -> bool,
-    f: &dyn Fn(Real) -> Seen,
-) -> Vec<Piece> {
-    told(rule, breaks, (fit, INFINITY), skip, f)
+pub fn pieces(breaks: &[Real], fit: Real, skip: &impl Fn(Real, Real) -> bool, f: &impl Fn(Real) -> Seen) -> Vec<Part> {
+    told(&stretches(breaks), (fit, INFINITY), skip, f)
 }
 
-pub fn signs(rule: &Rule, breaks: &[Real], fit: Real, tol: Real, f: &dyn Fn(Real) -> Seen) -> Vec<Contact> {
-    contacts(&told(rule, breaks, (fit, tol), &|_, _| false, f), tol)
+pub fn parted(over: &[[Real; 2]], fit: Real, skip: &impl Fn(Real, Real) -> bool, f: &impl Fn(Real) -> Seen) -> Vec<Part> {
+    told(over, (fit, INFINITY), skip, f)
 }
 
-fn told(
-    rule: &Rule,
-    breaks: &[Real],
-    (fit, tol): (Real, Real),
-    skip: &dyn Fn(Real, Real) -> bool,
-    f: &dyn Fn(Real) -> Seen,
-) -> Vec<Piece> {
+fn stretches(breaks: &[Real]) -> Vec<[Real; 2]> {
+    breaks.windows(2).map(|w| [w[0], w[1]]).collect()
+}
+
+pub fn signs(breaks: &[Real], fit: Real, tol: Real, f: &impl Fn(Real) -> Seen) -> Vec<Contact> {
+    contacts(&told(&stretches(breaks), (fit, tol), &|_, _| false, f), tol)
+}
+
+fn told(over: &[[Real; 2]], (fit, tol): (Real, Real), skip: &impl Fn(Real, Real) -> bool, f: &impl Fn(Real) -> Seen) -> Vec<Part> {
+    let rule = &*RULE;
     let mut out = Vec::new();
-    let whole = breaks[breaks.len() - 1] - breaks[0];
-    for w in breaks.windows(2) {
-        let mut todo = vec![(w[0], w[1])];
-        while let Some((a, b)) = todo.pop() {
+    let (Some(first), Some(last)) = (over.first(), over.last()) else { return out };
+    let least = (last[1] - first[0]) * PART;
+    for &part in over {
+        halved(part, &mut |[a, b]| {
             if !(b > a) || skip(a, b) {
-                continue;
+                return Some(true);
             }
-            let near = |t: Real| (t, f(lerp(a, b, t)));
+            let near = |t: Real| f(lerp(a, b, t));
             let first = near(PART);
-            let seen: Vec<Seen> = rule.nodes.iter().map(|&t| near(t).1).collect();
-            let ends = [first, near(ONE - PART)];
-            let values: Vec<Real> = seen.iter().map(|x| x.value).collect();
+            let seen = rule.nodes.map(|t| near(t));
+            let ends = [(PART, first), (ONE - PART, near(ONE - PART))];
+            let values = seen.map(|x| x.value);
             if !values.iter().any(|x| x.is_finite()) || rule.passed(&seen, fit) {
-                continue;
+                return Some(true);
             }
             let c = rule.coefficients(&values);
-            let fit = fit + rule.shaken(&c, a, b);
+            let fit = fit + shaken(&c, a, b);
             let fits = || ends.iter().all(|(t, end)| !((roots::value(&c, *t) - end.value).abs() > fit));
-            let small = b - a <= whole * PART;
+            let small = b - a <= least;
             let missed = rule.missed(&values);
             let sure = |sign: Real| c.iter().all(|x| x * sign > tol + missed);
-            if missed.is_finite() && missed <= fit && rule.tells(&seen) && fits() || sure(ONE) || sure(-ONE) || small && values.iter().all(|x| x.is_finite()) {
+            if missed.is_finite() && missed <= fit && tells(&seen) && fits() || sure(ONE) || sure(-ONE) || small && values.iter().all(|x| x.is_finite()) {
                 out.push(Piece { range: [a, b], c });
             } else if !small {
-                let mid = HALF * (a + b);
-                todo.push((mid, b));
-                todo.push((a, mid));
+                return None;
             }
-        }
+            Some(true)
+        });
     }
     out
 }
 
-pub fn contacts(pieces: &[Piece], tol: Real) -> Vec<Contact> {
+pub trait Track {
+    fn range(&self) -> [Real; 2];
+
+    fn levels(&self, y: Real, out: &mut Vec<Real>);
+
+    fn turns(&self, out: &mut Vec<Real>);
+
+    fn value(&self, x: Real) -> Real;
+
+    fn clear(&self, tol: Real) -> Option<Real> {
+        let mut at = self.range().to_vec();
+        self.turns(&mut at);
+        let sign = self.value(at[0]).signum();
+        if at.iter().all(|&x| self.value(x) * sign > tol) { Some(sign) } else { None }
+    }
+
+    fn least(&self, a: Real, b: Real) -> (Real, Real) {
+        let mut at = Vec::new();
+        self.levels(ZERO, &mut at);
+        self.turns(&mut at);
+        at.extend([a, b]);
+        let mut best = (HALF * (a + b), INFINITY);
+        for x in at {
+            if x >= a && x <= b {
+                let y = self.value(x).abs();
+                if y < best.1 {
+                    best = (x, y);
+                }
+            }
+        }
+        best
+    }
+}
+
+impl Track for Part {
+    fn range(&self) -> [Real; 2] {
+        self.range
+    }
+
+    fn levels(&self, y: Real, out: &mut Vec<Real>) {
+        out.extend(roots::bernstein(&self.c.map(|x| x - y), 0.0).into_iter().map(|t| self.at(t)));
+    }
+
+    fn turns(&self, out: &mut Vec<Real>) {
+        let mut slope = self.c;
+        out.extend(roots::bernstein(roots::derivative(&mut slope), 0.0).into_iter().map(|t| self.at(t)));
+    }
+
+    fn value(&self, x: Real) -> Real {
+        Piece::value(self, x)
+    }
+
+    fn clear(&self, tol: Real) -> Option<Real> {
+        let sign = self.c[0].signum();
+        if self.c.iter().all(|&x| x * sign > tol) { Some(sign) } else { None }
+    }
+}
+
+pub fn contacts<T: Track>(pieces: &[T], tol: Real) -> Vec<Contact> {
     let mut out: Vec<Contact> = Vec::new();
     let mut before: Option<(Real, Real)> = None;
     for p in pieces {
-        let joined = before.is_some_and(|b| b.1 == p.range[0]);
+        let [from, till] = p.range();
+        let joined = before.is_some_and(|b| b.1 == from);
         let mut last = if joined { before.map_or(ZERO, |b| b.0) } else { ZERO };
         let mut open = joined && last == 0.0;
-        if p.c.iter().all(|&x| x > tol) || p.c.iter().all(|&x| x < -tol) {
-            let sign = p.c[0].signum();
+        if let Some(sign) = p.clear(tol) {
             if open {
                 if let Some(k) = out.last_mut() {
                     k.signs[1] = sign;
                 }
             }
-            before = Some((sign, p.range[1]));
+            before = Some((sign, till));
             continue;
         }
-        let level = |y: Real| roots::bernstein(&p.c.iter().map(|x| x - y).collect::<Vec<Real>>(), 0.0);
-        let mut cuts = vec![ZERO];
-        for y in [-tol, tol] {
-            for t in level(y) {
-                cuts.push(t);
-            }
-        }
-        cuts.push(ONE);
+        let mut cuts = vec![from, till];
+        p.levels(-tol, &mut cuts);
+        p.levels(tol, &mut cuts);
         cuts.sort_by(|a, b| a.total_cmp(b));
         for w in cuts.windows(2) {
-            if w[1] <= w[0] {
+            let [a, b] = [w[0], w[1]];
+            if b <= a {
                 continue;
             }
-            let y = roots::value(&p.c, HALF * (w[0] + w[1]));
-            let (a, b) = (p.at(w[0]), p.at(w[1]));
+            let y = p.value(HALF * (a + b));
             if y.abs() > tol {
                 if open {
                     if let Some(k) = out.last_mut() {
@@ -301,11 +379,11 @@ pub fn contacts(pieces: &[Piece], tol: Real) -> Vec<Contact> {
                 last = y.signum();
                 continue;
             }
-            let (at, gap) = least(p, w[0], w[1]);
+            let (at, gap) = p.least(a, b);
             match out.last_mut() {
                 Some(k) if open => {
                     k.range[1] = b;
-                    let old = pieces.iter().find(|q| k.at >= q.range[0] && k.at <= q.range[1]).map_or(tol, |q| q.value(k.at));
+                    let old = pieces.iter().find(|q| k.at >= q.range()[0] && k.at <= q.range()[1]).map_or(tol, |q| q.value(k.at));
                     if gap < old.abs() {
                         k.at = at;
                     }
@@ -315,23 +393,24 @@ pub fn contacts(pieces: &[Piece], tol: Real) -> Vec<Contact> {
             open = true;
             last = ZERO;
         }
-        before = Some((last, p.range[1]));
+        before = Some((last, till));
     }
     out
 }
 
-fn least(p: &Piece, a: Real, b: Real) -> (Real, Real) {
-    let slope = roots::derivative(&p.c);
-    let mut best = (p.at(HALF * (a + b)), INFINITY);
-    for t in roots::bernstein(&p.c, 0.0).into_iter().chain(roots::bernstein(&slope, 0.0)).chain([a, b]) {
-        if t >= a && t <= b {
-            let y = roots::value(&p.c, t).abs();
-            if y < best.1 {
-                best = (p.at(t), y);
-            }
+pub fn noughts<T: Track>(pieces: &[T], over: [Real; 2], fit: Real) -> Option<[Real; 2]> {
+    let mut at = Vec::new();
+    for p in pieces {
+        let [from, till] = p.range();
+        if from <= over[1] && till >= over[0] {
+            p.levels(-fit, &mut at);
+            p.levels(fit, &mut at);
+            at.extend([from.max(over[0]), till.min(over[1])].into_iter().filter(|&x| p.value(x).abs() <= fit));
         }
     }
-    best
+    let inside = at.into_iter().filter(|&x| x >= over[0] && x <= over[1]);
+    let [lo, hi] = inside.fold([INFINITY, -INFINITY], |[lo, hi], x| [lo.min(x), hi.max(x)]);
+    if lo <= hi { Some([lo, hi]) } else { None }
 }
 
 #[derive(Clone, Copy)]
@@ -386,28 +465,46 @@ impl Cell {
         &self.c[i][..self.m]
     }
 
-    fn all(&self, f: &dyn Fn(Real) -> bool) -> bool {
+    fn all(&self, f: impl Fn(Real) -> bool) -> bool {
         (0..self.n).all(|i| self.row(i).iter().all(|&x| f(x)))
     }
 
     fn clear(&self, tol: Real) -> bool {
-        self.all(&|x| x > tol) || self.all(&|x| x < -tol)
+        self.all(|x| x > tol) || self.all(|x| x < -tol)
     }
 
     fn without_line(&self, tol: Real) -> Option<(Real, Cell)> {
-        let m = self.m - 1;
-        if m == 0 {
+        if self.m == 1 {
             return None;
         }
-        let r = roots::bernstein(self.row(0), 0.0).into_iter().find(|&r| self.across(r).iter().all(|x| x.abs() <= tol))?;
+        let size = |i: usize| self.row(i).iter().fold(ZERO, |a, x| a.max(x.abs()));
+        let steepest = (0..self.n).fold(0, |i, j| if size(j) > size(i) { j } else { i });
+        let places = [ZERO, ONE].into_iter().chain(roots::bernstein(self.row(steepest), 0.0));
+        let r = places.into_iter().find(|&r| self.across(r, &mut [ZERO; N]).iter().all(|x| x.abs() <= tol))?;
+        let rest = self.over_line(r);
+        if rest.m > 1 {
+            let twice = rest.over_line(r);
+            let (mut bend, mut slope) = ([ZERO; N], [ZERO; N]);
+            let (bend, slope) = (twice.across(r, &mut bend), rest.across(r, &mut slope));
+            let bend = bend.iter().fold(INFINITY, |a, x| a.min(x * bend[0].signum()));
+            let steep = slope.iter().fold(ZERO, |a, x| a.max(x.abs()));
+            if steep * steep <= tol * bend * 4.0 {
+                return Some((r, twice));
+            }
+        }
+        Some((r, rest))
+    }
+
+    fn over_line(&self, r: Real) -> Cell {
+        let m = self.m - 1;
         let mut out = *self;
         out.m = m;
         for i in 0..self.n {
             let line = self.row(i);
             // v - r is (1 - r) v - r (1 - v), so the coefficients, each times its binomial, follow from one another. We
             // start from the end that divides by the greater.
-            let mut q = vec![ZERO; m];
-            let mut binomials = vec![ONE; m + 1];
+            let mut q = [ZERO; N];
+            let mut binomials = [ONE; N];
             for j in 1..m + 1 {
                 binomials[j] = binomials[j - 1] * real(m + 1 - j) / real(j);
             }
@@ -426,24 +523,22 @@ impl Cell {
                 out.c[i][j] = q[j] * real(m) / (binomials[j] * real(m - j));
             }
         }
-        Some((r, out))
+        out
     }
 
-    fn across(&self, v: Real) -> Vec<Real> {
-        (0..self.n).map(|i| roots::value(self.row(i), v)).collect()
+    fn across<'a>(&self, v: Real, line: &'a mut [Real; N]) -> &'a [Real] {
+        let parts = roots::weights(self.m, v);
+        for i in 0..self.n {
+            line[i] = self.row(i).iter().zip(&parts).fold(ZERO, |sum, (&c, &w)| sum + c * w);
+        }
+        &line[..self.n]
     }
 }
 
 pub type Rect = [[Real; 2]; 2];
 
-pub fn turns(
-    rule: &Rule,
-    rects: &[Rect],
-    tol: Real,
-    fit: Real,
-    skip: &dyn Fn(Rect) -> bool,
-    f: &dyn Fn(Real, Real) -> Seen,
-) -> Vec<[Real; 2]> {
+pub fn turns(rects: &[Rect], tol: Real, fit: Real, skip: &impl Fn(Rect) -> bool, f: &impl Fn(Real, Real) -> Seen) -> Vec<[Real; 2]> {
+    let rule = &*RULE;
     let mut out = Vec::new();
     for r in rects {
         let size = [r[0][1] - r[0][0], r[1][1] - r[1][0]];
@@ -452,15 +547,13 @@ pub fn turns(
             if skip([u, v]) {
                 continue;
             }
-            let mut seen: Vec<Vec<Seen>> = Vec::with_capacity(N);
-            for &s in &rule.nodes {
+            let seen = rule.nodes.map(|s| {
                 let x = lerp(u[0], u[1], s);
-                seen.push(rule.nodes.iter().map(|&t| f(x, lerp(v[0], v[1], t))).collect());
-            }
-            let rows: Vec<Vec<Real>> = seen.iter().map(|r| r.iter().map(|x| x.value).collect()).collect();
+                rule.nodes.map(|t| f(x, lerp(v[0], v[1], t)))
+            });
+            let rows = from_fn::<[Real; N], N, _>(|i| from_fn(|j| seen[i][j].value));
             let along = rows.iter().map(|r| rule.missed(r)).fold(ZERO, worse);
-            let column = |j: usize| rows.iter().map(|r| r[j]).collect::<Vec<Real>>();
-            let across = (0..N).map(|j| rule.missed(&column(j))).fold(ZERO, worse);
+            let across = (0..N).map(|j| rule.missed(&rows.map(|r| r[j]))).fold(ZERO, worse);
             let over = |near: bool| if near { ZERO } else { INFINITY };
             let along = along.max(over(seen.iter().all(|r| r.windows(2).all(|w| next_to(&w[0], &w[1])))));
             let across = across.max(over(seen.windows(2).all(|w| w[0].iter().zip(&w[1]).all(|(a, b)| next_to(a, b)))));
@@ -468,17 +561,17 @@ pub fn turns(
             let missed = along + across;
             let done = missed <= fit || small;
             if (done || missed.is_finite()) && rows.iter().flatten().all(|x| x.is_finite()) {
-                let half: Vec<Vec<Real>> = rows.iter().map(|r| rule.coefficients(r)).collect();
+                let half = rows.map(|r| rule.coefficients(&r));
                 let mut c = [[ZERO; N]; N];
                 for j in 0..N {
-                    let line = rule.coefficients(&half.iter().map(|r| r[j]).collect::<Vec<Real>>());
+                    let line = rule.coefficients(&half.map(|r| r[j]));
                     for i in 0..N {
                         c[i][j] = line[i];
                     }
                 }
                 let whole = Cell { u, v, n: N, m: N, c };
                 if done {
-                    folds(rule, whole, tol, fit, &mut out);
+                    folds(whole, tol, fit, &mut out);
                 } else if whole.clear(tol + missed) {
                     continue;
                 }
@@ -516,12 +609,19 @@ fn worse(a: Real, b: Real) -> Real {
     if b.is_nan() { INFINITY } else { a.max(b) }
 }
 
-fn folds(rule: &Rule, whole: Cell, tol: Real, fit: Real, out: &mut Vec<[Real; 2]>) {
-    if let Some((r, rest)) = whole.without_line(fit) {
-        for u in roots::bernstein(&rest.across(r), fit) {
-            out.push([lerp(whole.u[0], whole.u[1], u), lerp(whole.v[0], whole.v[1], r)]);
+fn folds(whole: Cell, tol: Real, fit: Real, out: &mut Vec<[Real; 2]>) {
+    if whole.all(|x| x.abs() <= fit) {
+        return;
+    }
+    for turned in [false, true] {
+        let on = if turned { whole.swapped() } else { whole };
+        if let Some((r, rest)) = on.without_line(fit) {
+            for u in roots::bernstein(rest.across(r, &mut [ZERO; N]), fit) {
+                let at = [lerp(on.u[0], on.u[1], u), lerp(on.v[0], on.v[1], r)];
+                out.push(if turned { [at[1], at[0]] } else { at });
+            }
+            return folds(if turned { rest.swapped() } else { rest }, tol, fit, out);
         }
-        return folds(rule, rest, tol, fit, out);
     }
     let least = [(whole.u[1] - whole.u[0]) * PART, (whole.v[1] - whole.v[0]) * PART];
     let mut todo = vec![whole];
@@ -534,10 +634,10 @@ fn folds(rule: &Rule, whole: Cell, tol: Real, fit: Real, out: &mut Vec<[Real; 2]
             continue;
         }
         if slope.slope().clear(0.0) {
-            valley(rule, &c, &slope, tol, fit, out);
+            valley(&c, &slope, tol, fit, out);
             continue;
         }
-        if slope.all(&|x| x.abs() <= fit) {
+        if slope.all(|x| x.abs() <= fit) {
             continue;
         }
         let part = [(c.u[1] - c.u[0]) / least[0], (c.v[1] - c.v[0]) / least[1]];
@@ -559,7 +659,7 @@ fn folds(rule: &Rule, whole: Cell, tol: Real, fit: Real, out: &mut Vec<[Real; 2]
 
 /// The folds of a cell in which the second derivative by `u` has one sign. For each `v` there is at most one `u` where
 /// the first is nought, and the value there is a function of `v` alone, whose roots we take.
-fn valley(rule: &Rule, c: &Cell, slope: &Cell, tol: Real, fit: Real, out: &mut Vec<[Real; 2]>) {
+fn valley(c: &Cell, slope: &Cell, tol: Real, fit: Real, out: &mut Vec<[Real; 2]>) {
     let mut cuts = vec![ZERO];
     for line in [slope.row(0), slope.row(slope.n - 1)] {
         for t in roots::bernstein(line, 0.0) {
@@ -569,23 +669,25 @@ fn valley(rule: &Rule, c: &Cell, slope: &Cell, tol: Real, fit: Real, out: &mut V
     cuts.push(ONE);
     cuts.sort_by(|a, b| a.total_cmp(b));
     let foot = |v: Real| {
-        let line = slope.across(v);
+        let mut line = [ZERO; N];
+        let line = slope.across(v, &mut line);
         if line[0] * line[line.len() - 1] >= 0.0 {
             return if line[0].abs() <= line[line.len() - 1].abs() { ZERO } else { ONE };
         }
-        roots::between(&|u| roots::value(&line, u), 0.0, 1.0)
+        roots::between(&|u| roots::value(line, u), 0.0, 1.0)
     };
     for w in cuts.windows(2) {
         if w[1] <= w[0] {
             continue;
         }
-        let line = slope.across(HALF * (w[0] + w[1]));
+        let mut line = [ZERO; N];
+        let line = slope.across(HALF * (w[0] + w[1]), &mut line);
         let (a, b) = (line[0], line[line.len() - 1]);
         if a * b > 0.0 && a.abs().min(b.abs()) > fit {
             continue;
         }
-        let low = |v: Real| smooth(roots::value(&c.across(v), foot(v)));
-        let found = pieces(rule, &[w[0], w[1]], fit, &|_, _| false, &low);
+        let low = |v: Real| smooth(roots::value(c.across(v, &mut [ZERO; N]), foot(v)));
+        let found = pieces(&[w[0], w[1]], fit, &|_, _| false, &low);
         for k in contacts(&found, tol) {
             if k.signs == [ZERO, ZERO] {
                 continue;
@@ -601,26 +703,25 @@ mod tests {
 
     #[test]
     fn bounds_hold_between_samples() {
-        let r = Rule::new();
         let inf = INFINITY;
         for k in 1..40 {
             let wave = |t: Real| (PI * real(k) * t).sin().powi(2);
-            assert!(r.within([0.0, 4.0], [-1e-12, ONE + 1e-12], 1e-13, &wave), "{k}");
-            assert!(!r.within([0.0, 4.0], [-inf, 0.999], 1e-13, &wave), "{k}");
+            assert!(within([0.0, 4.0], [-1e-12, ONE + 1e-12], 1e-13, &wave), "{k}");
+            assert!(!within([0.0, 4.0], [-inf, 0.999], 1e-13, &wave), "{k}");
         }
-        assert!(!r.within([0.0, 1.0], [-inf, inf], 1e-13, &|t| (t - 2.0).sqrt()));
-        assert!(r.within([0.0, 1.0], [0.0, 1.0], 1e-13, &|t| (t - 0.3).abs()));
-        assert!(r.within([2.0, 2.0], [0.0, 1.0], 1e-13, &|_| HALF));
+        assert!(!within([0.0, 1.0], [-inf, inf], 1e-13, &|t| (t - 2.0).sqrt()));
+        assert!(within([0.0, 1.0], [0.0, 1.0], 1e-13, &|t| (t - 0.3).abs()));
+        assert!(within([2.0, 2.0], [0.0, 1.0], 1e-13, &|_| HALF));
     }
 
     #[test]
     fn pieces_keep_to_corners() {
-        let (r, fit) = (Rule::new(), Real::new(1e-9));
+        let fit = Real::new(1e-9);
         for k in 1..400 {
             let corner = real::<i32>(k) / 400.0;
             for order in [1, 2, 3] {
                 let f = |x: Real| x - 0.3 + (corner - x).max(0.0).powi(order);
-                for p in pieces(&r, &[0.0, 1.0], fit, &|_, _| false, &|x| smooth(f(x))) {
+                for p in pieces(&[0.0, 1.0], fit, &|_, _| false, &|x| smooth(f(x))) {
                     for i in 0..201 {
                         let x = p.at(real::<i32>(i) / 200.0);
                         assert!((p.value(x) - f(x)).abs() <= fit * 10.0, "{corner:?} {order} {x:?}");
@@ -632,9 +733,8 @@ mod tests {
 
     #[test]
     fn crossings_and_touches() {
-        let r = Rule::new();
         let f = |x: Real| smooth(x.sin());
-        let p = pieces(&r, &[-1.0, 7.0], 1e-13, &|_, _| false, &f);
+        let p = pieces(&[-1.0, 7.0], 1e-13, &|_, _| false, &f);
         let k = contacts(&p, 1e-12);
         let pi = PI;
         assert_eq!(k.len(), 3);
@@ -642,17 +742,16 @@ mod tests {
             assert!((c.at - x).abs() < 1e-12 && c.signs[0] * c.signs[1] == -1.0, "{c:?}");
         }
         let g = |x: Real| smooth(if x < 2.0 { (x - 1.0).powi(2) } else { ONE - (x - 2.0) });
-        let k = contacts(&pieces(&r, &[0.0, 2.0, 4.0], 1e-13, &|_, _| false, &g), 1e-12);
+        let k = contacts(&pieces(&[0.0, 2.0, 4.0], 1e-13, &|_, _| false, &g), 1e-12);
         assert_eq!(k.len(), 2, "{k:?}");
         assert!((k[0].at - 1.0).abs() < 1e-8 && k[0].signs == [ONE, ONE]);
-        let k = contacts(&pieces(&r, &[0.0, 1.0], 1e-13, &|_, _| false, &|_| smooth(Real::new(1e-14))), 1e-12);
+        let k = contacts(&pieces(&[0.0, 1.0], 1e-13, &|_, _| false, &|_| smooth(Real::new(1e-14))), 1e-12);
         assert!(k.len() == 1 && k[0].range == [ZERO, ONE] && k[0].signs == [ZERO, ZERO]);
     }
 
     #[test]
     fn lines_that_cross() {
-        let r = Rule::new();
-        let on = |f: &dyn Fn(Real, Real) -> Real| turns(&r, &[[[-2.0, 2.1], [-2.0, 2.3]]], 1e-10, 1e-11, &|_| false, &|u, v| smooth(f(u, v)));
+        let on = |f: &dyn Fn(Real, Real) -> Real| turns(&[[[-2.0, 2.1], [-2.0, 2.3]]], 1e-10, 1e-11, &|_| false, &|u, v| smooth(f(u, v)));
         for f in [(|u: Real, v: Real| u * v) as fn(Real, Real) -> Real, |u, v| (v - 1.3) * (u * u + v * v - 2.5)] {
             let got = on(&f);
             assert!(got.len() < 8, "{got:?}");
@@ -664,8 +763,7 @@ mod tests {
 
     #[test]
     fn loops_and_nodes() {
-        let r = Rule::new();
-        let on = |f: &dyn Fn(Real, Real) -> Real| turns(&r, &[[[-2.0, 2.1], [-2.0, 2.3]]], 1e-10, 1e-11, &|_| false, &|u, v| smooth(f(u, v)));
+        let on = |f: &dyn Fn(Real, Real) -> Real| turns(&[[[-2.0, 2.1], [-2.0, 2.3]]], 1e-10, 1e-11, &|_| false, &|u, v| smooth(f(u, v)));
         let t = on(&|x, y| (x - 0.3).powi(2) + (y - 0.4).powi(2) - 1e-8);
         assert_eq!(t.len(), 2, "{t:?}");
         assert!(t.iter().all(|q| (q[0] - 0.3).abs() < 1e-8 && ((q[1] - 0.4).abs() - 1e-4).abs() < 1e-8), "{t:?}");

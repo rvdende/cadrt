@@ -142,6 +142,22 @@ arithmetic to within the tolerance times the area. Checked too on some 3600 pair
 turned by 10⁻¹⁰ to 10⁻⁴: every volume that is answered agrees with the integral over the skin of what the motion gains.
 About one pair in two hundred, all of them less than 4·10⁻⁶ apart, is refused.
 
+## What is not worked out
+
+Most of a large solid is far from what an operation does to it. These are left out, each for a reason that holds for any shape:
+
+- **Faces that nothing comes near are not asked about.** Across an edge that only two regions use, both are kept or both dropped:
+  the oracle's answer changes across the boundary and nowhere else. So one region's answer goes on from edge to edge. Faces that
+  something comes near are all asked, and that the kept ones close up is a check on the curves that were found.
+- **An edit arranges only the faces it changes** with the surfaces it brings, and learns from them on which sides of the old
+  surfaces the solid lay.
+- **Boxes come first.** Surfaces, curves and their parts are held in trees of boxes, which are filled where a search comes by.
+- **A known line is divided out.** Where two faces share a curve, their distance over one of them is nought along it. As a
+  polynomial it is divided by that line, once where they cross and twice where they touch, and what is left tells whether they
+  meet anywhere else.
+- **What is found out about a shape is kept only if it depends on nothing but the shape.** The same question has the same answer
+  to the last bit, whatever was asked before it.
+
 ## Blends
 
 A fillet is what a ball leaves out that rolls along an edge touching both of its faces: inside the solid at an edge that
@@ -195,6 +211,23 @@ they stand:
 | `shape/src/surface.rt`, `sheet.rt` | a quarter of a period | Newton's steps at least halve, so a first step of a quarter keeps the whole way under half a period, where the nearest turn is the right one |
 | `brep/src/region.rt` | the golden section | Other faces do nothing special at the ratio farthest from the simple ones, so a sample point there seldom lies on one |
 | `engine/src/split.rt` | 1/32 of a turn | Lines that leave a corner more nearly alike than this are compared again as far out as both still keep to how they set out |
+| `meet/src/trace.rt`, `aside` | ∛ε of the size | A slope taken by differences over a step `h` is off by `ε/h` through rounding and by `h²` through the bend of the curve, and these are alike there |
+| `meet/src/trace.rt`, `cusp` | (merge/size)^¼ of a sheet's range | At a fold the place goes with the square of the parameters. A place within `√(merge·size)` of a fold is within the root of that part of the range from it |
+| `meet/src/trace.rt`, `told` | a half, within twice the blur | Where surfaces touch along a line rounding leaves the place of a contact unknown by `blur/bend`. If the bends change by half within that they say nothing of the ways that leave it |
+| `meet/src/trace.rt`, `around` | √(merge·size), doubled | The least circle on which the surfaces come apart by more than `merge` shows the ways that leave its middle. Bends of one over the size part them by `merge` at the first |
+| `meet/src/net.rt`, `fresh` | half the size | A place whose line is known no better than that is no start of one |
+| `meet/src/walk.rt`, a step | fit/64 | A quintic misses by the sixth power of its length, so a step that misses by a 64th of what it may can be twice as long next time |
+| `meet/src/walk.rt`, `ahead` | an eighth of a turn | A known place is ahead if it lies more along the line than beside it |
+| `shape/src/sheet.rt`, `drains` | a half | Newton's steps go on to a foot from every place from which the first of them at least halves the way (Kantorovich) |
+| `shape/src/sheet.rt`, `settled` | a half | A step that brings less than half of what its own model foretells is halved. So the distance goes on falling until it can fall no more, also from a corner of the range |
+| `shape/src/sheet.rt`, `beyond` | √ε | Newton's steps square what is left. Once a step is under the root of rounding the next one is rounding |
+| `shape/src/surface.rt`, `follow` | √PART of a stretch | Where a curve runs along a pole or a fold no step is short enough, so the least step bounds the work: 2¹³ steps a stretch |
+| `shape/src/orbit.rt`, `is_round` | 2p + 1 places a span | The square of the distance from the axis of a rational curve of degree `p`, less the radius, is a fraction whose top has degree `2p`, so it is nought everywhere if it is at `2p + 1` places |
+| `brep/src/outline.rt`, `times` | a third of a turn | An arc of less than half a turn lies on one side of its chord, and the cosine of half a third is a half, so nothing is divided by a small number |
+| `make/src/profile.rt`, `crossing_at` | where a way has left its tangent by `merge` | Found by doubling, for the way that does so first. Nearer the directions of two curves that part are alike to rounding, and farther other parts of the profile come in |
+| `skin/src/draw.rt`, `stays_off` | none | The distance to a plane, cylinder, cone, sphere or torus changes no faster than the place moves. So a pipe of radius `r` about an edge touches such a face moved by `r` and never crosses it, and only free-form faces are asked |
+| `blend/src/way.rt`, `joined` | θ²·r ≤ fit | Two pipes that meet at the angle θ can share their last section if it lies on both, and it is off by the square of the angle times the radius |
+| `swept/src/pass.rt`, `turned` | √(merge/size) | A trail that only grazes a face tells its own direction no better than this |
 
 ## The boundary
 

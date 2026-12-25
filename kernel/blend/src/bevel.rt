@@ -81,7 +81,7 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
         return Err(Refusal::Invalid("a bevel that is no part of an edge, or no conic".to_string()));
     }
     let parts = Parts::from(body);
-    let near = Near::new(&parts, vec![true; parts.faces.len()], [ZERO, ZERO], false, false);
+    let near = Near::new(&parts, body.regions().to_vec(), vec![true; parts.faces.len()], [ZERO, ZERO], false, false);
     let reach = bevels.iter().fold(ZERO, |a, b| b.width.iter().fold(a, |a, w| a.max(w.reach() * spread(&near, b.edge, *w))));
     let edges: Vec<usize> = bevels.iter().map(|b| b.edge).collect();
     let creases = Creases::new(&near, &edges, true)?;
@@ -156,7 +156,7 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
     };
     let middle = |b: &Bevel| parts.edges[b.edge].curve.point(part(&parts.edges[b.edge], HALF * (b.span[0] + b.span[1])));
     let places: Vec<V3> = work.all.iter().map(middle).collect();
-    changed(body, near.tol, &places, &out, &at)
+    changed(body, &near, &places, &out, &at)
 }
 
 #[derive(Drop)]
@@ -353,7 +353,7 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
             near.within([ZERO, ONE], [-INFINITY, merge], &|s| wall.over(c.point(s)).0)
         };
         let (range, limits) = self.creases.ended(b.edge, open, (up, self.reach), (&curve, range), &past, &mut covers)?;
-        let knots = || knots(&curve, range);
+        let knots = || knots(&curve, range, near.tol.merge);
         let [one, other] = [0, 1].map(|k| {
             rail(near, &curve, range, ring, &knots, &|t| foot(k, t) - curve.point(t)).map(|c| c.map_or_else(|| Rail::At(foot(k, range[0])), Rail::Along))
         });
@@ -533,7 +533,7 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
                     .filter_map(|(r, range)| if let Rail::Along(c) = r { Some((c, range)) } else { None })
                     .collect();
                 let [(a, r), (b, q)] = beside[..] else { continue };
-                let wall = Field::Wall { curve: b, range: q, on: &self.faces[f].surface };
+                let wall = Field::wall(b, q, &self.faces[f].surface, merge);
                 let found = hits(a, r, &wall, &near.bounds.grow(self.reach), &self.search).at;
                 at.extend(found.into_iter().map(|t| a.point(t)).min_by(|x, y| x.dist2(p).total_cmp(&y.dist2(p))));
             }
@@ -597,7 +597,7 @@ fn across(s: Section, walls: &[Wall; 2], [a, b]: [V3; 2], d: V3) -> Option<Vec<H
     })
 }
 
-pub(crate) fn carried(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &dyn Fn() -> Vec<Real>, (degree, over): (usize, Vec<Real>), shape: &dyn Fn(Real) -> Vec<H>) -> Made<Surface> {
+pub(crate) fn carried(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &impl Fn() -> Vec<Real>, (degree, over): (usize, Vec<Real>), shape: &impl Fn(Real) -> Vec<H>) -> Made<Surface> {
     let [lo, hi] = range;
     let (first, last) = (shape(lo), shape(hi));
     let n = first.len();

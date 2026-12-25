@@ -3,6 +3,18 @@
 #![dialect(Rust)]
 
 use crate::real::{EPSILON, Elementary, HALF, MIN_POSITIVE, ONE, Real, TWO, ZERO, lerp, real};
+use crate::tol::ORDER;
+use std::sync::LazyLock;
+
+const MOST: usize = 2 * ORDER;
+
+static BINOMIALS: LazyLock<[[Real; MOST]; MOST]> = LazyLock::new(|| {
+    let mut all = [[ZERO; MOST]; MOST];
+    for (n, row) in all.iter_mut().enumerate() {
+        row[..n + 1].copy_from_slice(&choose(n));
+    }
+    all
+});
 
 pub fn quadratic(a: Real, b: Real, c: Real) -> Vec<Real> {
     if a == 0.0 {
@@ -24,45 +36,44 @@ pub fn quadratic(a: Real, b: Real, c: Real) -> Vec<Real> {
 
 pub fn bernstein(c: &[Real], flat: Real) -> Vec<Real> {
     let mut found: Vec<Real> = Vec::new();
-    if c.iter().all(|x| x.abs() <= flat) || !c.iter().all(|x| x.is_finite()) {
-        return found;
+    if c.iter().all(|x| x.is_finite()) && c.iter().any(|x| x.abs() > flat) {
+        search(c, [ZERO, ONE], flat, &mut found);
+        found.sort_by(|a, b| a.total_cmp(b));
+        found.dedup_by(|b, a| *b - *a <= TWO * EPSILON.sqrt());
     }
-    let mut todo = vec![(c.to_vec(), ZERO, ONE)];
-    while let Some((c, lo, hi)) = todo.pop() {
-        if c.iter().all(|&x| x > flat) || c.iter().all(|&x| x < -flat) {
-            continue;
-        }
-        let (first, last) = (c[0], c[c.len() - 1]);
-        // A root at an end is taken out: `t Bᵢ` is `(i + 1) / n` of the next polynomial one degree up, and so from the other.
-        if (first == 0.0 || last == 0.0) && c.len() > 1 {
-            found.push(if first == 0.0 { lo } else { hi });
-            let n = c.len() - 1;
-            let (skip, up) = if first == 0.0 { (1, true) } else { (0, false) };
-            let part = |(i, &x): (usize, &Real)| x * real(n) / real(if up { i + 1 } else { n - i });
-            todo.push((c.iter().skip(skip).take(n).enumerate().map(part).collect(), lo, hi));
-            continue;
-        }
-        let mid = HALF * (lo + hi);
-        if changes(&c) == 1 && first * last < 0.0 {
-            let t = between(&|t| value(&c, t), 0.0, 1.0);
-            found.push(lerp(lo, hi, t));
-            continue;
-        }
-        if changes(&c) == 0 && first != 0.0 && last != 0.0 && c.iter().any(|x| x.abs() > flat) && !touches(&c, flat) {
-            continue;
-        }
-        if hi - lo <= EPSILON.sqrt() || c.iter().all(|x| x.abs() <= flat) {
-            // Roots closer than the root of the rounding cannot be told from a touch.
-            found.push(mid);
-            continue;
-        }
-        let (a, b) = halve(&c);
-        todo.push((b, mid, hi));
-        todo.push((a, lo, mid));
-    }
-    found.sort_by(|a, b| a.total_cmp(b));
-    found.dedup_by(|b, a| *b - *a <= TWO * EPSILON.sqrt());
     found
+}
+
+fn search(c: &[Real], [lo, hi]: [Real; 2], flat: Real, found: &mut Vec<Real>) {
+    if c.iter().all(|&x| x > flat) || c.iter().all(|&x| x < -flat) {
+        return;
+    }
+    let (first, last) = (c[0], c[c.len() - 1]);
+    // A root at an end is taken out: `t Bᵢ` is `(i + 1) / n` of the next polynomial one degree up, and so from the other.
+    if (first == 0.0 || last == 0.0) && c.len() > 1 {
+        found.push(if first == 0.0 { lo } else { hi });
+        let n = c.len() - 1;
+        let (skip, up) = if first == 0.0 { (1, true) } else { (0, false) };
+        let part = |(i, &x): (usize, &Real)| x * real(n) / real(if up { i + 1 } else { n - i });
+        let rest: Vec<Real> = c.iter().skip(skip).take(n).enumerate().map(part).collect();
+        return search(&rest, [lo, hi], flat, found);
+    }
+    if changes(c) == 1 && first * last < 0.0 {
+        found.push(lerp(lo, hi, between(&|t| value(c, t), 0.0, 1.0)));
+        return;
+    }
+    if changes(c) == 0 && first != 0.0 && last != 0.0 && c.iter().any(|x| x.abs() > flat) && !touches(c, flat) {
+        return;
+    }
+    let mid = HALF * (lo + hi);
+    if hi - lo <= EPSILON.sqrt() || c.iter().all(|x| x.abs() <= flat) {
+        // Roots closer than the root of the rounding cannot be told from a touch.
+        found.push(mid);
+        return;
+    }
+    let (a, b) = halve(c);
+    search(&a, [lo, mid], flat, found);
+    search(&b, [mid, hi], flat, found);
 }
 
 fn touches(c: &[Real], flat: Real) -> bool {
@@ -98,9 +109,12 @@ pub fn product(a: &[Real], b: &[Real]) -> Vec<Real> {
     out
 }
 
-pub fn derivative(c: &[Real]) -> Vec<Real> {
+pub fn derivative(c: &mut [Real]) -> &[Real] {
     let n = c.len() - 1;
-    (0..n).map(|i| (c[i + 1] - c[i]) * real(n)).collect()
+    for i in 0..n {
+        c[i] = (c[i + 1] - c[i]) * real(n);
+    }
+    &c[..n]
 }
 
 fn choose(n: usize) -> Vec<Real> {
@@ -112,34 +126,44 @@ fn choose(n: usize) -> Vec<Real> {
 }
 
 pub fn value(c: &[Real], t: Real) -> Real {
-    let mut b = c.to_vec();
-    for k in 1..b.len() {
-        for i in 0..b.len() - k {
-            b[i] = (ONE - t) * b[i] + t * b[i + 1];
-        }
+    let more = if c.len() > MOST { choose(c.len() - 1) } else { Vec::new() };
+    let binomials = if more.is_empty() { &BINOMIALS[c.len() - 1][..] } else { &more[..] };
+    let s = ONE - t;
+    let (mut sum, mut power) = (c[0], ONE);
+    for i in 1..c.len() {
+        power *= t;
+        sum = sum * s + power * binomials[i] * c[i];
     }
-    b[0]
+    sum
+}
+
+pub fn weights(n: usize, t: Real) -> [Real; MOST] {
+    let mut out = BINOMIALS[n - 1];
+    let (mut up, mut down) = (ONE, ONE);
+    for i in 0..n {
+        out[i] *= up;
+        out[n - 1 - i] *= down;
+        up *= t;
+        down *= ONE - t;
+    }
+    out
 }
 
 pub fn halve(c: &[Real]) -> (Vec<Real>, Vec<Real>) {
-    let n = c.len();
-    let mut b = c.to_vec();
-    let mut left = vec![b[0]];
-    let mut right = vec![b[n - 1]];
-    for k in 1..n {
-        for i in 0..n - k {
-            b[i] = HALF * (b[i] + b[i + 1]);
+    let mut right = c.to_vec();
+    let mut left = Vec::with_capacity(c.len());
+    for k in (0..c.len()).rev() {
+        left.push(right[0]);
+        for i in 0..k {
+            right[i] = HALF * (right[i] + right[i + 1]);
         }
-        left.push(b[0]);
-        right.push(b[n - 1 - k]);
     }
-    right.reverse();
     (left, right)
 }
 
 /// A root of `f` between `lo` and `hi`, where its signs differ, to the last bit that `f` can tell: Brent's method in
 /// Chandrupatla's form (1997), which never does worse than a bisection in every third step.
-pub fn between(f: &dyn Fn(Real) -> Real, lo: Real, hi: Real) -> Real {
+pub fn between(f: &(impl Fn(Real) -> Real + ?Sized), lo: Real, hi: Real) -> Real {
     let (mut a, mut b) = (lo, hi);
     let (mut fa, mut fb) = (f(a), f(b));
     if fa == 0.0 {
@@ -149,7 +173,7 @@ pub fn between(f: &dyn Fn(Real) -> Real, lo: Real, hi: Real) -> Real {
         return b;
     }
     let (mut c, mut fc);
-    let mut t = HALF;
+    let mut t = fa / (fa - fb);
     loop {
         let x = lerp(a, b, t);
         let fx = f(x);
@@ -212,5 +236,21 @@ mod tests {
         assert_eq!(bernstein(&[0.25, -0.25, 0.25], 1e-16).len(), 1);
         let r = between(&|x| x * x - 2.0, 0.0, 2.0);
         assert!((r - TWO.sqrt()).abs() < 1e-15);
+        for n in 1..2 * MOST {
+            let c: Vec<Real> = (0..n).map(|i| real::<usize>(i * i % 7) - 3.0).collect();
+            for t in [0.0, 0.1, 0.5, 0.77, 1.0].map(Real::new) {
+                let mut b = c.clone();
+                for k in 1..n {
+                    for i in 0..n - k {
+                        b[i] = lerp(b[i], b[i + 1], t);
+                    }
+                }
+                assert!((value(&c, t) - b[0]).abs() < 1e-14, "{n} {t:?}");
+                if n <= MOST {
+                    let sum = c.iter().zip(&weights(n, t)).fold(ZERO, |a, (&c, &w)| a + c * w);
+                    assert!((sum - b[0]).abs() < 1e-14, "{n} {t:?}");
+                }
+            }
+        }
     }
 }

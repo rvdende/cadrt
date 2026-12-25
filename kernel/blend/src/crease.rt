@@ -72,7 +72,7 @@ impl<'a, 'b> Creases<'a, 'b> {
         !near.meeting[edge.ends[k]].iter().any(|&o| onto(o)) && !chained(near, &self.bend, e, k).is_some_and(|x| self.chosen[x.0])
     }
 
-    pub fn limits(&self, e: usize, k: usize, (up, reach): (Real, Real), heeded: &dyn Fn(usize, V3) -> bool) -> Vec<(Wall, usize, bool)> {
+    pub fn limits(&self, e: usize, k: usize, (up, reach): (Real, Real), heeded: &impl Fn(usize, V3) -> bool) -> Vec<(Wall, usize, bool)> {
         let near = self.near;
         let v = near.parts.edges[e].ends[k];
         let p = near.parts.vertices[v];
@@ -132,7 +132,7 @@ impl<'a, 'b> Creases<'a, 'b> {
         }
     }
 
-    pub fn ended(&self, e: usize, open: [bool; 2], (up, reach): (Real, Real), (c, mut range): (&Curve, [Real; 2]), past: &dyn Fn(Real, &Wall) -> bool, covers: &mut BTreeSet<[usize; 2]>) -> Made<([Real; 2], [Vec<Wall>; 2])> {
+    pub fn ended(&self, e: usize, open: [bool; 2], (up, reach): (Real, Real), (c, mut range): (&Curve, [Real; 2]), past: &impl Fn(Real, &Wall) -> bool, covers: &mut BTreeSet<[usize; 2]>) -> Made<([Real; 2], [Vec<Wall>; 2])> {
         let mut limits = [Vec::new(), Vec::new()];
         for k in (0..2).filter(|&k| open[k]) {
             for (wall, face, opens) in self.limits(e, k, (up, reach), &|_, _| false) {
@@ -369,7 +369,7 @@ pub fn far(near: &Near, e: usize, p: V3) -> Real {
     edge.curve.point(edge.curve.nearest(p, edge.range[0], edge.range[1])).dist(p)
 }
 
-pub fn leaves(near: &Near, c: &Curve, [from, to]: [Real; 2], reach: Real, walls: &[Wall], past: &dyn Fn(Real, &Wall) -> bool) -> Option<Real> {
+pub fn leaves(near: &Near, c: &Curve, [from, to]: [Real; 2], reach: Real, walls: &[Wall], past: &impl Fn(Real, &Wall) -> bool) -> Option<Real> {
     let range = [from.min(to), from.max(to)];
     let gone = |t: Real| (t - from).abs();
     let first = |found: Vec<Real>| found.into_iter().min_by(|a, b| gone(*a).total_cmp(&gone(*b)));

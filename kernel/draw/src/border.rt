@@ -37,7 +37,7 @@ struct Reach {
 }
 
 pub fn border(body: &Body, face: usize, r: &Region, threads: &[Thread], places: &[V3], merge: Real) -> (Vec<Vec<Stop>>, Vec<Row>) {
-    let s = &r.chart.surface;
+    let s = &r.chart().surface;
     let periods = s.periods();
     let ranges = match s {
         Surface::Spline(s) => [0, 1].map(|k| s.range(k)[1] - s.range(k)[0]),

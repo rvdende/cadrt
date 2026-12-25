@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use crate::real::{ONE, Real, TWO, ZERO};
+use crate::real::{Real, ZERO};
 
 pub fn dense(mut a: Vec<Real>, mut b: Vec<Real>, n: usize) -> Option<Vec<Real>> {
     let m = if n == 0 { 0 } else { b.len() / n };
@@ -96,6 +96,7 @@ pub fn banded(mut rows: Vec<Vec<Real>>, band: usize, mut b: Vec<[Real; 4]>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::real::{ONE, TWO};
 
     #[test]
     fn solves() {

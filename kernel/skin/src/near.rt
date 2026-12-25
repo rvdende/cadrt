@@ -2,12 +2,13 @@
 
 #![dialect(Rust)]
 
-use numeric::cheb::{contacts, pieces, smooth, Rule};
+use numeric::cheb::{contacts, pieces, smooth, within};
 use numeric::tol::noise;
 use numeric::{Elementary, HALF, INFINITY, PI, Real, Tol, ZERO};
-use brep::{Parts, Path, Region, Side, Use};
+use brep::{Parts, Region, Side};
 use geom::{Bounds, V3};
 use shape::Curve;
+use std::rc::Rc;
 
 #[derive(Drop)]
 pub struct Near<'a> {
@@ -17,8 +18,7 @@ pub struct Near<'a> {
     pub sharp: bool,
     pub sheet: bool,
     pub tol: Tol,
-    pub rule: Rule,
-    pub regions: Vec<Region>,
+    pub regions: Vec<Rc<Region>>,
     pub users: Vec<Vec<(usize, bool)>>,
     pub meeting: Vec<Vec<usize>>,
     pub bounds: Bounds,
@@ -36,16 +36,7 @@ struct Hit {
 }
 
 impl<'a> Near<'a> {
-    pub fn new(parts: &'a Parts, kept: Vec<bool>, thick: [Real; 2], sharp: bool, sheet: bool) -> Near<'a> {
-        let path = |u: &Use| {
-            let e = &parts.edges[u.edge];
-            Path { curve: e.curve.clone(), range: e.range, along: u.along }
-        };
-        let regions: Vec<Region> = parts
-            .faces
-            .iter()
-            .map(|f| Region::new(&f.surface, f.flip, f.loops.iter().map(|l| l.iter().map(path).collect()).collect()))
-            .collect();
+    pub fn new(parts: &'a Parts, regions: Vec<Rc<Region>>, kept: Vec<bool>, thick: [Real; 2], sharp: bool, sheet: bool) -> Near<'a> {
         let mut users = vec![Vec::new(); parts.edges.len()];
         for (i, f) in parts.faces.iter().enumerate() {
             for u in f.loops.iter().flatten() {
@@ -66,16 +57,16 @@ impl<'a> Near<'a> {
         let grown = bounds.grow(most);
         let tol = brep::tol(&grown, parts.faces.iter());
         let room = make::room(&grown);
-        Near { parts, kept, thick, sharp, sheet, tol, rule: Rule::new(), regions, users, meeting, bounds, room, boxes }
+        Near { parts, kept, thick, sharp, sheet, tol, regions, users, meeting, bounds, room, boxes }
     }
 
-    pub fn within(&self, range: [Real; 2], bounds: [Real; 2], f: &dyn Fn(Real) -> Real) -> bool {
-        self.rule.within(range, bounds, self.tol.fit, f)
+    pub fn within(&self, range: [Real; 2], bounds: [Real; 2], f: &impl Fn(Real) -> Real) -> bool {
+        within(range, bounds, self.tol.fit, f)
     }
 
-    pub fn together(&self, range: [Real; 2], f: &dyn Fn(Real) -> [V3; 2]) -> bool {
+    pub fn together(&self, range: [Real; 2], f: &impl Fn(Real) -> [V3; 2]) -> bool {
         let merge = self.tol.merge;
-        self.rule.within(range, [-merge * merge, merge * merge], merge * self.tol.fit, &|t| {
+        within(range, [-merge * merge, merge * merge], merge * self.tol.fit, &|t| {
             let [a, b] = f(t);
             (a - b).norm2()
         })
@@ -85,8 +76,8 @@ impl<'a> Near<'a> {
         noise(self.bounds.reach()) / c.jet(t, 1)[1].norm()
     }
 
-    pub fn noughts(&self, range: [Real; 2], f: &dyn Fn(Real) -> Real) -> Vec<Real> {
-        let found = pieces(&self.rule, &range, self.tol.fit, &|_, _| false, &|t| smooth(f(t)));
+    pub fn noughts(&self, range: [Real; 2], f: &impl Fn(Real) -> Real) -> Vec<Real> {
+        let found = pieces(&range, self.tol.fit, &|_, _| false, &|t| smooth(f(t)));
         contacts(&found, self.tol.merge).iter().map(|k| k.at).collect()
     }
 

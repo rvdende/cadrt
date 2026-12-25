@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, ONE, Real, TWO, ZERO, lerp};
+use numeric::{Elementary, HALF, ONE, Real, TWO, ZERO};
 use numeric::tol::{noise, Tol};
 use geom::{Frame, V3};
 use nurbs::{lift, BCurve};
@@ -270,7 +270,7 @@ pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: &Tol, touch: Re
 mod tests {
     use super::*;
     use geom::{v3, Bounds};
-    use numeric::real;
+    use numeric::{lerp, real};
 
     const TOL: Tol = Tol { merge: Real::new(1e-9), fit: Real::new(1e-10) };
 

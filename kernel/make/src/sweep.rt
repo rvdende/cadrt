@@ -3,7 +3,7 @@
 #![dialect(Rust)]
 
 use numeric::tol::noise;
-use numeric::cheb::Rule;
+use numeric::cheb::{nodes, within};
 use numeric::{Elementary, INFINITY, ONE, Real, Tol, TWO, ZERO, lerp, real};
 use crate::{along, invalid, tube::outward, tube::starts, Leg, Law, Made, Screw, Step, Tube, Wire};
 use brep::{Body, Parts, Path, Use};
@@ -243,8 +243,8 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
     };
     let f = Frame::toward(axis.o, axis.z, if ahead { x } else { -x });
     let round = angle >= TURN - noise(TURN);
-    let (about, rule) = (Screw { axis: f, angle, rise: ZERO }, Rule::new());
-    let w = w.parted(&|_, p| about.parts(p, &rule, fine));
+    let about = Screw { axis: f, angle, rise: ZERO };
+    let w = w.parted(&|_, p| about.parts(p, fine));
     let w = if w.frame.z.dot(f.y) < 0.0 { w.reversed() } else { w };
     let turn = Affine::turn(f.o, f.z, angle);
     let rail = |a: V3| {
@@ -269,14 +269,13 @@ fn spin(w: &Wire, axis: &Frame, angle: Real) -> Made<Tube> {
 }
 
 pub fn meridian(p: &Path, f: &Frame, tol: Tol) -> Option<Path> {
-    let rule = Rule::new();
     let at = |t: Real| {
         let q = f.local(p.curve.point(t));
         f.point(q.x.hypot(q.y), 0.0, q.z)
     };
-    let places: Vec<V3> = rule.nodes.iter().map(|&k| at(lerp(p.range[0], p.range[1], k))).collect();
+    let places: Vec<V3> = nodes().iter().map(|&k| at(lerp(p.range[0], p.range[1], k))).collect();
     let far = |d: &dyn Fn(V3) -> Real| places.iter().copied().max_by(|a, b| d(*a).total_cmp(&d(*b)));
-    let keeps = |d: &dyn Fn(V3) -> Real| rule.within(p.range, [-tol.fit, tol.fit], tol.fit, &|t| d(at(t)));
+    let keeps = |d: &dyn Fn(V3) -> Real| within(p.range, [-tol.fit, tol.fit], tol.fit, &|t| d(at(t)));
     let a = places[0];
     let b = far(&|x| x.dist(a))?;
     let n = (b - a).unit().cross(f.y);
@@ -296,7 +295,7 @@ pub fn meridian(p: &Path, f: &Frame, tol: Tol) -> Option<Path> {
 
 pub fn spun(p: &Path, f: &Frame, angle: Real, fine: Tol) -> Option<Surface> {
     let tol = fine.merge;
-    if Rule::new().within(p.range, [-INFINITY, tol], fine.fit, &|t| f.local(p.curve.point(t)).x) {
+    if within(p.range, [-INFINITY, tol], fine.fit, &|t| f.local(p.curve.point(t)).x) {
         return None;
     }
     let (a, b) = (f.local(p.from()), f.local(p.to()));
@@ -324,19 +323,21 @@ pub fn spun(p: &Path, f: &Frame, angle: Real, fine: Tol) -> Option<Surface> {
             if let Some(p) = meridian(p, f, fine) {
                 return spun(&p, f, angle, fine);
             }
-            let whole = p.curve.range().unwrap_or([ZERO, TURN]);
-            let closed = p.curve.point(whole[0]).dist(p.curve.point(whole[1])) <= tol;
-            let alone = closed && Rule::new().within(whole, [tol, INFINITY], fine.fit, &|t| f.local(p.curve.point(t)).x);
-            let [a, b] = if alone { whole } else { p.range };
-            let mut c = p.curve.to_spline(a, b);
-            let last = c.points.len() - 1;
-            for k in [0, last] {
-                let q = f.local(nurbs::drop(c.points[k]));
-                if q.x <= tol {
-                    c.points[k] = lift(f.point(0.0, 0.0, q.z), c.points[k][3]);
+            let turned = |[a, b]: [Real; 2]| {
+                let mut c = p.curve.to_spline(a, b);
+                let last = c.points.len() - 1;
+                for k in [0, last] {
+                    let q = f.local(nurbs::drop(c.points[k]));
+                    if q.x <= tol {
+                        c.points[k] = lift(f.point(0.0, 0.0, q.z), c.points[k][3]);
+                    }
                 }
-            }
-            Some(Surface::spline(revolved(&c, f, 0.0, angle)))
+                Surface::spline(revolved(&c, f, 0.0, angle))
+            };
+            let whole = p.curve.range().unwrap_or([ZERO, TURN]);
+            let alone = p.curve.turn(tol).is_some() && within(whole, [tol, INFINITY], fine.fit, &|t| f.local(p.curve.point(t)).x);
+            let ring = if alone { Some(turned(whole)).filter(|s| s.periods()[1].is_some()) } else { None };
+            Some(ring.unwrap_or_else(|| turned(p.range)))
         }
     }
 }

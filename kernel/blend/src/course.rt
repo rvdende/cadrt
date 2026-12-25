@@ -108,7 +108,7 @@ fn spot(near: &Near, e: usize, sides: [usize; 2], t: Real) -> (V3, V3) {
     if own && t >= edge.range[0] && t <= edge.range[1] { (edge.curve.point(t), edge.curve.tangent(t)) } else { settled(near, &near.parts.faces, sides, &edge.curve, t) }
 }
 
-pub(crate) fn placed(near: &Near, up: Real, e: usize, sides: [usize; 2], t: Real, law: &dyn Fn(V3) -> Real) -> Option<Across> {
+pub(crate) fn placed(near: &Near, up: Real, e: usize, sides: [usize; 2], t: Real, law: &impl Fn(V3) -> Real) -> Option<Across> {
     let place = spot(near, e, sides, t);
     let mut r = law(place.0);
     let mut before: Option<[Real; 2]> = None;
@@ -164,7 +164,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         near.meeting[v].iter().find(is).map(|&e| &near.parts.edges[e])
     }
 
-    pub(crate) fn course(&self, chain: &Chain, [from, to]: [Place; 2], law: &dyn Fn(Real, V3) -> Real) -> Option<(Vec<Stretch>, Real)> {
+    pub(crate) fn course(&self, chain: &Chain, [from, to]: [Place; 2], law: &impl Fn(Real, V3) -> Real) -> Option<(Vec<Stretch>, Real)> {
         let near = self.near;
         let edges = &near.parts.edges;
         let mut long = chain.gone(near, to) - chain.gone(near, from);

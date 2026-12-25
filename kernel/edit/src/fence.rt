@@ -30,8 +30,8 @@ pub fn smooth(a: &Surface, b: &Surface, curve: &Curve, range: [Real; 2], within:
     let mid = curve.point(HALF * (range[0] + range[1]));
     let pair = Pair::new(a, b, within, s);
     let parts = |t: Real| if pair.touching(curve.point(t)).is_some() { ZERO } else { INFINITY };
-    let one = a.same(b, mid, within.diagonal(), s.tol.merge).is_some();
-    if one || s.rule.within(range, [ZERO, ZERO], s.tol.fit, &parts) {
+    let one = a.same(b, &|| mid, within.diagonal(), s.tol.merge).is_some();
+    if one || numeric::cheb::within(range, [ZERO, ZERO], s.tol.fit, &parts) {
         Some(whole(curve.clone(), range, a, mid, &within))
     } else {
         None
@@ -57,7 +57,7 @@ pub fn moved(old: &Fence, range: [Real; 2], a: [&Surface; 2], b: [&Surface; 2], 
         Curve::Circle { f: Frame::toward(o, n, first - o), r: first.dist(o) }
     };
     let off = |t: Real| at(t).map_or(INFINITY, |x| curve.point(curve.nearest_whole(x)).dist(x));
-    if !s.rule.within(range, [-INFINITY, s.tol.merge], s.tol.fit, &off) {
+    if !numeric::cheb::within(range, [-INFINITY, s.tol.merge], s.tol.fit, &off) {
         return None;
     }
     let curve = if curve.tangent(curve.nearest_whole(first)).dot(old.curve.tangent(lo)) < 0.0 { back(curve) } else { curve };

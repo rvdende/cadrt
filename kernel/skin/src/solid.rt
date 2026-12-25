@@ -12,11 +12,11 @@ fn above(t: Real) -> Made<()> {
     if t > 0.0 { Ok(()) } else { Err(Refusal::Invalid("a thickness that is not above nought".to_string())) }
 }
 
-fn made(body: &Body, near: &Near, behind: bool, d: Drawing, rule: &dyn Fn(bool, bool) -> bool) -> Made<Body> {
+fn made(body: &Body, near: &Near, behind: bool, d: Drawing, rule: &impl Fn(bool, bool) -> bool) -> Made<Body> {
     let mut d = d;
     draw(near, behind, &mut d)?;
     let solid = Solid::new(body, near.tol);
-    engine::build(&d.candidates(), near.tol, &|p, n, _| {
+    engine::build(&d.candidates(near), near.tol, &|p, n, _| {
         let by = near.sides(p, n);
         let fixed = by.map(|x| if rule(x, true) == rule(x, false) { Some(rule(x, true)) } else { None });
         if let [Some(a), Some(b)] = fixed {
@@ -30,21 +30,21 @@ fn made(body: &Body, near: &Near, behind: bool, d: Drawing, rule: &dyn Fn(bool, 
 pub fn grow(body: &Body, t: Real, sharp: bool) -> Made<Body> {
     above(t)?;
     let p = Parts::from(body);
-    let near = Near::new(&p, vec![true; p.faces.len()], [t, t], sharp, false);
+    let near = Near::new(&p, body.regions().to_vec(), vec![true; p.faces.len()], [t, t], sharp, false);
     made(body, &near, false, Drawing::new(Parts::new()), &|near, own| near || own)
 }
 
 pub fn shrink(body: &Body, t: Real, sharp: bool) -> Made<Body> {
     above(t)?;
     let p = Parts::from(body);
-    let near = Near::new(&p, vec![true; p.faces.len()], [t, t], sharp, false);
+    let near = Near::new(&p, body.regions().to_vec(), vec![true; p.faces.len()], [t, t], sharp, false);
     made(body, &near, true, Drawing::new(Parts::new()), &|near, own| own && !near)
 }
 
 pub fn shell(body: &Body, open: &[usize], t: Real, outward: bool, sharp: bool) -> Made<Body> {
     above(t)?;
     let p = Parts::from(body);
-    let near = Near::new(&p, (0..p.faces.len()).map(|f| !open.contains(&f)).collect(), [t, t], sharp, false);
+    let near = Near::new(&p, body.regions().to_vec(), (0..p.faces.len()).map(|f| !open.contains(&f)).collect(), [t, t], sharp, false);
     let mut d = Drawing::new(p.clone());
     d.openings(&near, outward);
     made(body, &near, !outward, d, &|near, own| near && own != outward)
@@ -55,7 +55,7 @@ pub fn hollows(body: &Body, shell: &Body) -> bool {
     let (size, merge) = (bounds.diagonal(), body.tol().merge);
     (0..shell.faces().len()).any(|i| {
         let at = shell.region(i).loops.iter().flatten().next().map(|e| e.curve.point(e.range[0]));
-        at.is_none_or(|x| !body.faces().iter().any(|g| shell.faces()[i].surface.same(&g.surface, x, size, merge).is_some()))
+        at.is_none_or(|x| !body.faces().iter().any(|g| shell.faces()[i].surface.same(&g.surface, &|| x, size, merge).is_some()))
     })
 }
 
@@ -65,12 +65,12 @@ pub fn hollow(body: &Body, t: Real) -> Made<Body> {
 
 pub fn thicken(sheet: &Parts, front: Real, back: Real, sharp: bool) -> Made<Body> {
     above(front.max(back))?;
-    let near = Near::new(sheet, vec![true; sheet.faces.len()], [front, back], sharp, true);
+    let near = Near::new(sheet, sheet.regions(), vec![true; sheet.faces.len()], [front, back], sharp, true);
     let mut d = Drawing::new(if near.thin() { sheet.clone() } else { Parts::new() });
     for behind in [false, true] {
         if near.thick[behind as usize] > ZERO {
             draw(&near, behind, &mut d)?;
         }
     }
-    engine::build(&d.candidates(), near.tol, &|p, n, _| Some(near.sides(p, n)))
+    engine::build(&d.candidates(&near), near.tol, &|p, n, _| Some(near.sides(p, n)))
 }

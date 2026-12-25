@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::real::{EPSILON, Elementary, HALF, ONE, PI, Real, TWO, ZERO, real};
+use crate::real::{EPSILON, Elementary, HALF, ONE, PI, Real, TWO, real};
+use crate::tol::ORDER;
+use std::sync::LazyLock;
+
+static RULE: LazyLock<Vec<(Real, Real)>> = LazyLock::new(|| gauss(ORDER));
+
+pub fn rule() -> &'static [(Real, Real)] {
+    &RULE
+}
 
 pub fn gauss(n: usize) -> Vec<(Real, Real)> {
     let mut rule = Vec::with_capacity(n);
@@ -56,6 +64,7 @@ fn legendre(n: usize, x: Real) -> (Real, Real) {
 mod tests {
     #![dialect(Rust)]
     use super::*;
+    use crate::real::ZERO;
 
     #[test]
     fn exact_for_polynomials() {

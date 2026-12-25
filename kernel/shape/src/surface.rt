@@ -4,7 +4,7 @@
 
 use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, INFINITY, ONE, PART, PI, Real, TWO, ZERO, lerp, real};
 use numeric::roots::between;
-use crate::sheet::{nearest_pole, revolved, Pole, Sheet};
+use crate::sheet::{nearest_pole, revolved, Pole, Poles, Sheet};
 use crate::{near, wrap, Curve, TURN};
 use geom::{v2, Affine, Bounds, Frame, V2, V3};
 use nurbs::{BSurface, Patch};
@@ -22,10 +22,8 @@ pub enum Surface {
     Cone { f: Frame, sin: Real, cos: Real },
     /// The longitude u and the latitude v.
     Sphere { f: Frame, r: Real },
-    /// The angle u about z and v about the tube, whose middle is `major` from the axis. `major` may be below nought:
-    /// the tube is then the part of it beyond the axis, a lemon's skin.
-    /// The turn's angle and the tube's. Where the tube reaches the axis, only what is on one side of it: for `major` above
-    /// nought the outside of an apple, and for `major` below it a lemon.
+    /// The angle u about z and v about the tube, whose middle is `major` from the axis. Where the tube reaches the axis,
+    /// only what is on one side of it: for `major` above nought the outside of an apple, and for `major` below it a lemon.
     Torus { f: Frame, major: Real, minor: Real },
     Spline(Arc<Sheet>),
 }
@@ -114,23 +112,13 @@ impl Surface {
 
     pub fn stand(&self, q: V2) -> (Patch, V3) {
         let j = self.patch(q.x, q.y, 1);
-        let s = match self {
-            Surface::Spline(s) => s,
-            Surface::Cylinder { r, .. } => return (j, -j.uu / *r),
-            Surface::Sphere { r, .. } | Surface::Torus { minor: r, .. } => return (j, -j.vv / *r),
-            _ => return (j, self.normal(q)),
+        let n = match self {
+            Surface::Spline(s) => s.upright(q, &j),
+            Surface::Cylinder { r, .. } => -j.uu / *r,
+            Surface::Sphere { r, .. } | Surface::Torus { minor: r, .. } => -j.vv / *r,
+            _ => self.normal(q),
         };
-        let ([a, b], [c, d]) = (s.range(0), s.range(1));
-        let n = j.u.cross(j.v);
-        let size = s.bounds.diagonal();
-        if n.norm() * (b - a) * (d - c) > size * size * PART {
-            return (j, n.unit());
-        }
-        let j = s.patch(q.x, q.y, 2);
-        let (x, y) = (HALF * (a + b) - q.x, HALF * (c + d) - q.y);
-        let (u, v) = (j.uu * x + j.uv * y, j.uv * x + j.vv * y);
-        let first = j.u.cross(v) + u.cross(j.v);
-        (j, if first.norm() * (b - a) * (d - c) > size * size * PART { first.unit() } else { u.cross(v).unit() })
+        (j, n)
     }
 
     pub fn gap(&self, p: V3) -> Option<Real> {
@@ -214,8 +202,8 @@ impl Surface {
         }
     }
 
-    pub fn singular(&self, p: V3, close: Real) -> Vec<Pole> {
-        if matches!(self, Surface::Sphere { .. }) { Vec::new() } else { self.poles_at(p, close) }
+    pub fn singular(&self, p: V3, close: Real) -> Poles {
+        if matches!(self, Surface::Sphere { .. }) { [None; 4] } else { self.poles_at(p, close) }
     }
 
     pub fn ray(&self, pole: Pole, t: Real) -> V3 {
@@ -284,13 +272,17 @@ impl Surface {
         }
     }
 
-    pub fn poles_at(&self, p: V3, close: Real) -> Vec<Pole> {
+    pub fn poles_at(&self, p: V3, close: Real) -> Poles {
         if let Surface::Spline(s) = self {
             return s.poles_at(p, close);
         }
         let ends = self.poles();
         let at = |k: usize| ends[k].filter(|&v| self.point(v2(0.0, v)).dist(p) <= close).map(|v| (1, v, k == 1));
-        [at(0), at(1)].into_iter().flatten().collect()
+        [at(0), at(1), None, None]
+    }
+
+    pub fn is_pole(&self, p: V3, close: Real) -> bool {
+        self.poles_at(p, close) != [None; 4]
     }
 
     pub fn pole(&self, p: V3, close: Real, beside: V2) -> Option<Pole> {
@@ -330,7 +322,7 @@ impl Surface {
     pub fn heading(&self, at: V3, beside: V3) -> (Real, bool) {
         let periods = self.periods();
         let poles = self.poles_at(at, PART * at.dist(beside));
-        if !poles.is_empty() {
+        if poles != [None; 4] {
             let q = self.invert(beside, None);
             let Some((way, _, high)) = nearest_pole(poles, q) else { return (ZERO, false) };
             let turn = 1 - way;
@@ -375,20 +367,7 @@ impl Surface {
     }
 
     pub fn curvature(&self, q: V2) -> Curvature {
-        let q = self.off_pole(q);
-        Curvature::of(&self.patch(q.x, q.y, 2), self.normal(q))
-    }
-
-    fn off_pole(&self, q: V2) -> V2 {
-        let Surface::Spline(s) = self else { return q };
-        let step = EPSILON.sqrt().sqrt();
-        let fix = |x: Real, way: usize| {
-            let [a, b] = s.range(way);
-            let lo = if s.poles[way][0].is_some() { lerp(a, b, step) } else { x };
-            let hi = if s.poles[way][1].is_some() { lerp(b, a, step) } else { x };
-            x.max(lo).min(hi)
-        };
-        v2(fix(q.x, 0), fix(q.y, 1))
+        if let Surface::Spline(s) = self { s.curvature(q) } else { Curvature::of(&self.patch(q.x, q.y, 2), self.normal(q)) }
     }
 
     pub fn bend(&self, q: V2, along: V3) -> Real {
@@ -402,12 +381,12 @@ impl Surface {
         let bent = c.most.abs().max(c.least.abs());
         let Surface::Spline(s) = self else { return off * bent };
         let j = self.patch(q.x, q.y, 1);
-        let steep = |way: usize, x: Real, d: V3| {
+        let steep = |way: usize, x: Real, other: V3| {
             let (knots, n) = (&s.s.knots[way], s.s.degree[way]);
             let i = nurbs::basis::span(knots, n, x);
-            real(2 * n * n) / (d.norm() * (knots[i + 1] - knots[i]))
+            real(2 * n * n) * other.norm() / (knots[i + 1] - knots[i])
         };
-        off * bent.max(steep(0, q.x, j.u) + steep(1, q.y, j.v))
+        (off * bent.max((steep(0, q.x, j.v) + steep(1, q.y, j.u)) / j.u.cross(j.v).norm())).min(PI)
     }
 
     pub fn moved(&self, m: &Affine, u: [Real; 2], v: [Real; 2]) -> Surface {
@@ -454,7 +433,6 @@ impl Surface {
 
     pub fn past(&self, by: Real) -> Surface {
         let Surface::Spline(sheet) = self else { return self.clone() };
-        let rule = numeric::cheb::Rule::new();
         let to = [0, 1].map(|way| {
             let range = sheet.range(way);
             let breaks = sheet.s.breaks(way);
@@ -466,7 +444,7 @@ impl Surface {
                 let speed = |t: Real| {
                     if way == 0 { sheet.patch(range[end], t, 1).u.norm() } else { sheet.patch(t, range[end], 1).v.norm() }
                 };
-                let least = rule.extent(sheet.range(1 - way), sheet.close() / (range[1] - range[0]), &speed)[0];
+                let least = numeric::cheb::extent(sheet.range(1 - way), sheet.close() / (range[1] - range[0]), &speed)[0];
                 let step = if least * spans[end] > by { by / least } else { spans[end] };
                 range[end] + if end == 0 { -step } else { step }
             })
@@ -515,7 +493,7 @@ impl Surface {
     pub fn follow(&self, c: &Curve, from: (Real, V2), to: Real) -> Option<V2> {
         let (mut t, mut q) = from;
         let mut step = to - t;
-        let least = step.abs() * PART;
+        let least = step.abs() * PART.sqrt();
         while t != to {
             let ahead = if step.abs() < (to - t).abs() { t + step } else { to };
             match self.onward(c, (t, q), ahead) {
@@ -612,16 +590,17 @@ impl Surface {
         }
     }
 
-    pub fn same(&self, other: &Surface, at: V3, size: Real, tol: Real) -> Option<bool> {
+    pub fn same(&self, other: &Surface, at: &impl Fn() -> V3, size: Real, tol: Real) -> Option<bool> {
         let line = |f: &Frame, g: &Frame| {
-            let d = at - g.o;
-            let foot = g.o + g.z * d.dot(g.z);
-            let off = foot - f.o;
-            f.z.cross(g.z).norm() * size <= tol && (off - f.z * off.dot(f.z)).norm() <= tol
+            let off = || {
+                let off = g.o + g.z * (at() - g.o).dot(g.z) - f.o;
+                off - f.z * off.dot(f.z)
+            };
+            f.z.cross(g.z).norm() * size <= tol && off().norm() <= tol
         };
         match (self, other) {
             (Surface::Plane(f), Surface::Plane(g)) => {
-                let flat = f.z.cross(g.z).norm() * size <= tol && (at - g.o).dot(g.z).abs() <= tol;
+                let flat = f.z.cross(g.z).norm() * size <= tol && (at() - g.o).dot(g.z).abs() <= tol;
                 if flat { Some(f.z.dot(g.z) > 0.0) } else { None }
             }
             (Surface::Cylinder { f, r }, Surface::Cylinder { f: g, r: s }) => {
@@ -631,7 +610,7 @@ impl Surface {
                 if (r - s).abs() <= tol && f.o.dist(g.o) <= tol { Some(true) } else { None }
             }
             (Surface::Cone { f, sin, cos }, Surface::Cone { f: g, sin: s, cos: c }) => {
-                let long = size.max(at.dist(f.o));
+                let long = size.max(at().dist(f.o));
                 let alike = (sin * c - cos * s).abs() * long <= tol && f.o.dist(g.o) * sin.min(*s) <= tol;
                 if alike && line(f, g) && f.z.dot(g.z) > 0.0 { Some(true) } else { None }
             }
@@ -639,7 +618,7 @@ impl Surface {
                 let alike = (major - a).abs() <= tol && (minor - b).abs() <= tol && f.o.dist(g.o) <= tol;
                 if alike && f.z.cross(g.z).norm() * (major.abs() + minor) <= tol { Some(true) } else { None }
             }
-            (Surface::Spline(s), Surface::Spline(t)) => if Arc::ptr_eq(s, t) { Some(true) } else { s.same(t, at, tol) },
+            (Surface::Spline(s), Surface::Spline(t)) => if Arc::ptr_eq(s, t) { Some(true) } else { s.same(t, at(), tol) },
             _ => None,
         }
     }

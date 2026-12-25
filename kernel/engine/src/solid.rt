@@ -2,19 +2,19 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, ONE, Real, ZERO, real};
+use numeric::{Elementary, HALF, ONE, Real, ZERO};
 use brep::{Body, Region, Side};
 use geom::{Bounds, V3};
 use meet::{hits, Field, Search};
 use numeric::tol::{noise, Tol};
 use shape::Curve;
+use std::rc::Rc;
 
 #[derive(Drop)]
 pub struct Solid {
-    pub regions: Vec<Region>,
+    pub regions: Vec<Rc<Region>>,
     pub boxes: Vec<Bounds>,
     pub bounds: Bounds,
-    inner: Vec<V3>,
     search: Search,
 }
 
@@ -27,11 +27,13 @@ pub enum Place {
 
 impl Solid {
     pub fn new(b: &Body, tol: Tol) -> Solid {
-        let regions: Vec<Region> = (0..b.faces().len()).map(|i| b.region(i)).collect();
+        Solid::of(b.regions().to_vec(), tol)
+    }
+
+    pub fn of(regions: Vec<Rc<Region>>, tol: Tol) -> Solid {
         let boxes: Vec<Bounds> = regions.iter().map(|r| r.bounds().grow(tol.merge)).collect();
         let bounds = boxes.iter().fold(Bounds::EMPTY, |a, b| a.join(b));
-        let inner = regions.iter().map(|r| r.surface.point(r.inner())).collect();
-        Solid { regions, boxes, bounds, inner, search: Search::new(tol) }
+        Solid { regions, boxes, bounds, search: Search::new(tol) }
     }
 
     pub fn normal(&self, face: usize, p: V3) -> V3 {
@@ -59,14 +61,18 @@ impl Solid {
 
     pub fn bounded(&self) -> Option<bool> {
         let around = self.bounds.grow(self.bounds.diagonal());
-        around.corners().iter().find_map(|&p| self.inner.iter().find_map(|&q| self.look(p, q, ZERO)?)).map(|inside| !inside)
+        around.corners().iter().find_map(|&p| self.inner().find_map(|q| self.look(p, q, ZERO)?)).map(|inside| !inside)
+    }
+
+    fn inner(&self) -> impl Iterator<Item = V3> + '_ {
+        self.regions.iter().map(|r| r.surface.point(r.inner()))
     }
 
     pub fn holds(&self, p: V3) -> Option<bool> {
         if !self.bounds.has(p) {
             return Some(false);
         }
-        let faces = self.inner.iter().find_map(|&q| self.look(p, q, ZERO)?);
+        let faces = self.inner().find_map(|q| self.look(p, q, ZERO)?);
         faces.or_else(|| self.boxes.iter().flat_map(|b| b.corners()).find_map(|q| self.look(p, q, ZERO).map(|x| x.unwrap_or(false))))
     }
 
@@ -190,6 +196,7 @@ impl Solid {
 mod tests {
     use super::*;
     use geom::{v3, Frame};
+    use numeric::real;
 
     #[test]
     fn places() {
@@ -227,7 +234,7 @@ mod tests {
         };
         let mut places: Vec<V3> = step.vertices().to_vec();
         places.extend(step.edges().iter().map(|e| e.at(HALF * (e.range[0] + e.range[1]))));
-        places.extend((0..step.faces().len()).map(|i| step.region(i)).map(|r| r.surface.point(r.inner())));
+        places.extend(step.regions().iter().map(|r| r.surface.point(r.inner())));
         let mut seen = [0, 0];
         for (i, &x) in places.iter().enumerate() {
             for k in 0..24 {

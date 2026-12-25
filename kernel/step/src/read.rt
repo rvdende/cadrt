@@ -4,11 +4,13 @@
 
 use numeric::{Elementary, Real, Tol, ONE, ZERO};
 use crate::part21::{parse, Instances, Record, Value};
-use brep::{Body, Made, Parts, Path, Refusal, Use};
+use brep::{Body, Made, Parts, Path, Refusal, Side, Use};
+use engine::{build, Candidates, Solid};
 use geom::{v3, Affine, Bounds, Frame, V3};
 use nurbs::{lift, BCurve, BSurface, H};
 use shape::{Curve, Surface, TURN};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Drop)]
 struct Reader {
@@ -88,7 +90,7 @@ pub fn read(text: &str) -> Made<Body> {
         }
         r.vertices.clear();
         r.edges.clear();
-        let body = engine::mend(std::mem::replace(&mut r.parts, Parts::new()), r.within)?.body()?;
+        let body = opened(engine::mend(std::mem::replace(&mut r.parts, Parts::new()), r.within)?)?;
         let mut places = Vec::new();
         for rep in r.holding(s) {
             places.extend(placements(rep, &links, &mut Vec::new()));
@@ -105,6 +107,40 @@ pub fn read(text: &str) -> Made<Body> {
         return broken("has a void that is in no solid");
     }
     Ok(body)
+}
+
+fn opened(parts: Parts) -> Made<Body> {
+    let regions = parts.regions();
+    if let Some(i) = (0..regions.len()).find(|&i| regions[i].torn()) {
+        return Err(Refusal::Invalid(format!("the file has a face whose outline does not close on its surface, about {}", brep::place(regions[i].bounds().middle()))));
+    }
+    let leaves: Vec<Vec<BSurface>> = regions.iter().map(|r| if let Surface::Spline(s) = &r.surface { s.leaves() } else { Vec::new() }).collect();
+    if leaves.iter().all(|l| l.len() < 2) {
+        return Ok(parts.body()?);
+    }
+    let mut new = Parts { faces: Vec::new(), ..parts.clone() };
+    let (mut of, mut lies) = (Vec::new(), Vec::new());
+    for (i, (f, leaves)) in parts.faces.iter().zip(leaves).enumerate() {
+        if leaves.len() < 2 {
+            new.faces.push(f.clone());
+            of.push(i);
+            continue;
+        }
+        for s in leaves {
+            lies.extend(f.loops.iter().flatten().map(|u| [u.edge, of.len()]));
+            make::cover(&mut new, &Surface::spline(s), &Bounds::EMPTY);
+            of.push(i);
+        }
+    }
+    let bounds = regions.iter().fold(Bounds::EMPTY, |b, r| b.join(&r.bounds()));
+    let tol = brep::tol(&bounds, parts.faces.iter());
+    let solid = Solid::of(regions, tol);
+    let group = vec![0; of.len()];
+    let c = Candidates { lies: &lies, ..Candidates::new(&new, new.regions(), &group) };
+    build(&c, tol, &|p: V3, n: V3, on: &[usize]| {
+        let held: Vec<usize> = on.iter().map(|&f| of[f]).filter(|&f| solid.regions[f].has(p) != Side::Out).collect();
+        solid.sides(p, n, &held)
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -829,7 +865,10 @@ impl Reader {
                 around.push(self.vertex(v)?.1);
             }
         }
-        let surface = self.surface(self.reference(&r, 2)?, &around)?;
+        let mut surface = self.surface(self.reference(&r, 2)?, &around)?;
+        if let Surface::Spline(s) = &surface {
+            surface = s.closed().map_or(surface.clone(), |s| Surface::Spline(Arc::new(s)));
+        }
         let same = arg(&r, 3)?.truth().unwrap_or(true);
         let inward = matches!(surface, Surface::Torus { major, .. } if major < ZERO);
         let mut loops = self.rings(all)?;

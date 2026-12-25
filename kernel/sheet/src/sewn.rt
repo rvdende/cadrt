@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::cheb::Rule;
+use numeric::cheb::within;
 use numeric::{HALF, INFINITY, Real, Tol};
 use crate::invalid;
 use brep::{Body, Edge, Made, Parts, Refusal, Use};
@@ -81,7 +81,7 @@ fn same(e: &Edge, ends: [usize; 2], o: &Edge, tol: Tol) -> Option<bool> {
     }
     let onto = |t: Real| o.curve.nearest(e.curve.point(t), o.range[0], o.range[1]);
     let off = |t: Real| o.curve.point(onto(t)).dist(e.curve.point(t));
-    if !Rule::new().within(e.range, [-INFINITY, tol.merge], tol.fit, &off) {
+    if !within(e.range, [-INFINITY, tol.merge], tol.fit, &off) {
         return None;
     }
     let t = HALF * (e.range[0] + e.range[1]);

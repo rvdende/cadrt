@@ -103,7 +103,7 @@ fn capsule_open_at_its_dome() {
         let both = engine::join(&[&rod, &make::ball(&f.at(f.point(ZERO, ZERO, high)), r).unwrap()]).unwrap();
         let bullet = engine::cut(&both, &[&make::block(&f.at(f.point(-r, -r, -r * 2.0)), [r * 2.0, r * 2.0, r * 2.0]).unwrap()]).unwrap();
         let top = brep::Look::new(&bullet).face_at(f.point(ZERO, ZERO, high + r)).unwrap().0;
-        let dome: Vec<usize> = (0..bullet.faces().len()).filter(|&i| bullet.faces()[i].surface.same(&bullet.faces()[top].surface, f.point(ZERO, ZERO, high + r), high + r * 2.0, bullet.tol().merge) == Some(true)).collect();
+        let dome: Vec<usize> = (0..bullet.faces().len()).filter(|&i| bullet.faces()[i].surface.same(&bullet.faces()[top].surface, &|| f.point(ZERO, ZERO, high + r), high + r * 2.0, bullet.tol().merge) == Some(true)).collect();
         let wide = r - t;
         let up = (r * r - wide * wide).sqrt();
         let cap = (r - up).powi(2) * (r * 2.0 + up) / 3.0;

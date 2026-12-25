@@ -4,15 +4,28 @@
 
 use numeric::{cheb::{self, Seen}, tol::noise, Elementary, EPSILON, HALF, ONE, Real, Tol, ZERO};
 use geom::{v2, Bounds, Frame, Twist, V2, V3};
-use shape::{Curve, Pole, Surface};
+use shape::{Curve, Foot, Patch, Pole, Sheet, Surface};
 use std::cell::Cell;
 
 #[derive(Drop)]
 pub enum Field<'a> {
-    Surface(&'a Surface, Cell<Option<(V2, [Real; 2])>>),
-    Wall { curve: &'a Curve, range: [Real; 2], on: &'a Surface },
+    Surface(&'a Surface, Cell<Option<Known>>),
+    Wall { curve: &'a Curve, range: [Real; 2], on: &'a Surface, tips: [Option<(V3, V3)>; 2], close: Real },
     Slip { on: &'a Surface, near: Box<Field<'a>>, way: Twist, rate: Real },
     Level { on: &'a Frame, f: &'a dyn Fn(V2) -> (Real, V2), off: &'a dyn Fn(V2) -> Real },
+}
+
+#[derive(Clone, Copy)]
+pub struct Known {
+    q: V2,
+    at: Option<Patch>,
+    past: [Real; 2],
+}
+
+impl Known {
+    fn foot(&self, on: &Sheet) -> Foot {
+        (self.q, self.at.unwrap_or_else(|| on.jet(self.q, 2)))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -38,10 +51,22 @@ impl Form {
 }
 
 impl<'a> Field<'a> {
+    pub fn wall(curve: &'a Curve, range: [Real; 2], on: &'a Surface, close: Real) -> Field<'a> {
+        let tip = |t: Real| {
+            let x = curve.point(t);
+            let (way, v, _) = on.singular(x, close).into_iter().flatten().next()?;
+            let (d, mid) = (curve.tangent(t), curve.point(HALF * (range[0] + range[1])));
+            let inward = if t == range[0] { d } else { -d };
+            let q = on.invert(x + inward * x.dist(mid), None);
+            Some((x, on.normal(if way == 0 { v2(v, q.y) } else { v2(q.x, v) }).cross(d)))
+        };
+        Field::Wall { curve, range, on, tips: range.map(tip), close }
+    }
+
     pub fn again(&self) -> Field<'a> {
         match self {
             Field::Surface(s, _) => Field::of(*s),
-            Field::Wall { curve, range, on } => Field::Wall { curve: *curve, range: *range, on: *on },
+            Field::Wall { curve, range, on, tips, close } => Field::Wall { curve: *curve, range: *range, on: *on, tips: *tips, close: *close },
             Field::Slip { on, way, rate, .. } => Field::slip(*on, *way, *rate),
             Field::Level { on, f, off } => Field::Level { on: *on, f: *f, off: *off },
         }
@@ -99,7 +124,6 @@ impl Field<'_> {
                 };
                 let along = (axis - m * axis.dot(m)).unit();
                 let axes = [along, m.cross(along)];
-                // By differences, a third of the digits away, where what rounding and what the distance does are alike.
                 let step = size * EPSILON.cbrt();
                 let rate = |d: V3| {
                     let [a, b] = [step, -step].map(|k| self.foot(x + d * k).map(|f| f.2));
@@ -124,22 +148,27 @@ impl Field<'_> {
 
     pub fn foot(&self, p: V3) -> Option<(Real, V2, V3)> {
         match self {
-            Field::Surface(s @ Surface::Spline(sheet), known) => {
-                let height = |q: V2| {
-                    let n = s.normal(q);
-                    ((p - s.point(q)).dot(n), q, n)
+            Field::Surface(Surface::Spline(sheet), known) => {
+                let height = |(q, j): Foot| {
+                    let (d, n) = (p - j.p, sheet.upright(q, &j));
+                    let h = d.dot(n);
+                    if (d - n * h).norm() <= sheet.close() { Some((h, q, n)) } else { None }
                 };
-                let held = |q: &V2| [(0, q.x), (1, q.y)].iter().all(|&(way, x)| x >= sheet.range(way)[0] && x <= sheet.range(way)[1]);
-                let guess = known.get().and_then(|k| sheet.beyond(p, k.0)).filter(held).map(height);
-                let (near, gap) = guess.map_or_else(|| sheet.nearest(p), |g| sheet.nearer(p, (g.1, g.0.abs())));
-                if let Some(g) = guess.filter(|g| g.0.abs() - gap <= sheet.close()) {
-                    known.set(Some((g.1, [ZERO; 2])));
-                    return Some(g);
+                let held = |q: V2| [(0, q.x), (1, q.y)].iter().all(|&(way, x)| x >= sheet.range(way)[0] && x <= sheet.range(way)[1]);
+                let last = known.get().map(|k| k.foot(sheet));
+                let free = last.and_then(|f| sheet.beyond(p, f));
+                let guess = free.filter(|f| held(f.0)).and_then(|f| height(f).map(|h| (f, h)));
+                let beside = || free.map(|f| sheet.into_range(f.0)).map(|q| (q, sheet.jet(q, 2))).or(last).map(|f| sheet.settle(p, f));
+                let (near, gap) = sheet.nearer(p, guess.map_or_else(beside, |(f, h)| Some((f, h.0.abs()))));
+                if let Some((f, h)) = guess.filter(|g| g.1 .0.abs() - gap <= sheet.close()) {
+                    known.set(Some(Known { q: f.0, at: Some(f.1), past: [ZERO; 2] }));
+                    return Some(h);
                 }
-                let foot = sheet.beyond(p, near).or(if gap <= sheet.close() { Some(near) } else { None });
-                let past = if foot.is_some_and(|q| held(&q)) { [ZERO; 2] } else { sheet.past(p, near) };
-                known.set(Some((foot.unwrap_or(near), past)));
-                foot.map(height)
+                let foot = sheet.beyond(p, near).or_else(|| if gap <= sheet.close() { Some(near) } else { None });
+                let past = if foot.is_some_and(|f| held(f.0)) { [ZERO; 2] } else { sheet.past(p, near.0) };
+                let (q, at) = foot.unwrap_or(near);
+                known.set(Some(Known { q, at: Some(at), past }));
+                foot.and_then(height)
             }
             Field::Surface(s, _) => {
                 let q = s.invert(p, None);
@@ -157,13 +186,22 @@ impl Field<'_> {
                 let slope = on.vector(d.x, d.y, 1.0);
                 Some(((y + x.z) / slope.norm(), v2(x.x, x.y), slope.unit()))
             }
-            Field::Wall { curve, range, on } => {
+            Field::Wall { curve, range, on, tips, close } => {
                 let t = curve.nearest(p, range[0], range[1]);
                 let x = curve.point(t);
                 let q = on.invert(x, None);
-                let n = on.normal(q).cross(curve.tangent(t));
+                let tip = tips.iter().flatten().find(|e| e.0.dist(x) <= *close);
+                let n = tip.map_or_else(|| on.normal(q).cross(curve.tangent(t)), |e| e.1);
                 Some(((p - x).dot(n), q, n))
             }
+        }
+    }
+
+    pub fn follow(&self, q: V2) {
+        match self {
+            Field::Surface(Surface::Spline(_), known) => known.set(Some(Known { q, at: None, past: [ZERO; 2] })),
+            Field::Slip { near, .. } => near.follow(q),
+            _ => {}
         }
     }
 
@@ -171,7 +209,7 @@ impl Field<'_> {
         let value = self.gap(p);
         match self {
             Field::Surface(Surface::Spline(s), known) => {
-                known.get().map_or(cheb::smooth(value), |(q, past)| Seen { value, cell: s.stretch(q), past })
+                known.get().map_or(cheb::smooth(value), |k| Seen { value, cell: s.stretch(k.q), past: k.past })
             }
             Field::Slip { near, .. } => Seen { value, ..near.seen(p) },
             _ => cheb::smooth(value),
@@ -197,7 +235,7 @@ impl Field<'_> {
     pub fn footing(&self, p: V3) -> (Real, V2, V3) {
         self.foot(p).unwrap_or_else(|| {
             let Field::Surface(s @ Surface::Spline(sheet), known) = self else { return (ZERO / ZERO, v2(0.0, 0.0), V3::ZERO) };
-            let q = known.get().map_or_else(|| sheet.nearest(p).0, |k| k.0);
+            let q = known.get().map_or_else(|| sheet.nearest(p).0, |k| k.q);
             let n = s.normal(q);
             ((p - s.point(q)).dot(n), q, n)
         })
@@ -210,8 +248,8 @@ impl Field<'_> {
     pub fn off(&self, p: V3) -> Real {
         match self {
             Field::Surface(Surface::Spline(sheet), known) => {
-                let (q, d) = sheet.nearest(p);
-                known.set(Some((q, [ZERO; 2])));
+                let ((q, at), d) = sheet.nearer(p, None);
+                known.set(Some(Known { q, at: Some(at), past: [ZERO; 2] }));
                 d
             }
             Field::Surface(s, _) => s.off(p, None),

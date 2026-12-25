@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use numeric::{HALF, ONE, Real, TWO, ZERO};
+use crate::basis::span;
+use crate::curve::project;
+use crate::{BCurve, BSurface, H, Jet, Patch};
+use std::cell::OnceCell;
+
+#[derive(Drop)]
+pub struct Spans {
+    across: usize,
+    all: Vec<OnceCell<Vec<H>>>,
+}
+
+impl Spans {
+    pub fn curve(c: &BCurve) -> Spans {
+        Spans::sized(1, c.points.len() - c.degree)
+    }
+
+    pub fn surface(s: &BSurface) -> Spans {
+        let [n, m] = [0, 1].map(|way| s.size[way] - s.degree[way]);
+        Spans::sized(n, m)
+    }
+
+    fn sized(n: usize, m: usize) -> Spans {
+        Spans { across: m, all: (0..n * m).map(|_| OnceCell::new()).collect() }
+    }
+
+    pub fn jet(&self, c: &BCurve, x: Real, order: usize) -> Jet {
+        let (k, t, rate) = place(&c.knots, c.degree, x);
+        let line = self.all[k].get_or_init(|| written(&functions(&c.knots, c.degree, k + c.degree), &|i| c.points[k + i]));
+        let mut h = match order {
+            0 => whole(row::<1>(line, t)),
+            1 => whole(row::<2>(line, t)),
+            2 => whole(row::<3>(line, t)),
+            _ => row::<4>(line, t),
+        };
+        let mut by = ONE;
+        for (l, r) in h.iter_mut().enumerate().skip(1) {
+            by = by * rate * [ONE, ONE, TWO, Real::new(3.0)][l];
+            *r = r.map(|x| x * by);
+        }
+        project(&h, order)
+    }
+
+    pub fn patch(&self, s: &BSurface, u: Real, v: Real, order: usize) -> Patch {
+        let ([p, q], m) = (s.degree, s.size[1]);
+        let (a, x, du) = place(&s.knots[0], p, u);
+        let (b, y, dv) = place(&s.knots[1], q, v);
+        let cell = self.all[a * self.across + b].get_or_init(|| {
+            let [f, g] = [functions(&s.knots[0], p, a + p), functions(&s.knots[1], q, b + q)];
+            let lines: Vec<Vec<H>> = (0..p + 1).map(|i| written(&g, &|j| s.points[(a + i) * m + b + j])).collect();
+            let columns: Vec<Vec<H>> = (0..q + 1).map(|j| written(&f, &|i| lines[i][j])).collect();
+            (0..p + 1).flat_map(|i| columns.iter().map(move |c| c[i])).collect()
+        });
+        let mut h = match order {
+            0 => sums::<1>(cell, q + 1, x, y),
+            1 => sums::<2>(cell, q + 1, x, y),
+            _ => sums::<3>(cell, q + 1, x, y),
+        };
+        let [along, across] = [du, dv].map(|d| [ONE, d, d * d * TWO]);
+        for k in 0..3 {
+            for l in 0..3 - k {
+                let by = along[k] * across[l];
+                h[k][l] = h[k][l].map(|x| x * by);
+            }
+        }
+        Patch::of(&h, order)
+    }
+}
+
+fn place(knots: &[Real], degree: usize, x: Real) -> (usize, Real, Real) {
+    let k = span(knots, degree, x);
+    let rate = ONE / (knots[k + 1] - knots[k]);
+    (k - degree, (x - knots[k]) * rate - HALF, rate)
+}
+
+fn functions(knots: &[Real], degree: usize, k: usize) -> Vec<Vec<Real>> {
+    let (a, h) = (knots[k], knots[k + 1] - knots[k]);
+    let near = &knots[k + 1 - degree..k + 1 + degree];
+    let mut out = vec![vec![ZERO; degree + 1]; degree + 1];
+    out[0][0] = ONE;
+    for j in 1..degree + 1 {
+        let mut carried = vec![ZERO; degree + 1];
+        for r in 0..j {
+            let (lo, hi) = (near[degree - j + r], near[degree + r]);
+            let [down, up, rate] = [hi - a - h * HALF, a - lo + h * HALF, h].map(|x| x / (hi - lo));
+            let mut below = ZERO;
+            for (x, c) in out[r].iter_mut().zip(&mut carried) {
+                let here = *x;
+                *x = *c + down * here - rate * below;
+                *c = up * here + rate * below;
+                below = here;
+            }
+        }
+        out[j] = carried;
+    }
+    out
+}
+
+fn written(functions: &[Vec<Real>], points: &impl Fn(usize) -> H) -> Vec<H> {
+    let mut out = vec![[ZERO; 4]; functions.len()];
+    for (i, f) in functions.iter().enumerate() {
+        let p = points(i);
+        for (sum, &c) in out.iter_mut().zip(f) {
+            for d in 0..4 {
+                sum[d] += c * p[d];
+            }
+        }
+    }
+    out
+}
+
+fn step(a: &mut H, x: Real, b: &H) {
+    for d in 0..4 {
+        a[d] = a[d] * x + b[d];
+    }
+}
+
+fn row<const L: usize>(line: &[H], y: Real) -> [H; L] {
+    let last = line.len() - 1;
+    let mut r = [[ZERO; 4]; L];
+    r[0] = line[last];
+    for c in line[..last].iter().rev() {
+        for l in (1..L).rev() {
+            let below = r[l - 1];
+            step(&mut r[l], y, &below);
+        }
+        step(&mut r[0], y, c);
+    }
+    r
+}
+
+fn whole<const L: usize>(r: [H; L]) -> [H; 4] {
+    let mut out = [[ZERO; 4]; 4];
+    out[..L].copy_from_slice(&r);
+    out
+}
+
+fn sums<const L: usize>(cell: &[H], across: usize, x: Real, y: Real) -> [[H; 3]; 3] {
+    let mut h = [[[ZERO; 4]; 3]; 3];
+    for line in cell.rchunks_exact(across) {
+        let r = row::<L>(line, y);
+        for l in 0..L {
+            for k in (1..L - l).rev() {
+                let below = h[k - 1][l];
+                step(&mut h[k][l], x, &below);
+            }
+            step(&mut h[0][l], x, &r[l]);
+        }
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lift;
+    use geom::v3;
+    use numeric::{Elementary, real};
+
+    fn knots(n: usize, degree: usize, slack: Real) -> Vec<Real> {
+        let inner = |i: usize| real::<usize>(i) + (real::<usize>(i) * 1.7).sin() * slack;
+        (0..n + degree + 1).map(|i| inner(i.max(degree).min(n) - degree)).collect()
+    }
+
+    fn point(i: usize, j: usize, bend: Real) -> H {
+        let (x, y) = (real::<usize>(i), real::<usize>(j));
+        lift(v3(x + (y * 0.8).sin(), y - (x * 1.3).cos(), (x * 0.7).sin() + (y * 1.1).cos()), ONE + (x * 2.1 + y).sin() * bend)
+    }
+
+    #[test]
+    fn as_the_recursion_has_it() {
+        for degree in 1..9 {
+            for bend in [ZERO, HALF * HALF] {
+                let n = degree + 4;
+                let c = BCurve::new(degree, knots(n, degree, HALF * HALF), (0..n).map(|i| point(i, 0, bend)).collect()).unwrap();
+                let points = (0..n * n).map(|i| point(i / n, i % n, bend)).collect();
+                let s = BSurface::new([degree; 2], [ZERO, HALF * HALF].map(|x| knots(n, degree, x)), points).unwrap();
+                let (along, over) = (Spans::curve(&c), Spans::surface(&s));
+                for i in 0..200 {
+                    let [x, y] = [37, 91].map(|k| real::<usize>(i * k % 199) / 199.0 * 4.4 - 0.2);
+                    let (a, b) = (c.jet(x, 3), along.jet(&c, x, 3));
+                    let (f, g) = (s.patch(x, y, 2), over.patch(&s, x, y, 2));
+                    let mut size = Real::new(1e-13);
+                    for k in 0..4 {
+                        assert!(a[k].dist(b[k]) < size * (ONE + a[k].norm()), "{degree} {x} {k}");
+                        size = size * 30.0;
+                    }
+                    let parts = [(f.p, g.p, 0), (f.u, g.u, 1), (f.v, g.v, 1), (f.uu, g.uu, 2), (f.uv, g.uv, 2), (f.vv, g.vv, 2)];
+                    for (a, b, k) in parts {
+                        assert!(a.dist(b) < Real::new(1e-13) * Real::new(30.0).powi(k) * (ONE + a.norm()), "{degree} {x} {y} {k}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lower_orders_are_parts_of_the_higher() {
+        let n = 7;
+        let s = BSurface::new([3, 2], [knots(n, 3, ZERO), knots(n, 2, ZERO)], (0..n * n).map(|i| point(i / n, i % n, HALF)).collect()).unwrap();
+        let over = Spans::surface(&s);
+        for i in 0..60 {
+            let (u, v) = (real::<usize>(i) * 0.06, real::<usize>(i * 7 % 60) * 0.08);
+            let all = [0, 1, 2].map(|order| over.patch(&s, u, v, order));
+            assert!(all[0].p == all[2].p && all[1].p == all[2].p && all[1].u == all[2].u && all[1].v == all[2].v);
+        }
+    }
+}

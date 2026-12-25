@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::cheb::Rule;
+use numeric::cheb::{extent, within};
 use numeric::{Elementary, INFINITY, ONE, PART, Real, TWO, ZERO};
 use brep::Path;
 use geom::{Affine, Bounds, Frame, Twist, V3};
@@ -120,7 +120,6 @@ impl Drive {
     /// The time in parts, in each of which the body turns by no more than a sixth of a turn to either side of how it
     /// stands halfway: what it sweeps in one cannot come round to meet itself.
     pub fn spells(&self) -> Vec<[Real; 2]> {
-        let rule = Rule::new();
         let mut todo: Vec<[Real; 2]> = self.breaks().windows(2).rev().map(|w| [w[0], w[1]]).collect();
         let mut out = Vec::new();
         while let Some([a, b]) = todo.pop() {
@@ -130,7 +129,7 @@ impl Drive {
                 let k = self.at(t)[0];
                 k.x.dot(m.x) + k.y.dot(m.y) + k.z.dot(m.z)
             };
-            if b - a > PART && !rule.within([a, b], [TWO, INFINITY], PART, &alike) {
+            if b - a > PART && !within([a, b], [TWO, INFINITY], PART, &alike) {
                 todo.extend([[mid, b], [a, mid]]);
             } else {
                 out.push([a, b]);
@@ -140,11 +139,10 @@ impl Drive {
     }
 
     pub fn room(&self, b: &Bounds) -> Bounds {
-        let rule = Rule::new();
         let tol = Tol::of(b.diagonal(), b.reach());
         self.spells().iter().fold(Bounds::EMPTY, |all, w| {
             let corners = b.corners();
-            let extent = |p: V3, k: usize| rule.extent(*w, tol.fit, &|t| self.at(t)[0].point(p).array()[k]);
+            let extent = |p: V3, k: usize| extent(*w, tol.fit, &|t| self.at(t)[0].point(p).array()[k]);
             corners.iter().fold(all, |all, &p| {
                 let [x, y, z] = [extent(p, 0), extent(p, 1), extent(p, 2)];
                 all.join(&Bounds { lo: geom::v3(x[0], y[0], z[0]), hi: geom::v3(x[1], y[1], z[1]) })

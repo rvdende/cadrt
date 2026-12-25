@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::engine::{holds, made, skew};
+use brep::{Body, Made, Parts, Refusal, Use};
+use engine::cut;
+use geom::{v3, Frame};
+use make::cylinder;
+use measure::mass;
+use numeric::{real, Real, HALF, ONE, PI, ZERO};
+use nurbs::{lift, BCurve, BSurface};
+use shape::{Curve, Surface, TURN};
+
+fn drop() -> BCurve {
+    BCurve::bezier([(0.0, 0.0), (3.0, -2.0), (3.0, 2.0), (0.0, 0.0)].map(|(x, y)| lift(v3(Real::new(x), Real::new(y), ZERO), ONE)).to_vec())
+}
+
+fn polyline(at: &[(f64, f64)]) -> BCurve {
+    let n = at.len();
+    let knots = [0].into_iter().chain(0..n).chain([n - 1]).map(|k| real(k)).collect();
+    BCurve { degree: 1, knots, points: at.iter().map(|&(x, y)| lift(v3(Real::new(x), Real::new(y), ZERO), ONE)).collect() }
+}
+
+fn put(c: &BCurve, f: &Frame, z: Real) -> BCurve {
+    let to = |h: &nurbs::H| {
+        let p = nurbs::drop(*h);
+        lift(f.point(p.x, p.y, z), h[3])
+    };
+    BCurve { points: c.points.iter().map(to).collect(), ..c.clone() }
+}
+
+fn bar(c: &BCurve, f: &Frame, tall: Real, seam: bool) -> Parts {
+    let mut p = Parts::new();
+    let u = |edge: usize, along: bool| Use { edge, along };
+    let rims = [ZERO, tall].map(|z| put(c, f, z));
+    let ends = rims.each_ref().map(|r| p.vertex(r.start()));
+    let [low, high] = [0, 1].map(|k| p.edge(Curve::spline(rims[k].clone()), c.range(), [ends[k]; 2]));
+    let points = rims[0].points.iter().zip(&rims[1].points).flat_map(|(a, b)| [*a, *b]).collect();
+    let side = BSurface { degree: [c.degree, 1], knots: [c.knots.clone(), vec![ZERO, ZERO, ONE, ONE]], size: [c.points.len(), 2], points };
+    p.face(Surface::Plane(*f), true, vec![vec![u(low, false)]]);
+    p.face(Surface::Plane(f.at(f.point(ZERO, ZERO, tall))), false, vec![vec![u(high, true)]]);
+    let loops = if seam {
+        let (line, range) = Curve::segment(rims[0].start(), rims[1].start());
+        let up = p.edge(line, range, ends);
+        vec![vec![u(low, true), u(up, true), u(high, false), u(up, false)]]
+    } else {
+        vec![vec![u(low, true)], vec![u(high, false)]]
+    };
+    p.face(Surface::spline(side), false, loops);
+    p
+}
+
+fn ring(c: &BCurve, f: &Frame, far: Real, seam: bool) -> Parts {
+    let mut p = Parts::new();
+    let flat = Frame { o: f.point(far, ZERO, ZERO), x: f.x, y: f.z, z: -f.y };
+    let turned = Surface::spline(shape::revolved(&put(c, &flat, ZERO), f, ZERO, TURN));
+    let mut loops = Vec::new();
+    if seam {
+        let from = f.local(put(c, &flat, ZERO).start());
+        let v = p.vertex(f.point(from.x, ZERO, from.z));
+        let e = p.edge(Curve::Circle { f: f.at(f.point(ZERO, ZERO, from.z)), r: from.x }, [ZERO, TURN], [v, v]);
+        loops = vec![vec![Use { edge: e, along: true }], vec![Use { edge: e, along: false }]];
+    }
+    p.face(turned, false, loops);
+    p
+}
+
+fn frame(f: &Frame) -> Parts {
+    let mut p = Parts::new();
+    let round = [(-ONE, -ONE), (ONE, -ONE), (ONE, ONE), (-ONE, ONE), (-ONE, -ONE)];
+    let own = [(1.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 0.0)].map(|(s, z)| (Real::new(s), Real::new(z)));
+    let points = round.into_iter().flat_map(|(x, y)| own.map(|(s, z)| lift(f.point(x * s, y * s, z), ONE))).collect();
+    let knots = polyline(&[(0.0, 0.0); 5]).knots;
+    p.face(Surface::spline(BSurface { degree: [1, 1], knots: [knots.clone(), knots], size: [5, 5], points }), false, Vec::new());
+    p
+}
+
+fn through(p: Parts) -> Made<Body> {
+    let text = step::write(&p.body().ok().unwrap(), "part").ok().unwrap();
+    step::read(&text)
+}
+
+fn all(volume: Real, faces: usize, p: Parts) -> Body {
+    let b = made(through(p));
+    let got = mass(&b).volume;
+    assert!((got - volume).abs() <= volume * 1e-11, "volume {got} not {volume}");
+    assert_eq!(b.faces().len(), faces);
+    b
+}
+
+#[test]
+fn sides_that_close_with_a_corner() {
+    let later = drop().between(HALF, ONE).then(&drop().between(ZERO, HALF));
+    let square = polyline(&[(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0), (0.0, 0.0)]);
+    let tall = Real::new(3.0);
+    for f in [Frame::WORLD, skew()] {
+        for (c, area, leaves) in [(drop(), 1.8, 2), (later.clone(), 1.8, 2), (square.clone(), 2.0, 4)] {
+            for seam in [true, false] {
+                let b = all(tall * Real::new(area), 2 + leaves, bar(&c, &f, tall, seam));
+                let around = made(cylinder(&f.at(f.point(ZERO, ZERO, ONE)), Real::new(8.0), Real::new(5.0)));
+                holds(cut(&b, &[&around]), Real::new(area));
+            }
+        }
+    }
+}
+
+#[test]
+fn rings_that_close_with_corners() {
+    let square = polyline(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]);
+    for f in [Frame::WORLD, skew()] {
+        let far = Real::new(3.0);
+        for seam in [true, false] {
+            all(Real::new(48.470286655385365), 2, ring(&drop(), &f, far, seam));
+            all(PI * 7.0, 4, ring(&square, &f, far, seam));
+        }
+        all(Real::new(12.0), 16, frame(&f));
+    }
+}
+
+#[test]
+fn an_outline_that_does_not_close_is_refused() {
+    let whole = bar(&drop(), &Frame::WORLD, ONE, false);
+    let mut p = whole.clone();
+    let Surface::Spline(side) = &whole.faces[2].surface else { panic!() };
+    p.faces[2].surface = Surface::spline(side.s.between([ZERO, Real::new(0.75)], [ZERO, ONE]));
+    assert!(matches!(through(p), Err(Refusal::Invalid(_))));
+}

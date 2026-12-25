@@ -15,7 +15,7 @@ fn check(b: &Body, sag: f64) -> usize {
     let mut count = 0;
     for (f, s) in d.skins.iter().enumerate() {
         let r = b.region(f);
-        let on = &r.chart.surface;
+        let on = &r.chart().surface;
         count += s.triangles.len();
         for t in &s.triangles {
             let [p, q, x] = t.map(|k| s.places[k]);

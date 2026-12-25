@@ -4,7 +4,8 @@
 
 use crate::section::{cut, inside, spans, tips, Arc, Sections};
 use crate::shared::Shared;
-use crate::trace::{End, Jet, Pair};
+use crate::trace::{Jet, Pair};
+use crate::walk::{End, Walk};
 use crate::{hits, Field, Search};
 use brep::{Path, Region};
 use geom::{v2, Bounds, Frame, V2, V3};
@@ -37,9 +38,10 @@ impl<'a> Net<'a> {
         let walls = rims.iter().chain(self.both).map(|p| (p, p.bounds().grow(s.tol.merge))).collect();
         let pair = Pair::with(&self.a.surface, self.to.again(), self.within, s);
         let (rails, crossed) = self.both.iter().partition(|p| pair.touch(p));
-        let mut work = Work { net: &self, pair, walls, rails, passed: Vec::new(), todo: Vec::new(), points, out: Sections::default(), s };
+        let mut work = Work { net: &self, pair, walls, rails, passed: Vec::new(), forked: Vec::new(), todo: Vec::new(), points, out: Sections::default(), s };
         work.borders(&rims);
         work.passes(crossed);
+        work.forks();
         let seeds = work.seeds(&shared);
         for i in 0..work.points.len() {
             work.open(i);
@@ -60,6 +62,7 @@ struct Work<'a, 'p> {
     walls: Vec<(&'a Path, Bounds)>,
     rails: Vec<&'a Path>,
     passed: Vec<(usize, V3)>,
+    forked: Vec<usize>,
     todo: Vec<(usize, Jet)>,
     points: &'p mut Vec<V3>,
     out: Sections,
@@ -81,7 +84,7 @@ impl Work<'_, '_> {
     fn met(&self, c: &Curve, range: [Real; 2], walls: &[(&Path, Bounds)]) -> Vec<Real> {
         let mut out: Vec<Real> = Vec::new();
         for (p, b) in walls {
-            let wall = Field::Wall { curve: &p.curve, range: p.range, on: &self.net.a.surface };
+            let wall = Field::wall(&p.curve, p.range, &self.net.a.surface, self.s.tol.merge);
             let on = |t: &Real| wall.off(c.point(*t)) <= self.s.tol.merge && self.near(c.point(*t));
             out.extend(hits(c, range, &wall, b, self.s).at.into_iter().filter(on));
         }
@@ -112,6 +115,13 @@ impl Work<'_, '_> {
                 let at = known.unwrap_or_else(|| self.number(x));
                 self.passed.push((at, way));
             }
+        }
+    }
+
+    fn forks(&mut self) {
+        for x in self.rails.iter().flat_map(|p| self.pair.forks(p)).filter(|&x| self.near(x)).collect::<Vec<V3>>() {
+            let i = self.number(x);
+            self.forked.push(i);
         }
     }
 
@@ -186,26 +196,24 @@ impl Work<'_, '_> {
 
     fn leaving(&self, i: usize) -> Vec<Jet> {
         let p = self.points[i];
-        match self.net.onward.unwrap_or(&[]).iter().find(|t| self.s.same(t.0, p)) {
-            Some(&(x, way)) => self.pair.limit(x, way, self.pair.aside()).into_iter().collect(),
-            None if self.on_rail(p) => Vec::new(),
-            None => {
-                let across = self.passed.iter().find(|x| x.0 == i).map_or(Vec::new(), |x| self.pair.across(p, x.1));
-                let mut ways = if across.is_empty() { self.pair.leaving(p) } else { across };
-                ways.retain(|j| self.new(j));
-                ways
-            }
+        if let Some(&(x, way)) = self.net.onward.unwrap_or(&[]).iter().find(|t| self.s.same(t.0, p)) {
+            return self.pair.limit(x, way, self.pair.aside()).into_iter().collect();
         }
+        if !self.forked.contains(&i) && self.on_rail(p) {
+            return Vec::new();
+        }
+        let across = self.passed.iter().find(|x| x.0 == i).map_or(Vec::new(), |x| self.pair.across(p, x.1));
+        let mut ways = if across.is_empty() { self.pair.leaving(p) } else { across };
+        ways.retain(|j| self.new(j));
+        ways
     }
 
     fn bridge(&self, x: V3, p: V3) -> Option<Traced> {
         let on = &self.net.a.surface;
         let cross = Surface::Plane(Frame::on(x, (p - x).cross(on.normal(on.invert(x, None)))));
         let over = Pair::new(on, &cross, self.net.within, self.s);
-        match over.follow(&over.jet(x, p - x)?, Some(0), &[x, p], &|_| true) {
-            Ok((at, jets, End::At(1))) => Some(over.curve(&at, &jets)),
-            _ => None,
-        }
+        let trails = Walk::new(&over, &over.jet(x, p - x)?, Some(0), &[x, p], &|_| true).go().ok()?;
+        if let [trail] = &trails[..] { Some(trail).filter(|t| t.end == End::At(1)).map(|t| over.curve(t)) } else { None }
     }
 
     fn open(&mut self, i: usize) {
@@ -252,7 +260,7 @@ impl Work<'_, '_> {
             if !inside(self.net.a, x, s) || !self.net.b.map_or(true, |b| inside(b, x, s)) || seen.iter().any(on) {
                 continue;
             }
-            let Some(&j) = self.pair.leaving(x).first() else { continue };
+            let Some(j) = self.pair.leaving(x).into_iter().find(|j| j.unsure < HALF * self.pair.size) else { continue };
             self.todo.push((self.points.len(), j));
             self.points.push(x);
             return true;
@@ -271,54 +279,60 @@ impl Work<'_, '_> {
                 break;
             }
             let (i, j) = self.todo.remove(0);
-            let found = self.pair.follow(&j, Some(i), self.points, &|x| self.near(x));
-            let round = matches!(&found, Ok((_, _, End::At(k))) if *k == i);
+            let found = Walk::new(&self.pair, &j, Some(i), self.points, &|x| self.near(x)).go();
+            let round = matches!(&found, Ok(trails) if trails.last().is_some_and(|t| t.end == End::At(i)));
             if fresh && !round {
                 self.points.pop();
             }
-            let (at, jets, end) = match found {
+            let trails = match found {
                 Ok(x) => x,
                 Err(x) => {
                     stuck.push((i, x));
                     continue;
                 }
             };
-            let to = match end {
-                End::At(k) => Some(k),
-                End::Through(x) => {
-                    let new = self.points.len();
-                    let k = self.number(x);
-                    if k == new {
-                        self.open(k);
+            let (mut from, kept) = (i, !fresh || round);
+            for trail in &trails {
+                let to = match trail.end {
+                    End::At(k) => Some(k),
+                    End::Turned(x) if kept => Some(self.number(x)),
+                    End::Through(x) => {
+                        let new = self.points.len();
+                        let k = self.number(x);
+                        if k == new {
+                            self.open(k);
+                        }
+                        Some(k)
                     }
-                    Some(k)
+                    _ => None,
+                };
+                let i = from;
+                from = to.unwrap_or(i);
+                if !kept || trail.jets.len() == 1 {
+                    continue;
                 }
-                _ => None,
-            };
-            if fresh && !round || jets.len() == 1 {
-                continue;
-            }
-            let last = jets[jets.len() - 1];
-            let (curve, range, along) = self.pair.curve(&at, &jets);
-            if let Some(k) = to {
-                let back = self.todo.iter().enumerate().filter(|(_, w)| w.0 == k).map(|(n, w)| (n, -w.1.t.dot(last.t))).filter(|w| w.1 > 0.0);
-                if let Some((n, _)) = back.max_by(|a, b| a.1.total_cmp(&b.1)) {
-                    self.todo.remove(n);
-                }
-                self.parted(&curve, range, range.into_iter().zip(if along { [i, k] } else { [k, i] }).collect());
-                seen.push((curve, range));
-            } else if let End::Beside(k) = end {
-                if s.same(last.x, self.points[k]) {
-                    self.lay((curve, range, along), [i, k]);
+                let last = trail.jets[trail.jets.len() - 1];
+                let (curve, range, along) = self.pair.curve(trail);
+                if let Some(k) = to {
+                    let back = self.todo.iter().enumerate().filter(|(_, w)| w.0 == k && w.1.t.dot(last.t) < 0.0).map(|(n, w)| (n, self.pair.unlike(&w.1, &last)));
+                    if let Some((n, _)) = back.min_by(|a, b| a.1.total_cmp(&b.1)) {
+                        self.todo.remove(n);
+                    }
+                    self.parted(&curve, range, range.into_iter().zip(if along { [i, k] } else { [k, i] }).collect());
+                    seen.push((curve, range));
+                } else if let End::Beside(k) = trail.end {
+                    if s.same(last.x, self.points[k]) {
+                        self.lay((curve, range, along), [i, k]);
+                    } else {
+                        let m = self.number(last.x);
+                        let Some(rest) = self.bridge(last.x, self.points[k]) else { continue };
+                        self.lay((curve, range, along), [i, m]);
+                        self.lay(rest, [m, k]);
+                    }
+                    arrived.push(k);
                 } else {
-                    let m = self.number(last.x);
-                    let Some(rest) = self.bridge(last.x, self.points[k]) else { continue };
-                    self.lay((curve, range, along), [i, m]);
-                    self.lay(rest, [m, k]);
+                    self.parted(&curve, range, vec![(if along { range[0] } else { range[1] }, i)]);
                 }
-                arrived.push(k);
-            } else {
-                self.parted(&curve, range, vec![(if along { range[0] } else { range[1] }, i)]);
             }
         }
         for (i, x) in stuck {
@@ -368,7 +382,7 @@ fn starts(a: &Region, field: &Field, within: &Bounds, shared: &Shared, s: &Searc
     let point = |q: V2| a.surface.point(q);
     let gap = |u: Real, v: Real| field.seen(point(v2(u, v)));
     let mut out: Vec<V3> =
-        turns(&s.rule, &rects, s.tol.merge, s.tol.fit, &skip, &gap).into_iter().map(|q| point(v2(q[0], q[1]))).collect();
+        turns(&rects, s.tol.merge, s.tol.fit, &skip, &gap).into_iter().map(|q| point(v2(q[0], q[1]))).collect();
     let periods = a.surface.periods();
     for way in 0..2 {
         let range = [u, v][way];

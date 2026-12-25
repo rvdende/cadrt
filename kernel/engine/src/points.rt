@@ -2,53 +2,40 @@
 
 #![dialect(Rust)]
 
-use numeric::{Real, whole};
-use geom::V3;
-use std::collections::HashMap;
+use numeric::{Elementary, ONE, Real, real, whole};
+use geom::{v3, V3};
+use std::collections::BTreeSet;
 
 #[derive(Drop)]
 pub struct Points {
     pub all: Vec<V3>,
     merge: Real,
-    grid: HashMap<[i64; 3], Vec<usize>>,
+    way: V3,
+    along: BTreeSet<(i64, usize)>,
 }
 
 impl Points {
     pub fn new(merge: Real) -> Points {
-        Points { all: Vec::new(), merge, grid: HashMap::new() }
+        let way = v3(ONE, real::<i32>(2).sqrt(), real::<i32>(3).sqrt()).unit();
+        Points { all: Vec::new(), merge, way, along: BTreeSet::new() }
     }
 
-    fn cube(&self, p: V3) -> [i64; 3] {
-        p.array().map(|x| whole((x / self.merge).floor()))
+    fn step(&self, p: V3) -> i64 {
+        whole((p.dot(self.way) / self.merge).floor())
     }
 
     pub fn find(&self, p: V3) -> Option<usize> {
-        let [a, b, c] = self.cube(p);
-        let mut best: Option<(Real, usize)> = None;
-        for x in a - 1..a + 2 {
-            for y in b - 1..b + 2 {
-                for z in c - 1..c + 2 {
-                    let Some(near) = self.grid.get(&[x, y, z]) else { continue };
-                    for &i in near {
-                        let d = self.all[i].dist(p);
-                        if d <= self.merge && best.map_or(true, |b| d < b.0) {
-                            best = Some((d, i));
-                        }
-                    }
-                }
-            }
-        }
-        best.map(|b| b.1)
+        let at = self.step(p);
+        let near = self.along.range((at - 1, 0)..(at + 2, 0)).map(|&(_, i)| (self.all[i].dist(p), i));
+        near.filter(|x| x.0 <= self.merge).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
     }
 
     pub fn add(&mut self, p: V3) -> usize {
         if let Some(i) = self.find(p) {
             return i;
         }
-        let cube = self.cube(p);
+        self.along.insert((self.step(p), self.all.len()));
         self.all.push(p);
-        let i = self.all.len() - 1;
-        self.grid.entry(cube).or_default().push(i);
-        i
+        self.all.len() - 1
     }
 }

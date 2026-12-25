@@ -59,7 +59,7 @@ pub fn quintic_places() -> [Real; 3] {
     [HALF - aside, HALF, HALF + aside]
 }
 
-fn places<J: Clone + Drop>(breaks: &[Real], jet: &dyn Fn(Real) -> J, close: &dyn Fn(Real, &J, Real, &J) -> bool) -> (Vec<Real>, Vec<J>) {
+fn places<J: Clone + Drop>(breaks: &[Real], jet: &impl Fn(Real) -> J, close: &impl Fn(Real, &J, Real, &J) -> bool) -> (Vec<Real>, Vec<J>) {
     let whole = breaks[breaks.len() - 1] - breaks[0];
     let mut at = vec![breaks[0]];
     let mut jets = vec![jet(breaks[0])];
@@ -80,7 +80,7 @@ fn places<J: Clone + Drop>(breaks: &[Real], jet: &dyn Fn(Real) -> J, close: &dyn
     (at, jets)
 }
 
-pub fn fit(breaks: &[Real], tol: Real, f: &dyn Fn(Real) -> [H; 3]) -> BCurve {
+pub fn fit(breaks: &[Real], tol: Real, f: &impl Fn(Real) -> [H; 3]) -> BCurve {
     let close = |a: Real, ja: &[H; 3], b: Real, jb: &[H; 3]| {
         let c = hermite(&[a, b], &[*ja, *jb]);
         quintic_places().iter().all(|&t| {
@@ -92,7 +92,7 @@ pub fn fit(breaks: &[Real], tol: Real, f: &dyn Fn(Real) -> [H; 3]) -> BCurve {
     hermite(&at, &jets)
 }
 
-pub fn skin_fit(degree: usize, knots: &[Real], breaks: &[Real], tol: Real, f: &dyn Fn(Real) -> Section) -> BSurface {
+pub fn skin_fit(degree: usize, knots: &[Real], breaks: &[Real], tol: Real, f: &impl Fn(Real) -> Section) -> BSurface {
     let close = |a: Real, ja: &Section, b: Real, jb: &Section| {
         quintic_places().iter().all(|&t| {
             let x = lerp(a, b, t);
@@ -109,7 +109,7 @@ pub fn skin_fit(degree: usize, knots: &[Real], breaks: &[Real], tol: Real, f: &d
     skin(degree, knots, &at, &rows)
 }
 
-pub fn interpolate(degree: usize, knots: &[Real], f: &dyn Fn(Real) -> H) -> BCurve {
+pub fn interpolate(degree: usize, knots: &[Real], f: &impl Fn(Real) -> H) -> BCurve {
     let at = greville(knots, degree);
     let points = solve(degree, knots, &at, at.iter().map(|&x| f(x)).collect());
     BCurve { degree, knots: knots.to_vec(), points }
@@ -135,7 +135,7 @@ fn solve(degree: usize, knots: &[Real], at: &[Real], values: Vec<H>) -> Vec<H> {
     numeric::solve::banded(rows, degree, values)
 }
 
-pub fn interpolate_surface(degree: [usize; 2], knots: [Vec<Real>; 2], f: &dyn Fn(Real, Real) -> H) -> BSurface {
+pub fn interpolate_surface(degree: [usize; 2], knots: [Vec<Real>; 2], f: &impl Fn(Real, Real) -> H) -> BSurface {
     let (us, vs) = (greville(&knots[0], degree[0]), greville(&knots[1], degree[1]));
     let mut rows = Vec::with_capacity(us.len() * vs.len());
     for &u in &us {
@@ -213,7 +213,7 @@ fn misses(all: &[BCurve], row: &[H], u: Real, loose: Real) -> Vec<(V3, Real)> {
     off.iter().map(|[d, v]| (d.0 - v.0 * by, d.1 - v.1 * by)).collect()
 }
 
-fn strays(degree: usize, knots: &[Real], tol: Tol, loose: &dyn Fn(Real) -> Real, off: &dyn Fn(Real, Real) -> Vec<(V3, Real)>) -> Option<Vec<Real>> {
+fn strays(degree: usize, knots: &[Real], tol: Tol, loose: &impl Fn(Real) -> Real, off: &impl Fn(Real, Real) -> Vec<(V3, Real)>) -> Option<Vec<Real>> {
     let at = greville(knots, degree);
     let most = |off: &[(V3, Real)]| off.iter().map(|d| d.0.norm().max(d.1.abs())).fold(ZERO, Real::max);
     let beside = |u: Real| off(u, (u + loose(u)).min(at[at.len() - 1]));
@@ -243,11 +243,11 @@ fn strays(degree: usize, knots: &[Real], tol: Tol, loose: &dyn Fn(Real) -> Real,
     Some(bad.into_iter().map(|x| x.0).collect())
 }
 
-pub fn fit_values(degree: usize, knots: Vec<Real>, closed: bool, tol: Tol, loose: &dyn Fn(Real) -> Real, f: &dyn Fn(Real) -> H) -> Option<BCurve> {
+pub fn fit_values(degree: usize, knots: Vec<Real>, closed: bool, tol: Tol, loose: &impl Fn(Real) -> Real, f: &impl Fn(Real) -> H) -> Option<BCurve> {
     fit_all(degree, knots, closed, tol, loose, &|x| vec![f(x)]).map(|mut all| all.remove(0))
 }
 
-pub fn fit_all(degree: usize, mut knots: Vec<Real>, closed: bool, tol: Tol, loose: &dyn Fn(Real) -> Real, f: &dyn Fn(Real) -> Vec<H>) -> Option<Vec<BCurve>> {
+pub fn fit_all(degree: usize, mut knots: Vec<Real>, closed: bool, tol: Tol, loose: &impl Fn(Real) -> Real, f: &impl Fn(Real) -> Vec<H>) -> Option<Vec<BCurve>> {
     loop {
         let at = greville(&knots, degree);
         let rows: Vec<Vec<H>> = at.iter().map(|&u| f(u)).collect();
@@ -273,8 +273,8 @@ pub fn fit_rows(
     across: (usize, &[Real]),
     closed: bool,
     tol: Tol,
-    loose: &dyn Fn(Real) -> Real,
-    f: &dyn Fn(Real) -> Vec<H>,
+    loose: &impl Fn(Real) -> Real,
+    f: &impl Fn(Real) -> Vec<H>,
 ) -> Option<BSurface> {
     let all = fit_all(degree, knots, closed, tol, loose, f)?;
     let size = [all[0].points.len(), all.len()];
@@ -287,7 +287,7 @@ pub fn fit_surface(
     mut knots: [Vec<Real>; 2],
     closed: [bool; 2],
     tol: Real,
-    f: &dyn Fn(Real, Real) -> H,
+    f: &impl Fn(Real, Real) -> H,
 ) -> BSurface {
     loop {
         let open = interpolate_surface(degree, knots.clone(), f);

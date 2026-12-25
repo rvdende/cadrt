@@ -2,16 +2,16 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, PI, Real, ZERO};
+use numeric::{Elementary, HALF, PI, Real, Tol, ZERO};
 use std::collections::BTreeMap;
 use crate::round::{crossed, gap, Rest, Roll};
 use engine::{Arrangement, Piece};
 use geom::{Frame, V3};
 use meet::{hits, Field, Search};
-use shape::{Surface, TURN};
+use shape::{Curve, Surface, TURN};
 use skin::{Drawing, Origin};
 
-#[derive(Drop)]
+#[derive(Clone, Drop)]
 pub(crate) struct Way {
     pub piece: Piece,
     pub touched: Vec<Origin>,
@@ -19,6 +19,15 @@ pub(crate) struct Way {
     pub edges: Vec<usize>,
     pub free: bool,
     own: bool,
+}
+
+impl Way {
+    fn reversed(&self) -> Option<Way> {
+        let Curve::Spline(c) = &self.piece.curve else { return None };
+        let ([a, b], [lo, hi], [from, to]) = (c.range(), self.piece.range, self.piece.ends);
+        let piece = Piece { curve: Curve::spline(c.reversed()), range: [a + (b - hi), a + (b - lo)], ends: [to, from], ..self.piece.clone() };
+        Some(Way { piece, pairs: self.pairs.iter().rev().map(|p| [p[1], p[0]]).collect(), ..self.clone() })
+    }
 }
 
 impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
@@ -93,8 +102,8 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let mut out: Vec<Real> = Vec::new();
         for end in self.creases.ends.iter().filter(|end| self.creases.chosen[end.edge]) {
             if near.users[end.edge].iter().all(|u| on.contains(&Origin::Face(u.0))) {
-                let t = p.curve.nearest_whole(near.parts.vertices[near.parts.edges[end.edge].ends[end.k]]);
-                out.push(if p.curve.period().is_some() { shape::wrap(t, p.range[0]) } else { t });
+                let at = self.feet(&p.curve, p.range, end.edge).into_iter().filter(|x| x.0 == end.k).map(|x| x.1);
+                out.extend(at.map(|t| p.curve.turn(merge).map_or(t, |turn| shape::wrapped(t, p.range[0], turn))));
             }
         }
         out.retain(|&t| t > p.range[0] && t < p.range[1]);
@@ -281,7 +290,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
     }
 }
 
-fn together(n: usize, linked: &dyn Fn(usize, usize) -> bool) -> Vec<usize> {
+fn together(n: usize, linked: &impl Fn(usize, usize) -> bool) -> Vec<usize> {
     let mut first: Vec<usize> = (0..n).collect();
     for i in 0..n {
         for j in 0..i {
@@ -336,26 +345,41 @@ pub(crate) fn taken(ways: Vec<Way>, barred: &[usize]) -> Vec<Way> {
     }
 }
 
-pub(crate) fn joined(ways: Vec<Way>, rests: &[Rest]) -> Vec<Way> {
+pub(crate) fn joined(ways: Vec<Way>, rests: &[Rest], r: Real, tol: Tol) -> Vec<Way> {
     let count = ended(&ways);
-    let onto = |a: &Way, b: &Way| {
+    let first = ways.iter().map(|w| w.piece.line + 1).max().unwrap_or(0);
+    let onward = |a: &Way, b: &Way, made: usize| {
         let v = b.piece.ends[0];
-        a.piece.line == b.piece.line && a.pairs == b.pairs && a.piece.ends[1] == v && count[&v] == 2 && !rests.iter().any(|r| r.at == v)
+        if a.pairs != b.pairs || a.piece.ends[1] != v || count[&v] != 2 || rests.iter().any(|r| r.at == v) {
+            return None;
+        }
+        let [[lo, x], [y, hi]] = [a.piece.range, b.piece.range];
+        let (line, curve, range) = if a.piece.line == b.piece.line {
+            (a.piece.line, a.piece.curve.clone(), [lo, hi + (x - y)])
+        } else {
+            let (Curve::Spline(c), Curve::Spline(d)) = (&a.piece.curve, &b.piece.curve) else { return None };
+            let (t, u) = (a.piece.curve.tangent(x), b.piece.curve.tangent(y));
+            if c.degree != d.degree || t.dot(u) < 0.0 || t.cross(u).norm2() * r > tol.fit {
+                return None;
+            }
+            (first + made, Curve::spline(c.between(lo, x).then(&d.between(y, hi))), [lo, x + (hi - y)])
+        };
+        let touched = a.touched.iter().chain(&b.touched).copied().collect();
+        Some(Way { piece: Piece { line, curve, range, ends: [a.piece.ends[0], b.piece.ends[1]] }, touched, ..a.clone() })
     };
+    let either = |a: &Way, b: &Way, made: usize| onward(a, b, made).or_else(|| onward(b, a, made));
     let mut out: Vec<Way> = Vec::new();
+    let mut made = 0;
     for mut w in ways {
-        while let Some(k) = out.iter().position(|x| onto(x, &w) || onto(&w, x)) {
-            let x = out.swap_remove(k);
-            let (mut a, b) = if onto(&x, &w) { (x, w) } else { (w, x) };
-            let [from, to] = b.piece.range;
-            a.piece.range[1] = to + (a.piece.range[1] - from);
-            a.piece.ends[1] = b.piece.ends[1];
-            a.touched.extend(b.touched);
-            w = a;
+        let beside = |x: &Way, w: &Way, made: usize| either(x, w, made).or_else(|| w.reversed().and_then(|w| either(x, &w, made)));
+        while let Some((k, one)) = out.iter().enumerate().find_map(|(k, x)| Some((k, beside(x, &w, made)?))) {
+            out.swap_remove(k);
+            made += 1;
+            w = one;
         }
         out.push(w);
     }
-    for w in &mut out {
+    for w in out.iter_mut().filter(|w| w.piece.curve.turn(tol.merge).is_some()) {
         w.piece.curve = w.piece.curve.around(w.piece.range);
     }
     out

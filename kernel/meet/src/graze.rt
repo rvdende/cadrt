@@ -21,7 +21,6 @@ struct Graze<'a> {
     to: Field<'a>,
     size: Real,
     near: Real,
-    rule: Vec<(Real, Real)>,
 }
 
 type Gap = [Real; 5];
@@ -31,7 +30,7 @@ impl Graze<'_> {
         let long = self.across[1] - self.across[0];
         let y = self.across[0] + long * t;
         let q = self.sheet.into_range(if self.way == 0 { v2(y, x) } else { v2(x, y) });
-        let p = if self.way == 0 { self.sheet.s.patch(y, q.y, 2) } else { self.sheet.s.patch(q.x, y, 2) };
+        let p = self.sheet.jet(if self.way == 0 { v2(y, q.y) } else { v2(q.x, y) }, 2);
         let [u, v, uu, vv] = if self.way == 0 { [p.v, p.u, p.vv, p.uu] } else { [p.u, p.v, p.uu, p.vv] };
         Patch { p: p.p, u, v: v * long, uu, uv: p.uv * long, vv: vv * (long * long) }
     }
@@ -66,7 +65,7 @@ impl Graze<'_> {
     fn beside(&self, k: usize, x: Real, t: Real) -> Real {
         let from = if k == 0 { ZERO } else { ONE };
         let rest = |y: Real| self.gap(x, y)[4] - self.held(x, y)[4];
-        let sum = self.rule.iter().map(|&(s, w)| w * (ONE - s) * rest(lerp(from, t, s))).fold(ZERO, |a, b| a + b);
+        let sum = numeric::quad::rule().iter().map(|&(s, w)| w * (ONE - s) * rest(lerp(from, t, s))).fold(ZERO, |a, b| a + b);
         let other = t - (ONE - from);
         if self.held[1 - k] { sum / (other * other) } else { sum }
     }
@@ -105,7 +104,7 @@ pub fn grazed(a: &Region, b: &Region, rims: &[Path], points: &mut Vec<V3>, s: &S
             let iso = |x: V3| {
                 let q = sheet.invert(x, None);
                 let y = window[way][end];
-                sheet.s.point(if way == 0 { y } else { q.x }, if way == 0 { q.y } else { y })
+                sheet.jet(if way == 0 { v2(y, q.y) } else { v2(q.x, y) }, 0).p
             };
             !sheet.wraps[way] && on.iter().all(|&x| s.same(iso(x), x))
         })
@@ -126,7 +125,6 @@ pub fn grazed(a: &Region, b: &Region, rims: &[Path], points: &mut Vec<V3>, s: &S
         to: Field::of(&b.surface),
         size,
         near: (EPSILON * size / s.tol.fit).cbrt(),
-        rule: numeric::quad::gauss(numeric::ORDER),
     };
     let long = g.along[1] - g.along[0];
     let wide = [1 - way, way].map(|w| {
@@ -187,7 +185,7 @@ pub fn contours(wide: [Real; 2], f: &dyn Fn(V2) -> (Real, V2), off: &dyn Fn(V2) 
     (out.arcs.into_iter().map(|a| Path { curve: a.curve, range: a.range, along: true }).collect(), out.lost)
 }
 
-pub fn laid(p: &Path, at: &dyn Fn(V2) -> Patch, fit: Real) -> Curve {
+pub fn laid(p: &Path, at: &impl Fn(V2) -> Patch, fit: Real) -> Curve {
     let jet = |x: Real| -> [H; 3] {
         let j = p.curve.jet(x, 2);
         let s = at(v2(j[0].x, j[0].y));

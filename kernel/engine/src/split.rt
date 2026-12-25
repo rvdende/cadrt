@@ -2,37 +2,22 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, ONE, Real, ZERO, lerp};
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO, lerp};
 use crate::arrange::{Cut, Piece, Run};
-use brep::{winding, Made, Path, Refusal};
+use brep::{winding, Made, Path, Refusal, Region};
 use geom::V3;
 use shape::{Surface, TURN};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
-pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], points: &[V3]) -> Made<Vec<Vec<Run>>> {
-    let reach = reach(runs, pieces);
-    let mut least: HashMap<usize, Real> = HashMap::new();
-    for (&(piece, end), r) in &reach {
-        let x = least.entry(pieces[piece].ends[end]).or_insert(r.1);
-        *x = x.min(r.1);
-    }
-    let way = |r: Run, end: usize| (r.piece, (r.along != (end == 0)) as usize);
-    let foot = |w: (usize, usize)| pieces[w.0].ends[w.1];
-    let heading = |w: (usize, usize), far: Real| {
-        let (a, high) = surface.heading(points[foot(w)], beside(&pieces[w.0], w.1, reach[&w].0, far));
-        (if flip { -a } else { a }, high)
+pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], points: &[V3], merge: Real) -> Made<Vec<Vec<Run>>> {
+    let mut leaving: Vec<(usize, usize)> = runs.iter().enumerate().map(|(i, r)| (r.end(pieces, 0), i)).collect();
+    leaving.sort_unstable();
+    let from = |v: usize| {
+        let all = &leaving[leaving.partition_point(|x| x.0 < v)..];
+        &all[..all.partition_point(|x| x.0 == v)]
     };
-    let turned = |(v, a): ((usize, usize), Real), (w, b): ((usize, usize), Real)| {
-        let d = shape::near(a - b, 0.0);
-        let far = reach[&v].1.min(reach[&w].1);
-        if d.abs() < SLIGHT * 4.0 && far > least[&foot(v)] { shape::near(heading(v, far).0 - heading(w, far).0, 0.0) } else { d }
-    };
-    let mut out: HashMap<(usize, bool), Vec<(Real, usize)>> = HashMap::new();
-    for (i, &r) in runs.iter().enumerate() {
-        let w = way(r, 0);
-        let (a, high) = heading(w, least[&foot(w)]);
-        out.entry((foot(w), high)).or_default().push((a, i));
-    }
+    let mut fans: BTreeMap<usize, Fan> = BTreeMap::new();
     let mut used = vec![false; runs.len()];
     let mut loops = Vec::new();
     for start in 0..runs.len() {
@@ -47,23 +32,17 @@ pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], poin
             }
             used[i] = true;
             ring.push(runs[i]);
-            let back = way(runs[i], 1);
-            let (a, high) = heading(back, least[&foot(back)]);
-            let mut next: Option<(Real, Real, usize)> = None;
-            for &(b, j) in out.get(&(foot(back), high)).into_iter().flatten().filter(|w| !used[w.1] || w.1 == start) {
-                let on = (way(runs[j], 0), b);
-                let turn = if runs[j] == runs[i].back() { TURN } else { shape::wrap(turned((back, a), on), 0.0) };
-                let sooner = next.map_or(true, |(t, c, k)| {
-                    let d = turned(on, (way(runs[k], 0), c));
-                    if d.abs() < SLIGHT * 8.0 && (turn - t).abs() < SLIGHT * 16.0 { d > 0.0 } else { turn < t }
-                });
-                if sooner {
-                    next = Some((turn, b, j));
+            let v = runs[i].end(pieces, 1);
+            let next = match from(v) {
+                [one] if !surface.is_pole(points[v], merge) => Some(one.1),
+                all => {
+                    let fan = fans.entry(v).or_insert_with(|| Fan::new(surface, flip, points[v], runs.iter().filter(|r| r.end(pieces, 0) == v || r.end(pieces, 1) == v), v, pieces));
+                    fan.next(runs[i], all.iter().map(|x| x.1).filter(|&j| !used[j] || j == start).map(|j| (runs[j], j)))
                 }
-            }
+            };
             match next {
-                Some((_, _, j)) if j == start => break,
-                Some((_, _, j)) => i = j,
+                Some(j) if j == start => break,
+                Some(j) => i = j,
                 None => return Err(Refusal::Failed("the curves on a face do not close".to_string())),
             }
         }
@@ -74,28 +53,88 @@ pub fn trace(surface: &Surface, flip: bool, runs: &[Run], pieces: &[Piece], poin
 
 const SLIGHT: Real = Real::new(std::f64::consts::TAU / 32.0);
 
-fn reach(runs: &[Run], pieces: &[Piece]) -> HashMap<(usize, usize), (Real, Real)> {
-    let mut out: HashMap<(usize, usize), (Real, Real)> = HashMap::new();
-    for r in runs {
-        let p = &pieces[r.piece];
-        for end in 0..2 {
-            if out.contains_key(&(r.piece, end)) {
-                continue;
+struct Ray<'a> {
+    piece: &'a Piece,
+    of: (usize, usize),
+    last: Real,
+    far: Real,
+    angle: Real,
+    high: bool,
+}
+
+struct Fan<'a> {
+    surface: &'a Surface,
+    flip: bool,
+    at: V3,
+    least: Real,
+    rays: Vec<Ray<'a>>,
+}
+
+fn way(r: Run, end: usize) -> (usize, usize) {
+    (r.piece, (r.along != (end == 0)) as usize)
+}
+
+impl<'a> Fan<'a> {
+    fn new(surface: &'a Surface, flip: bool, at: V3, runs: impl Iterator<Item = &'a Run>, v: usize, pieces: &'a [Piece]) -> Fan<'a> {
+        let mut fan = Fan { surface, flip, at, least: INFINITY, rays: Vec::new() };
+        for of in runs.flat_map(|&r| [way(r, 0), way(r, 1)]) {
+            let piece = &pieces[of.0];
+            if piece.ends[of.1] == v && fan.rays.iter().all(|r| r.of != of) {
+                let (last, far) = reach(piece, of.1);
+                fan.least = fan.least.min(far);
+                fan.rays.push(Ray { piece, of, last, far, angle: ZERO, high: false });
             }
-            let a = p.range[end];
-            let way = p.curve.tangent(a);
-            let mut b = HALF * (p.range[0] + p.range[1]);
-            while !p.curve.keeps_to(way, SLIGHT, a.min(b), a.max(b)) {
-                let mid = HALF * (a + b);
-                if mid == a || mid == b {
-                    break;
-                }
-                b = mid;
-            }
-            out.insert((r.piece, end), (b, p.curve.point(b).dist(p.curve.point(a))));
         }
+        for i in 0..fan.rays.len() {
+            let (angle, high) = fan.heading(&fan.rays[i], fan.least);
+            fan.rays[i].angle = angle;
+            fan.rays[i].high = high;
+        }
+        fan
     }
-    out
+
+    fn heading(&self, r: &Ray, far: Real) -> (Real, bool) {
+        let (a, high) = self.surface.heading(self.at, beside(r.piece, r.of.1, r.last, far));
+        (if self.flip { -a } else { a }, high)
+    }
+
+    fn turned(&self, a: &Ray, b: &Ray) -> Real {
+        let d = shape::near(a.angle - b.angle, 0.0);
+        let far = a.far.min(b.far);
+        if d.abs() < SLIGHT * 4.0 && far > self.least { shape::near(self.heading(a, far).0 - self.heading(b, far).0, 0.0) } else { d }
+    }
+
+    fn next(&self, from: Run, to: impl Iterator<Item = (Run, usize)>) -> Option<usize> {
+        let ray = |of: (usize, usize)| self.rays.iter().find(|r| r.of == of);
+        let back = ray(way(from, 1))?;
+        let mut next: Option<(Real, &Ray, usize)> = None;
+        for (r, j) in to {
+            let Some(on) = ray(way(r, 0)).filter(|on| on.high == back.high) else { continue };
+            let turn = if r == from.back() { TURN } else { shape::wrap(self.turned(back, on), 0.0) };
+            let sooner = next.map_or(true, |(t, was, _)| {
+                let d = self.turned(on, was);
+                if d.abs() < SLIGHT * 8.0 && (turn - t).abs() < SLIGHT * 16.0 { d > 0.0 } else { turn < t }
+            });
+            if sooner {
+                next = Some((turn, on, j));
+            }
+        }
+        next.map(|x| x.2)
+    }
+}
+
+fn reach(p: &Piece, end: usize) -> (Real, Real) {
+    let a = p.range[end];
+    let way = p.curve.tangent(a);
+    let mut b = HALF * (p.range[0] + p.range[1]);
+    while !p.curve.keeps_to(way, SLIGHT, a.min(b), a.max(b)) {
+        let mid = HALF * (a + b);
+        if mid == a || mid == b {
+            break;
+        }
+        b = mid;
+    }
+    (b, p.curve.point(b).dist(p.curve.point(a)))
 }
 
 fn beside(p: &Piece, end: usize, last: Real, far: Real) -> V3 {
@@ -104,20 +143,20 @@ fn beside(p: &Piece, end: usize, last: Real, far: Real) -> V3 {
     at(if f(1.0) <= 0.0 { ONE } else { numeric::roots::between(&f, 0.0, 1.0) })
 }
 
-pub fn paths(loops: &[Vec<Run>], pieces: &[Piece]) -> Vec<Vec<Path>> {
+fn paths(loops: &[Vec<Run>], pieces: &[Piece]) -> Vec<Vec<Path>> {
     loops.iter().map(|l| l.iter().map(|r| pieces[r.piece].path(r.along)).collect()).collect()
 }
 
-pub fn split(f: &Cut, pieces: &[Piece], points: &[V3], merge: Real) -> Made<Vec<Vec<Vec<Run>>>> {
+pub fn split(f: &Cut, pieces: &[Piece], points: &[V3], merge: Real) -> Made<Vec<(Vec<Vec<Run>>, Rc<Region>)>> {
     if f.inner.is_empty() {
-        return Ok(vec![f.loops.clone()]);
+        return Ok(vec![(f.loops.clone(), f.region.clone())]);
     }
     let mut runs: Vec<Run> = f.loops.iter().flatten().copied().collect();
     for &p in &f.inner {
         runs.push(Run { piece: p, along: true });
         runs.push(Run { piece: p, along: false });
     }
-    let loops = trace(&f.region.surface, f.region.flip, &runs, pieces, points)?;
+    let loops = trace(&f.region.surface, f.region.flip, &runs, pieces, points, merge)?;
     let all = f.region.with(paths(&loops, pieces));
     let (outer, holes): (Vec<usize>, Vec<usize>) = (0..loops.len()).partition(|&i| {
         let slit = |k: usize| loops[i].contains(&loops[i][k].back());
@@ -148,7 +187,7 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3], merge: Real) -> Made<Vec<
         }
     }
     if !rest.is_empty() {
-        if f.region.chart.closed() {
+        if f.region.chart().closed() {
             regions.push(rest);
         } else {
             return Err(Refusal::Failed("a hole on a face is in none of its regions".to_string()));
@@ -161,5 +200,6 @@ pub fn split(f: &Cut, pieces: &[Piece], points: &[V3], merge: Real) -> Made<Vec<
             return Err(Refusal::Failed("the outlines of a region do not go round alike".to_string()));
         }
     }
-    Ok(regions.into_iter().map(|r| r.into_iter().map(|i| loops[i].clone()).collect()).collect())
+    let own = regions.iter().map(|r| r.iter().map(|&i| loops[i].clone()).collect());
+    Ok(own.collect::<Vec<Vec<Vec<Run>>>>().into_iter().zip(all.parted(&regions).into_iter().map(|r| Rc::new(r))).collect())
 }

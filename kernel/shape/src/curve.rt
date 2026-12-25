@@ -4,7 +4,7 @@
 
 use numeric::{Elementary, FRAC_PI_2, HALF, INFINITY, ONE, PI, Real, TWO, ZERO, lerp, real, whole};
 use crate::{near, spline, wrap, wrapped, Strand, TURN};
-use geom::{Affine, Bounds, Frame, V3};
+use geom::{v3, Affine, Bounds, Frame, V3};
 use nurbs::{lift, BCurve, Jet, H};
 use std::sync::Arc;
 
@@ -39,10 +39,10 @@ impl Curve {
     }
 
     pub fn tangent(&self, t: Real) -> V3 {
-        let [x, d, ..] = self.jet(t, 1);
+        let d = self.jet(t, 1)[1];
         let Curve::Spline(c) = self else { return d.unit() };
         let [a, b] = c.range();
-        if !numeric::tol::negligible(d.norm() * (b - a), x.largest()) {
+        if !numeric::tol::negligible(d.norm() * (b - a), c.reach) {
             return d.unit();
         }
         if t < HALF * (a + b) { c.between(t, b).leaves() } else { c.between(a, t).arrives() }
@@ -119,7 +119,8 @@ impl Curve {
             Curve::Line { o, d } => (p - *o).dot(*d).max(a).min(b),
             Curve::Circle { f, .. } => {
                 let q = f.local(p);
-                self.least(&[q.y.atan2(q.x)], p, a, b)
+                let t = wrap(q.y.atan2(q.x), a);
+                if t <= b { t } else if t - b < a + TURN - t { b } else { a }
             }
             Curve::Ellipse { f, a: long, b: short } => {
                 let q = f.local(p);
@@ -162,7 +163,7 @@ impl Curve {
 
     pub fn refine(&self, p: V3, guess: Real) -> Real {
         match self {
-            Curve::Spline(c) => spline::foot(c, p, guess, [-INFINITY, INFINITY]),
+            Curve::Spline(c) => c.foot(p, guess, [-INFINITY, INFINITY]),
             Curve::Line { .. } => self.nearest(p, -INFINITY, INFINITY),
             _ => near(self.nearest(p, 0.0, TURN), guess),
         }
@@ -224,9 +225,8 @@ impl Curve {
                     }
                 }
                 breaks.push(b);
-                let rule = numeric::quad::gauss(numeric::ORDER);
                 let size = self.bounds(a, b).reach();
-                breaks.windows(2).map(|w| spline::integral(&rule, w[0], w[1], size, &|t| self.jet(t, 1)[1].norm())).fold(ZERO, |a, b| a + b)
+                breaks.windows(2).map(|w| spline::integral(w[0], w[1], size, &|t| self.jet(t, 1)[1].norm())).fold(ZERO, |a, b| a + b)
             }
         }
     }
@@ -244,17 +244,18 @@ fn chord_angle(r: Real, sag: Real) -> Real {
 }
 
 fn arc_bounds(f: &Frame, a: Real, b: Real, lo: Real, hi: Real) -> Bounds {
-    let mut out = Bounds::of(&[round(f, a, b, lo)[0], round(f, a, b, hi)[0]]);
-    for i in 0..3 {
-        let t = (b * f.y.at(i)).atan2(a * f.x.at(i));
-        for s in [t, t + PI] {
-            let s = wrap(s, lo);
-            if s <= hi {
-                out = out.with(round(f, a, b, s)[0]);
-            }
-        }
-    }
-    out
+    let ends = [lo, hi].map(|t| round(f, a, b, t));
+    let [p, q, d, e] = [ends[0][0], ends[1][0], ends[0][1], ends[1][1]].map(|v| v.array());
+    let [o, x, y] = [f.o, f.x * a, f.y * b].map(|v| v.array());
+    let [low, high] = [-ONE, ONE].map(|up| {
+        let most = |i: usize| {
+            let (leaves, arrives) = (up * d[i], up * e[i]);
+            let turns = if hi - lo <= PI { leaves > 0.0 && arrives < 0.0 } else { leaves >= 0.0 || arrives <= 0.0 };
+            if turns { o[i] + up * (x[i] * x[i] + y[i] * y[i]).sqrt() } else { up * (up * p[i]).max(up * q[i]) }
+        };
+        v3(most(0), most(1), most(2))
+    });
+    Bounds { lo: low, hi: high }
 }
 
 /// Where the distance from `(x, y)` to the ellipse `(a cos t, b sin t)` is greatest or least: the roots of
@@ -332,6 +333,43 @@ mod tests {
             assert!(e.point(e.nearest(p, 0.0, 5.0)).dist(p) < 1e-13);
         }
         assert!((e.length(0.0, TURN) - 13.364893220555258).abs() < 1e-5);
+    }
+
+    #[test]
+    fn nearest_on_every_curve() {
+        let wild = |i: usize, k: usize| {
+            let x = (real::<usize>(i * 7919 + k * 104729) * 0.618033988749895).sin() * 43758.5453;
+            x - x.floor()
+        };
+        let f = Frame::toward(v3(1.0, 2.0, 3.0), v3(1.0, 2.0, 2.0), V3::X);
+        let mut all = vec![
+            Curve::Line { o: f.o, d: f.z },
+            Curve::Circle { f, r: Real::new(2.0) },
+            Curve::Ellipse { f, a: Real::new(3.0), b: ONE },
+        ];
+        for degree in 1..8 {
+            let n = degree + 6;
+            let knots: Vec<Real> = (0..n + degree + 1).map(|i| real(i.max(degree).min(n) - degree)).collect();
+            for bend in [ZERO, ONE] {
+                let point = |i: usize| {
+                    let t = real::<usize>(i) * 0.7;
+                    let off = v3(wild(i, 6), wild(i, 7), wild(i, 8));
+                    lift(v3(t.cos() * 4.0, t.sin() * 4.0, t) + off, ONE + wild(i, 9) * bend)
+                };
+                all.push(Curve::spline(BCurve::new(degree, knots.clone(), (0..n).map(point).collect()).unwrap()));
+            }
+        }
+        for c in &all {
+            let [a, b] = c.range().unwrap_or([ZERO, TURN]);
+            for i in 0..60 {
+                let p = v3(wild(i, 1), wild(i, 2), wild(i, 3)) * 12.0 - v3(6.0, 6.0, 6.0);
+                let ends = [4, 5].map(|k| if i % 3 == 0 { [a, b][k - 4] } else { lerp(a, b, wild(i, k)) });
+                let (x, y) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+                let t = c.nearest(p, x, y);
+                let least = (0..200).map(|j| c.point(lerp(x, y, real::<usize>(j) / 199.0)).dist(p)).fold(INFINITY, Real::min);
+                assert!(t >= x && t <= y && c.point(t).dist(p) <= least + 1e-12);
+            }
+        }
     }
 
     #[test]

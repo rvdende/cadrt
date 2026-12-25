@@ -4,7 +4,7 @@
 
 use numeric::{HALF, Real, ZERO};
 use crate::{flat, invalid};
-use brep::{Body, Made, Parts, Refusal, Region, Side};
+use brep::{Body, Made, Parts, Refusal, Side};
 use engine::{build, join, Candidates};
 use geom::{Bounds, Frame, V3};
 use make::{Screw, Wire};
@@ -60,7 +60,7 @@ fn until(w: &Wire, way: &Screw, stop: &Parts) -> Made<Body> {
         parts.add(p);
         group.resize(parts.faces.len(), i);
     }
-    let regions: Vec<Region> = (0..parts.faces.len()).map(|i| parts.region(i)).collect();
+    let regions = parts.regions();
     let bounds = regions.iter().fold(Bounds::EMPTY, |b, r| b.join(&r.bounds()));
     let tol = brep::tol(&bounds, parts.faces.iter());
     let s = Search::new(tol);
@@ -103,7 +103,7 @@ fn until(w: &Wire, way: &Screw, stop: &Parts) -> Made<Body> {
         }
         None
     };
-    let body = build(&Candidates::new(&parts, &group), tol, &|p, n, _| Some([inside(p, n)?, inside(p, -n)?]))?;
+    let body = build(&Candidates::new(&parts, regions.clone(), &group), tol, &|p, n, _| Some([inside(p, n)?, inside(p, -n)?]))?;
     if body.is_empty() {
         return invalid("a region that stops where it starts");
     }
@@ -114,7 +114,7 @@ fn until(w: &Wire, way: &Screw, stop: &Parts) -> Made<Body> {
         let p = r.surface.point(r.inner());
         let on = |g: usize| (0..regions.len()).any(|k| group[k] == g && regions[k].lies(p, tol.merge) == Side::In);
         let goes = body.faces()[i].normal(p).dot(twist.at(p)) / rate;
-        let turns = || meet::slips(&r, &twist, rate, &s).0.arcs.iter().any(|a| r.has(a.curve.point(HALF * (a.range[0] + a.range[1]))) == Side::In);
+        let turns = || meet::slips(r, &twist, rate, &s).0.arcs.iter().any(|a| r.has(a.curve.point(HALF * (a.range[0] + a.range[1]))) == Side::In);
         if !on(0) && goes.abs() * bounds.diagonal() > tol.merge && (goes < 0.0 || !on(2) || turns()) {
             return Err(Refusal::Unsupported(format!("a region that does not all meet what it goes up to, or passes it by, about {}", brep::place(p))));
         }

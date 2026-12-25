@@ -6,6 +6,14 @@ use numeric::{Elementary, HALF, INFINITY, ONE, Real, Tol, ZERO};
 use crate::region::{Path, Region, Side};
 use crate::{Body, Edge, Face, Parts, Use};
 use geom::{Affine, Bounds, V3};
+use std::cell::OnceCell;
+use std::rc::Rc;
+
+#[derive(Clone, Default, Drop)]
+pub struct Kept {
+    regions: Rc<OnceCell<Vec<Rc<Region>>>>,
+    tol: Rc<OnceCell<(Bounds, Tol)>>,
+}
 
 pub fn tol<'a>(within: &Bounds, faces: impl Iterator<Item = &'a Face>) -> Tol {
     Tol::of(within.diagonal(), faces.map(|f| f.surface.reach(within)).fold(within.reach(), Real::max))
@@ -45,12 +53,19 @@ impl Body {
         self.faces().is_empty()
     }
 
+    fn size(&self) -> &(Bounds, Tol) {
+        self.kept().tol.get_or_init(|| {
+            let bounds = self.regions().iter().fold(Bounds::EMPTY, |b, r| b.join(&r.bounds()));
+            (bounds, tol(&bounds, self.faces().iter()))
+        })
+    }
+
     pub fn bounds(&self) -> Bounds {
-        (0..self.faces().len()).fold(Bounds::EMPTY, |b, i| b.join(&self.region(i).bounds()))
+        self.size().0
     }
 
     pub fn tol(&self) -> Tol {
-        tol(&self.bounds(), self.faces().iter())
+        self.size().1
     }
 
     pub fn paths(&self, face: usize) -> Vec<Vec<Path>> {
@@ -61,9 +76,13 @@ impl Body {
         self.faces()[face].loops.iter().map(|l| l.iter().map(path).collect()).collect()
     }
 
-    pub fn region(&self, face: usize) -> Region {
-        let f = &self.faces()[face];
-        Region::new(&f.surface, f.flip, self.paths(face))
+    pub fn regions(&self) -> &[Rc<Region>] {
+        let region = |(i, f): (usize, &Face)| Rc::new(Region::new(&f.surface, f.flip, self.paths(i)));
+        self.kept().regions.get_or_init(|| self.faces().iter().enumerate().map(region).collect())
+    }
+
+    pub fn region(&self, face: usize) -> &Region {
+        &self.regions()[face]
     }
 
     pub fn sides(&self) -> Vec<[usize; 2]> {
@@ -158,7 +177,7 @@ impl Body {
 #[derive(Drop)]
 pub struct Look<'a> {
     pub body: &'a Body,
-    pub regions: Vec<Region>,
+    pub regions: &'a [Rc<Region>],
     pub sides: Vec<[usize; 2]>,
     pub bounds: Bounds,
     pub tol: Tol,
@@ -168,11 +187,10 @@ pub struct Look<'a> {
 
 impl<'a> Look<'a> {
     pub fn new(body: &'a Body) -> Look<'a> {
-        let regions: Vec<Region> = (0..body.faces().len()).map(|i| body.region(i)).collect();
+        let regions = body.regions();
         let boxes: Vec<Bounds> = regions.iter().map(|r| r.bounds()).collect();
         let spans = body.edges().iter().map(|e| e.bounds()).collect();
-        let bounds = boxes.iter().fold(Bounds::EMPTY, |a, b| a.join(b));
-        Look { body, sides: body.sides(), tol: tol(&bounds, body.faces().iter()), bounds, regions, boxes, spans }
+        Look { body, sides: body.sides(), tol: body.tol(), bounds: body.bounds(), regions, boxes, spans }
     }
 
     pub fn nearest(&self, p: V3) -> Option<V3> {
@@ -222,6 +240,6 @@ impl<'a> Look<'a> {
         let [f, g] = self.sides[edge];
         let (a, b) = (&self.regions[f], &self.regions[g]);
         let at = self.body.edges()[edge].mid_point();
-        f != g && a.surface.same(&b.surface, at, self.bounds.diagonal(), self.tol.merge) == Some(a.flip == b.flip)
+        f != g && a.surface.same(&b.surface, &|| at, self.bounds.diagonal(), self.tol.merge) == Some(a.flip == b.flip)
     }
 }

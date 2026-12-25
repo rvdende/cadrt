@@ -3,15 +3,16 @@
 #![dialect(Rust)]
 
 use numeric::{Elementary, HALF, ONE, Real, Tol, TWO, ZERO};
-use crate::{Field, Search};
+use crate::{height::Height, Field, Search};
 use geom::Bounds;
-use numeric::cheb::{self, Contact};
+use numeric::cheb::{self, Contact, Track};
 use shape::{Curve, Sheet, Surface};
 
 #[derive(Clone, Default, Drop)]
 pub struct Hits {
     pub at: Vec<Real>,
     pub over: Vec<[Real; 2]>,
+    pub once: Vec<bool>,
     pub along: Vec<[Real; 2]>,
 }
 
@@ -22,47 +23,56 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
         }
     }
     let within = within.grow(s.tol.merge);
-    let mut breaks = vec![range[0]];
-    if let Curve::Spline(b) = c {
-        for k in b.breaks() {
-            if k > range[0] && k < range[1] {
-                breaks.push(k);
-            }
-        }
-    }
+    let mut tips = Vec::new();
     if let Field::Surface(on, _) = to {
         for x in on.singularities() {
             let t = c.nearest(x, range[0], range[1]);
             if t > range[0] && t < range[1] && c.point(t).dist(x) <= s.tol.merge {
-                breaks.push(t);
+                tips.push(t);
             }
         }
     }
-    breaks.push(range[1]);
-    breaks.sort_by(|a, b| a.total_cmp(b));
-    let skip = |a: Real, b: Real| {
-        let part = c.bounds(a, b);
-        if !part.meets(&within) {
-            return true;
-        }
-        let m = part.middle();
-        to.off(m) > HALF * part.diagonal() + s.tol.merge
-    };
-    let mut fine = vec![range[0]];
-    let mut todo: Vec<[Real; 2]> = breaks.windows(2).rev().map(|w| [w[0], w[1]]).collect();
-    while let Some([a, b]) = todo.pop() {
-        let mid = HALF * (a + b);
-        if c.bounds(a, b).diagonal() > within.diagonal() && a < mid && mid < b && !skip(a, b) {
-            todo.extend([[mid, b], [a, mid]]);
-        } else {
-            fine.push(b);
+    let far = |part: Bounds| to.off(part.middle()) > HALF * part.diagonal() + s.tol.merge;
+    let met = |part: &Bounds| part.meets(&within) && !far(*part);
+    let mut todo = if let Curve::Spline(b) = c { b.among(range, &met) } else { vec![range] };
+    for &t in &tips {
+        if let Some(i) = todo.iter().position(|w| w[0] < t && t < w[1]) {
+            let end = todo[i][1];
+            todo[i][1] = t;
+            todo.insert(i + 1, [t, end]);
         }
     }
-    let pieces = cheb::pieces(&s.rule, &fine, s.tol.fit, &skip, &|t| to.seen(c.point(t)));
+    todo.reverse();
+    let mut fine: Vec<[Real; 2]> = Vec::with_capacity(todo.len());
+    while let Some([a, b]) = todo.pop() {
+        let (mid, part) = (HALF * (a + b), c.bounds(a, b));
+        if !met(&part) {
+            continue;
+        }
+        if part.diagonal() > within.diagonal() && a < mid && mid < b {
+            todo.extend([[mid, b], [a, mid]]);
+        } else {
+            fine.push([a, b]);
+        }
+    }
+    let height = Height::of(c, range, to);
+    let told = match &height {
+        Some(h) => {
+            let parts: Vec<Height> = fine.iter().map(|&over| h.over(over)).collect();
+            let mut told = contacts(&parts, s.tol.merge, ZERO);
+            told.retain(|k| !far(c.bounds(k.0.range[0], k.0.range[1])));
+            told
+        }
+        None => contacts(&cheb::parted(&fine, s.tol.fit, &|a, b| !met(&c.bounds(a, b)), &|t| to.seen(c.point(t))), s.tol.merge, s.tol.fit),
+    };
     let mut out = Hits::default();
     let unsure = to.unsure(c, &s.tol, &within);
-    for k in cheb::contacts(&pieces, s.tol.merge) {
-        let mut breaks = breaks.clone();
+    for (k, noughts) in told {
+        let mut breaks: Vec<Real> = range.into_iter().chain(tips.iter().copied()).collect();
+        if let Curve::Spline(b) = c {
+            breaks.extend(b.breaks().into_iter().filter(|&x| x >= k.range[0] && x <= k.range[1]));
+        }
+        breaks.sort_by(|a, b| a.total_cmp(b));
         if c.length(k.range[0], k.range[1]) > TWO * s.tol.merge {
             if let Field::Surface(on @ Surface::Spline(sheet), _) = to {
                 let [from, till] = k.range;
@@ -85,16 +95,23 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
                     if sign != 0.0 {
                         out.at.push(t);
                         out.over.push([t, t]);
+                        out.once.push(false);
                     }
                 }
             }
             _ => {
-                out.at.push(settle(c, to, &k, s.tol.fit, unsure));
+                let one = noughts.filter(|n| c.bounds(n[0], n[1]).diagonal() <= s.tol.merge && k.signs[0] != k.signs[1]);
+                out.at.push(settle(c, to, &k, (noughts, s.tol.fit, unsure), &height));
                 out.over.push(k.range);
+                out.once.push(one.is_some());
             }
         }
     }
     out
+}
+
+fn contacts<T: Track>(parts: &[T], merge: Real, fit: Real) -> Vec<(Contact, Option<[Real; 2]>)> {
+    cheb::contacts(parts, merge).into_iter().map(|k| (k, cheb::noughts(parts, k.range, fit))).collect()
 }
 
 fn pierced(c: &Curve, range: [Real; 2], on: &Surface, sheet: &Sheet, tol: &Tol) -> Option<Hits> {
@@ -118,8 +135,9 @@ fn pierced(c: &Curve, range: [Real; 2], on: &Surface, sheet: &Sheet, tol: &Tol) 
     if all.windows(2).any(|w| w[1].1[0] <= w[0].1[1]) {
         return None;
     }
+    let once = vec![true; all.len()];
     let (at, over) = all.into_iter().unzip();
-    Some(Hits { at, over, along: Vec::new() })
+    Some(Hits { at, over, once, along: Vec::new() })
 }
 
 fn passes(c: &Curve, to: &Field, k: &Contact, [a, b]: [Real; 2], (merge, unsure): (Real, Real)) -> bool {
@@ -140,16 +158,30 @@ pub fn through(c: &Curve, over: [Real; 2], to: &Field, unsure: Real, s: &Search)
         breaks.extend(b.breaks().into_iter().filter(|&k| k > over[0] && k < over[1]));
         breaks.sort_by(|a, b| a.total_cmp(b));
     }
-    let told = cheb::signs(&s.rule, &breaks, unsure, TWO * unsure, &|t| to.seen(c.point(t)));
-    let gap = |t: Real| to.gap(c.point(t));
-    told.iter().filter(|k| k.signs[0] * k.signs[1] < 0.0).map(|k| numeric::roots::between(&gap, k.range[0], k.range[1])).collect()
+    let height = Height::of(c, over, to);
+    let told = match &height {
+        Some(h) => cheb::contacts(&[*h], TWO * unsure),
+        None => cheb::signs(&breaks, unsure, TWO * unsure, &|t| to.seen(c.point(t))),
+    };
+    told.iter().filter(|k| k.signs[0] * k.signs[1] < 0.0).map(|k| root(c, to, k.range, &height)).collect()
 }
 
-fn settle(c: &Curve, to: &Field, k: &Contact, fit: Real, unsure: Real) -> Real {
+fn root(c: &Curve, to: &Field, range: [Real; 2], height: &Option<Height>) -> Real {
+    let exact = height.and_then(|h| h.over(range).root());
+    exact.unwrap_or_else(|| numeric::roots::between(&|t| to.gap(c.point(t)), range[0], range[1]))
+}
+
+fn settle(c: &Curve, to: &Field, k: &Contact, (noughts, fit, unsure): (Option<[Real; 2]>, Real, Real), height: &Option<Height>) -> Real {
     let gap = |t: Real| to.gap(c.point(t));
+    if let Some([lo, hi]) = noughts.filter(|n| height.is_none() && k.signs[0] * k.signs[1] < 0.0) {
+        let [a, b] = [lo, hi].map(&gap);
+        if a * k.signs[0] > unsure && b * k.signs[1] > unsure {
+            return numeric::roots::between(&gap, lo, hi);
+        }
+    }
     let [a, b] = k.range.map(&gap);
     if a * b < 0.0 && a.abs().min(b.abs()) > unsure {
-        return numeric::roots::between(&gap, k.range[0], k.range[1]);
+        return root(c, to, k.range, height);
     }
     let end = (0..2).find(|&i| k.signs[i] == 0.0 && [a, b][i].abs() <= fit).map(|i| k.range[i]);
     end.unwrap_or_else(|| k.settled(&gap, &|t| to.slope(c.point(t), c.jet(t, 1)[1])))
@@ -158,7 +190,7 @@ fn settle(c: &Curve, to: &Field, k: &Contact, fit: Real, unsure: Real) -> Real {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use geom::{v3, Frame, V3};
+    use geom::{v2, v3, Frame, V3};
     use shape::TURN;
 
     #[test]
@@ -179,6 +211,27 @@ mod tests {
                     let x = l.point(t);
                     if x.y.atan2(x.x).abs() < wide * 0.99 {
                         assert!(first(&sheet).is_some_and(|u| (u - t).abs() <= s.tol.merge), "{k} {i} {way:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn walls_that_leave_a_tip() {
+        for (o, z, x) in [(V3::ZERO, V3::Z, V3::X), (v3(5.0, 0.0, -2.0), v3(0.48, 0.6, 0.64), V3::Y), (v3(-31.7, 12.3, 0.1), v3(-0.36, 0.48, -0.8), V3::X)] {
+            let f = Frame::toward(o, z, x);
+            for lean in [0.01, 0.4, 0.8, 1.5].map(Real::new) {
+                let (sin, cos) = lean.sin_cos();
+                let cone = Surface::Cone { f, sin, cos };
+                for k in 0..7 {
+                    let u = numeric::real::<i32>(k);
+                    let (c, r) = Curve::segment(o, cone.point(v2(u, 5.0)));
+                    let wall = Field::wall(&c, r, &cone, Real::new(1e-9));
+                    let n = cone.normal(v2(u, 1.0)).cross(c.tangent(ZERO));
+                    for i in 0..45 {
+                        let e = cone.point(v2(u + ONE + numeric::real::<i32>(i % 5), HALF.powi(i))) - o;
+                        assert!((wall.gap(o + e) - e.dot(n)).abs() < 1e-13, "{k} {i}");
                     }
                 }
             }
@@ -225,7 +278,7 @@ mod tests {
             let top = Curve::Circle { f: Frame::WORLD.at(V3::Z), r: Real::new(3.0) };
             let h = hits(&top, [1.0, 2.0], &Field::of(t), &all, &s);
             assert!(h.at.is_empty() && h.along == [[ONE, TWO]], "{h:?}");
-            let wall = Field::Wall { curve: &top, range: [ZERO, TURN], on: t };
+            let wall = Field::wall(&top, [ZERO, TURN], t, s.tol.merge);
             let (l, r) = Curve::segment(v3(0.0, 0.0, 1.0), v3(5.0, 0.0, 1.0));
             assert!((hits(&l, r, &wall, &all, &s).at[0] - 3.0).abs() < 1e-12);
         }

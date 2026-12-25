@@ -248,7 +248,7 @@ fn radii_that_grow_about_leaning_turns() {
     }
 }
 
-fn bevels(b: &Body, edges: &[usize], first: &dyn Fn(V3) -> bool, width: Width) -> Vec<Bevel> {
+pub fn bevels(b: &Body, edges: &[usize], first: &dyn Fn(V3) -> bool, width: Width) -> Vec<Bevel> {
     let one = |&edge: &usize| {
         let beside = |f: &usize| b.faces()[*f].loops.iter().flatten().any(|u| u.edge == edge);
         let all: Vec<usize> = (0..b.faces().len()).filter(beside).collect();

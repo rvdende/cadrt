@@ -14,14 +14,14 @@ use geom::{Frame, V3};
 use shape::{Curve, Surface};
 use skin::{rail, Drawing, Near, Origin};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn vary(body: &Body, edge: usize, from: V3, radii: [Real; 2]) -> Made<Body> {
     if !radii.iter().all(|&r| r > 0.0) {
         return Err(Refusal::Invalid("a radius that is not above nought".to_string()));
     }
     let parts = Parts::from(body);
-    let whole = Near::new(&parts, vec![true; parts.faces.len()], [ZERO, ZERO], false, false);
+    let whole = Near::new(&parts, body.regions().to_vec(), vec![true; parts.faces.len()], [ZERO, ZERO], false, false);
     let merge = whole.tol.merge;
     let creases = Creases::new(&whole, &[edge], true)?;
     if creases.bend[edge] == 0.0 {
@@ -47,7 +47,7 @@ pub fn vary(body: &Body, edge: usize, from: V3, radii: [Real; 2]) -> Made<Body> 
     for f in chain.links.iter().flat_map(|&(e, _)| whole.users[e].iter().map(|u| u.0)) {
         on.faces[f].surface = parts.faces[f].surface.past(reach * 2.0);
     }
-    let near = Near::new(&on, vec![true; parts.faces.len()], [ZERO, ZERO], false, false);
+    let near = Near::new(&on, on.regions(), vec![true; parts.faces.len()], [ZERO, ZERO], false, false);
     let up = creases.bend[edge];
     let mut roll = Roll { creases: &creases, near: &near, up, r: most, reach, arcs: Vec::new(), limits: BTreeSet::new() };
     let mut out = Drawing::new(parts.clone());
@@ -65,11 +65,11 @@ pub fn vary(body: &Body, edge: usize, from: V3, radii: [Real; 2]) -> Made<Body> 
     creases.covered(&roll.limits, &mut out);
     let (cuts, fills) = if up > 0.0 { (made, Vec::new()) } else { (Vec::new(), made) };
     let places: Vec<V3> = chain.links.iter().map(|l| parts.edges[l.0].mid_point()).collect();
-    blended(body, near.tol, &places, &out, &cuts, &fills)
+    blended(body, &whole, &places, &out, &cuts, &fills)
 }
 
 impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
-    pub(crate) fn strip(&mut self, s: &Stretch, stands: &dyn Fn(Real) -> Option<Across>, most: [Real; 2], reach: Real, out: &mut Drawing) -> Made<Patch> {
+    pub(crate) fn strip(&mut self, s: &Stretch, stands: &impl Fn(Real) -> Option<Across>, most: [Real; 2], reach: Real, out: &mut Drawing) -> Made<Patch> {
         let (near, creases, up) = (self.near, self.creases, self.up);
         let (edge, faces, sides) = (&near.parts.edges[s.edge], &near.parts.faces, s.sides);
         let square = |k: usize| creases.ends.iter().any(|end| (end.edge, end.k) == (s.edge, k));
@@ -92,7 +92,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             end
         });
         let lost = Cell::new(false);
-        let known: RefCell<HashMap<u64, Across>> = RefCell::new(HashMap::new());
+        let known: RefCell<BTreeMap<u64, Across>> = RefCell::new(BTreeMap::new());
         let find = |t: Real| {
             let a = stands(t).unwrap_or_else(|| {
                 lost.set(true);
@@ -116,14 +116,14 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let limits: Vec<Wall> = limits.into_iter().flatten().collect();
         let line = vec![Path { curve: edge.curve.clone(), range: edge.range, along: true }];
         let touched = sides.map(Origin::Face);
-        let knots = || knots(&curve, range);
+        let knots = || knots(&curve, range, near.tol.merge);
         let even = near.within(range, [-near.tol.fit, near.tol.fit], &|t| at(t).r - first.r);
         let rests = even && near.together(range, &|t| [at(t).o, first.o]);
         let way = if even && !rests { rail(near, &curve, range, false, &knots, &|t| at(t).o - curve.point(t))? } else { None };
         if let Some(c) = way.filter(|_| !lost.get()) {
             return self.tube(&c, first.r, range, [At::Open; 2], touched, (limits, line), out);
         }
-        let surface = if rests { Surface::Sphere { f: Frame::WORLD.at(first.o), r: first.r } } else { carried(near, &curve, range, false, &knots, (2, Across::knots()), &|t| at(t).row())? };
+        let surface = if rests { Surface::Sphere { f: Frame::WORLD.at(first.o), r: first.r } } else { carried(near, &curve, range, false, &knots, (2, skin::arc_knots()), &|t| at(t).row())? };
         let rails = [0, 1].map(|k| {
             let foot = |t: Real| at(t).end(k);
             let ends = range.map(foot);

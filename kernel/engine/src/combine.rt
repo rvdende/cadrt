@@ -2,12 +2,11 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, PI, Real, TWO};
 use crate::{build, Candidates, Solid};
 use brep::{Body, Made, Parts};
 use geom::Bounds;
 
-pub fn combine(bodies: &[&Body], rule: &dyn Fn(&[bool]) -> bool) -> Made<Body> {
+pub fn combine(bodies: &[&Body], rule: &impl Fn(&[bool]) -> bool) -> Made<Body> {
     let bounds = bodies.iter().fold(Bounds::EMPTY, |b, x| b.join(&x.bounds()));
     let tol = brep::tol(&bounds, bodies.iter().flat_map(|b| b.faces().iter()));
     let mut parts = Parts::new();
@@ -17,7 +16,8 @@ pub fn combine(bodies: &[&Body], rule: &dyn Fn(&[bool]) -> bool) -> Made<Body> {
     let owner: Vec<[usize; 2]> = bodies.iter().enumerate().flat_map(|(i, b)| (0..b.faces().len()).map(move |f| [i, f])).collect();
     let group: Vec<usize> = owner.iter().map(|o| o[0]).collect();
     let solids: Vec<Solid> = bodies.iter().map(|b| Solid::new(b, tol)).collect();
-    build(&Candidates::new(&parts, &group), tol, &|p, n, on| {
+    let regions = bodies.iter().flat_map(|b| b.regions().iter().cloned()).collect();
+    build(&Candidates::new(&parts, regions, &group), tol, &|p, n, on| {
         let own = |i: usize| on.iter().map(|&f| owner[f]).filter(|o| o[0] == i).map(|o| o[1]).collect::<Vec<usize>>();
         let sides: Vec<[bool; 2]> = solids.iter().enumerate().map(|(i, s)| s.sides(p, n, &own(i))).collect::<Option<Vec<[bool; 2]>>>()?;
         Some([0, 1].map(|k| rule(&sides.iter().map(|s| s[k]).collect::<Vec<bool>>())))
@@ -46,7 +46,7 @@ mod tests {
     use geom::{v3, Frame, V3};
     use make::*;
     use measure::mass;
-    use PI;
+    use numeric::{Elementary, PI, Real, TWO};
 
     fn shape(b: &Body) -> (usize, usize, usize) {
         (b.faces().len(), b.edges().len(), b.vertices().len())

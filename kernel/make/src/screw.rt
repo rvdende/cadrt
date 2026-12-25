@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::cheb::{contacts, pieces, smooth, Rule};
+use numeric::cheb::{contacts, pieces, smooth, within};
 use numeric::{Elementary, HALF, ONE, Real, TWO, ZERO};
 use brep::Path;
 use geom::{Affine, Bounds, Frame, Twist, V3};
@@ -126,14 +126,14 @@ impl Screw {
         if self.rise == 0.0 { x.y.atan2(x.x) / self.angle } else { x.z / self.rise }
     }
 
-    pub fn parts(&self, p: &Path, rule: &Rule, tol: Tol) -> Vec<Path> {
+    pub fn parts(&self, p: &Path, tol: Tol) -> Vec<Path> {
         let mut cuts = p.range.to_vec();
         if self.rise == 0.0 {
             for k in 0..2 {
                 let d = [self.axis.x, self.axis.y][k];
                 let off = |t: Real| (p.curve.point(t) - self.axis.o).dot(d);
                 let slope = |t: Real| p.curve.jet(t, 1)[1].dot(d);
-                let found = contacts(&pieces(rule, &p.breaks(), tol.fit, &|_, _| false, &|t| smooth(off(t))), tol.merge);
+                let found = contacts(&pieces(&p.breaks(), tol.fit, &|_, _| false, &|t| smooth(off(t))), tol.merge);
                 cuts.extend(found.iter().map(|c| c.settled(&off, &slope)).filter(|&t| self.off(p.curve.point(t)) <= tol.merge));
             }
         }
@@ -155,10 +155,9 @@ impl Screw {
         if self.angle == 0.0 {
             return between(p, &p.moved(&self.at(1.0)), tol.merge);
         }
-        let rule = Rule::new();
         let keeps = |f: &dyn Fn(V3) -> Real| {
             let first = f(p.from());
-            rule.within(p.range, [-tol.merge, tol.merge], tol.fit, &|t| f(p.curve.point(t)) - first)
+            within(p.range, [-tol.merge, tol.merge], tol.fit, &|t| f(p.curve.point(t)) - first)
         };
         if keeps(&|x| self.off(x)) {
             return Surface::Cylinder { f: self.axis, r: self.off(p.from()) };
@@ -172,7 +171,7 @@ impl Screw {
         let far = [p.from(), p.middle(), p.to()].into_iter().max_by(|a, b| self.off(*a).total_cmp(&self.off(*b))).unwrap_or(p.from());
         let f = self.axis.at(self.axis.o);
         let f = Frame::toward(f.o, f.z, self.frame(far).x);
-        let flat = rule.within(p.range, [-tol.merge, tol.merge], tol.fit, &|t| f.local(p.curve.point(t)).y);
+        let flat = within(p.range, [-tol.merge, tol.merge], tol.fit, &|t| f.local(p.curve.point(t)).y);
         let known = if flat { Some(p.clone()) } else { meridian(p, &f, tol) };
         if let Some(s) = known.and_then(|p| spun(&p, &f, self.angle, tol)) {
             return s;

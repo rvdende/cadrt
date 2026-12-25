@@ -11,6 +11,8 @@ use engine::{Candidates, Solid};
 use geom::{Affine, V3};
 use meet::Search;
 use shape::Surface;
+use std::cell::OnceCell;
+use std::ops::Range;
 
 #[derive(Clone, Drop)]
 pub enum Change {
@@ -51,7 +53,7 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
             Some(Change::Gone) => None,
             Some(Change::To(t)) => Some(t.clone()),
         };
-        let one = |a: &Surface, b: &Surface| a.same(b, at, within.diagonal(), tol.merge);
+        let one = |a: &Surface, b: &Surface| a.same(b, &|| at, within.diagonal(), tol.merge);
         let found = halves.iter().position(|h| {
             one(&f.surface, &h.old) == Some(f.flip == h.flip)
                 && match (&new, &h.new) {
@@ -105,20 +107,14 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
     }
     let gone: Vec<Piece> = were.iter().flatten().filter(|s| halves[of[s.face]].new.is_none()).filter_map(|s| {
         let kept = |f: usize| halves[of[f]].new.is_some();
-        let fences: Vec<(usize, bool)> = s.fences.iter().copied().filter(|x| parts[x.0].iter().any(|&f| kept(f))).collect();
-        if fences.is_empty() { None } else { Some(Piece { face: s.face, fences }) }
+        if s.fences.iter().any(|x| parts[x.0].iter().any(|&f| kept(f))) { Some(s.clone()) } else { None }
     }).collect();
     let old = Solid::new(body, tol);
+    let regions = own.regions();
     let mut seen: [Vec<(Place, bool)>; 2] = [Vec::new(), Vec::new()];
-    let mut beyond: [Vec<(Place, bool)>; 2] = [Vec::new(), Vec::new()];
-    for (i, p, n) in engine::regions(&Candidates::new(&own, &group), tol)? {
-        let Some(&face) = active.get(i) else {
-            for (k, solid) in old.sides(p, n, &old.touching(p)).into_iter().flatten().enumerate() {
-                beyond[0].push((before(&were, p, n, k == 0), solid));
-                beyond[1].push((after(p, n, k == 0), solid));
-            }
-            continue;
-        };
+    let cut = |asked: Range<usize>| engine::regions(&Candidates { asked, ..Candidates::new(&own, regions.clone(), &group) }, tol);
+    for (i, p, n) in cut(0..active.len())? {
+        let face = active[i];
         for front in [true, false] {
             let solid = front == body.faces()[face].flip;
             seen[0].push((before(&were, p, n, front), solid));
@@ -146,13 +142,25 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
         let closed = f.curve.period().is_some();
         all.edge(f.curve.clone(), f.range, if closed { [ends[0]; 2] } else { ends });
     }
-    let tell = |k: usize, at: &Place| solid(&seen[k], at).or_else(|| known(&beyond[k], at));
-    let out = engine::build(&Candidates::new(&all, &group), tol, &|p, n, _| {
+    let beyond: OnceCell<[Vec<(Place, bool)>; 2]> = OnceCell::new();
+    let look_beyond = || {
+        let found = cut(active.len()..own.faces.len()).unwrap_or_default();
+        let mut out = [Vec::new(), Vec::new()];
+        for (_, p, n) in found {
+            for (k, solid) in old.sides(p, n, &old.touching(p)).into_iter().flatten().enumerate() {
+                out[0].push((before(&were, p, n, k == 0), solid));
+                out[1].push((after(p, n, k == 0), solid));
+            }
+        }
+        out
+    };
+    let tell = |k: usize, at: &Place| solid(&seen[k], at).or_else(|| known(&beyond.get_or_init(&look_beyond)[k], at));
+    let out = engine::build(&Candidates::new(&all, all.regions(), &group), tol, &|p, n, _| {
         let was = old.sides(p, n, &old.touching(p))?;
         let mut out = was;
         for k in 0..2 {
             let now = tell(1, &after(p, n, k == 0));
-            if now != tell(0, &before(&were, p, n, k == 0)) {
+            if now != Some(was[k]) && now != tell(0, &before(&were, p, n, k == 0)) {
                 out[k] = now?;
             }
         }
@@ -162,7 +170,7 @@ pub fn change(body: &Body, changes: &[(usize, Change)]) -> Made<Body> {
     let facing = |i: usize, t: &Surface, flip: bool| {
         let f = &out.faces()[i];
         let at = f.surface.point(out.region(i).inner());
-        f.surface.same(t, at, size, tol.merge).map(|along| along == (f.flip == flip))
+        f.surface.same(t, &|| at, size, tol.merge).map(|along| along == (f.flip == flip))
     };
     let turned = (0..out.faces().len()).any(|i| active.iter().any(|&a| what[a].is_none() && facing(i, &body.faces()[a].surface, body.faces()[a].flip) == Some(false)));
     if out.faces().is_empty() || turned {
@@ -199,7 +207,7 @@ fn together(faces: &[usize], of: &[usize], joins: &[(usize, [usize; 2])]) -> Vec
     sheets
 }
 
-fn nearest(sheet: &Sheet, left: &dyn Fn(usize) -> bool, inner: &dyn Fn(usize) -> (Real, bool)) -> Option<bool> {
+fn nearest(sheet: &Sheet, left: &impl Fn(usize) -> bool, inner: &impl Fn(usize) -> (Real, bool)) -> Option<bool> {
     let there = sheet.iter().filter(|p| p.fences.iter().all(|&(i, side)| left(i) == side));
     there.map(|p| inner(p.face)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
 }

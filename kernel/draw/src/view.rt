@@ -34,7 +34,7 @@ pub fn view(body: &Body, on: &Frame, sag: Real) -> Made<View> {
     for (i, c) in strokes.iter().enumerate() {
         let mut cuts = c.range.to_vec();
         for (_, o) in strokes.iter().enumerate().filter(|(j, o)| *j != i && o.bounds.meets(&c.bounds)) {
-            let wall = Field::Wall { curve: &o.flat, range: o.range, on: &paper };
+            let wall = Field::wall(&o.flat, o.range, &paper, tol.merge);
             let h = hits(&c.flat, c.range, &wall, &o.bounds, &s);
             cuts.extend(h.at.into_iter().chain(h.along.into_iter().flatten()));
         }
@@ -74,7 +74,7 @@ fn strokes(body: &Body, on: &Frame, s: &Search) -> Made<Vec<Stroke>> {
         let mut ends = vec![a, b];
         for k in 0..2 {
             let grows = |t: Real| smooth([V3::X, V3::Y][k].dot(flat.jet(t, 1)[1]) * (b - a));
-            let found = pieces(&s.rule, &flat.breaks(), s.tol.fit, &|_, _| false, &grows);
+            let found = pieces(&flat.breaks(), s.tol.fit, &|_, _| false, &grows);
             ends.extend(contacts(&found, s.tol.merge).iter().filter(|c| c.signs[0] * c.signs[1] < 0.0).map(|c| c.at));
         }
         ends.sort_by(|a, b| a.total_cmp(b));

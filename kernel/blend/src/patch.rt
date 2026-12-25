@@ -124,9 +124,9 @@ impl Patch {
     }
 }
 
-pub fn blended(body: &Body, tol: Tol, places: &[V3], d: &Drawing, cuts: &[Patch], fills: &[Patch]) -> Made<Body> {
-    let any = |l: &[Patch], p: V3, n: V3| l.iter().fold([false, false], |a, x| either(a, x.sides(p, n, tol)));
-    changed(body, tol, places, d, &|p, n| [any(cuts, p, n), any(fills, p, n)])
+pub fn blended(body: &Body, near: &Near, places: &[V3], d: &Drawing, cuts: &[Patch], fills: &[Patch]) -> Made<Body> {
+    let any = |l: &[Patch], p: V3, n: V3| l.iter().fold([false, false], |a, x| either(a, x.sides(p, n, near.tol)));
+    changed(body, near, places, d, &|p, n| [any(cuts, p, n), any(fills, p, n)])
 }
 
 pub fn either(a: [bool; 2], b: [bool; 2]) -> [bool; 2] {
@@ -137,9 +137,10 @@ pub fn both(a: [bool; 2], b: [bool; 2]) -> [bool; 2] {
     [a[0] && b[0], a[1] && b[1]]
 }
 
-pub fn changed(body: &Body, tol: Tol, places: &[V3], d: &Drawing, at: &dyn Fn(V3, V3) -> [[bool; 2]; 2]) -> Made<Body> {
+pub fn changed(body: &Body, near: &Near, places: &[V3], d: &Drawing, at: &impl Fn(V3, V3) -> [[bool; 2]; 2]) -> Made<Body> {
+    let tol = near.tol;
     let solid = Solid::new(body, tol);
-    let made = engine::build(&d.candidates(), tol, &|p, n, _| {
+    let made = engine::build(&d.candidates(near), tol, &|p, n, _| {
         let own = solid.sides(p, n, &solid.touching(p))?;
         let [less, more] = at(p, n);
         Some([0, 1].map(|k| own[k] && !less[k] || more[k]))

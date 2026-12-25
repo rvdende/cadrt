@@ -49,7 +49,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                 lost.set(true);
                 ZERO
             });
-            let most = way.iter().map(|s| near.rule.extent(s.span, near.tol.fit / (self.r * self.r), &|t| bent(s, t))[1]).fold(ONE / self.r, Real::max);
+            let most = way.iter().map(|s| numeric::cheb::extent(s.span, near.tol.fit / (self.r * self.r), &|t| bent(s, t))[1]).fold(ONE / self.r, Real::max);
             let off = (ONE / most - r).abs();
             if lost.get() || off > near.tol.fit && !nears(off, last) {
                 return None;

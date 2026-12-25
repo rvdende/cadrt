@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use numeric::Real;
+use crate::look::Kept;
 use geom::V3;
 use shape::{Curve, Surface};
 use std::marker::Unconditional;
@@ -32,6 +33,7 @@ pub struct Body {
     vertices: Vec<V3>,
     edges: Vec<Edge>,
     faces: Vec<Face>,
+    kept: Kept,
     ghost closed: { specs.Closed (length vertices) (specs.ends edges) (specs.loops faces) },
 }
 
@@ -74,7 +76,7 @@ fn follow(edges: &[Edge], uses: &[Use], face: usize) -> Result<(), Fault>
 
 impl Body {
     pub fn empty() -> Body {
-        Body { vertices: Vec::new(), edges: Vec::new(), faces: Vec::new() }
+        Body { vertices: Vec::new(), edges: Vec::new(), faces: Vec::new(), kept: Kept::default() }
     }
 
     pub fn new(vertices: Vec<V3>, edges: Vec<Edge>, faces: Vec<Face>) -> Result<Body, Fault>
@@ -111,7 +113,7 @@ impl Body {
                 return Err(Fault::Unpaired { edge });
             }
         }
-        Ok(Body { vertices, edges, faces })
+        Ok(Body { vertices, edges, faces, kept: Kept::default() })
     }
 
     pub fn reversed(&self) -> Body {
@@ -123,7 +125,7 @@ impl Body {
             }
             faces.push(Face { surface: f.surface.clone(), flip: !f.flip, loops });
         }
-        Body { vertices: self.vertices.clone(), edges: self.edges.clone(), faces }
+        Body { vertices: self.vertices.clone(), edges: self.edges.clone(), faces, kept: Kept::default() }
     }
 
     pub fn reshaped(
@@ -146,7 +148,7 @@ impl Body {
             let (surface, flip) = face(i);
             faces.push(Face { surface, flip, loops: self.faces[i].loops.clone() });
         }
-        Body { vertices, edges, faces }
+        Body { vertices, edges, faces, kept: Kept::default() }
     }
 
     pub fn vertices(&self) -> &[V3] {
@@ -159,6 +161,10 @@ impl Body {
 
     pub fn faces(&self) -> &[Face] {
         &self.faces
+    }
+
+    pub(crate) fn kept(&self) -> &Kept {
+        &self.kept
     }
 }
 

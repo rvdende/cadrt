@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::{real, Elementary, HALF, ONE, Real, ZERO};
+use numeric::{Elementary, Real};
 use geom::V3;
 use nurbs::basis::clamped;
 use nurbs::H;
@@ -46,25 +46,22 @@ impl Across {
 
     pub fn row(&self) -> Vec<H> {
         let x = self.toward[0];
-        let y = self.ahead.cross(x);
-        let part = self.sweep() / 4.0;
-        let point = |k: usize| {
-            let a = part * real(k);
-            let w = if k % 2 == 1 { part.cos() } else { ONE };
-            nurbs::lift(self.o + (x * a.cos() + y * a.sin()) * (self.r / w), w)
-        };
-        (0..5).map(point).collect()
-    }
-
-    pub fn knots() -> Vec<Real> {
-        clamped(&[ZERO, HALF, ONE], 2, 2)
+        skin::arc(self.o, [x, self.ahead.cross(x)].map(|d| d * self.r), self.sweep())
     }
 }
 
-pub fn knots(c: &Curve, range: [Real; 2]) -> Vec<Real> {
+pub fn knots(c: &Curve, range: [Real; 2], merge: Real) -> Vec<Real> {
     let mut breaks = vec![range[0]];
-    if let Curve::Spline(c) = c {
-        breaks.extend(c.breaks().into_iter().filter(|&t| t > range[0] && t < range[1]));
+    let apart = |a: Real, b: Real| a < b && c.point(a).dist(c.point(b)) > merge;
+    if let Curve::Spline(s) = c {
+        for t in s.breaks().into_iter().filter(|&t| t < range[1]) {
+            if apart(breaks[breaks.len() - 1], t) {
+                breaks.push(t);
+            }
+        }
+    }
+    while breaks.len() > 1 && !apart(breaks[breaks.len() - 1], range[1]) {
+        breaks.pop();
     }
     breaks.push(range[1]);
     clamped(&breaks, DEGREE, 1)

@@ -3,7 +3,7 @@
 #![dialect(Rust)]
 
 use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, Tol, ZERO, lerp};
-use numeric::cheb::{self, smooth, Rule};
+use numeric::cheb::{self, extent, nodes, smooth, within};
 use crate::folds::unfolded;
 use crate::walls::Walls;
 use brep::{lost, Body, Made, Path, Refusal, Region, Side};
@@ -49,15 +49,14 @@ impl Walls {
             self.stand(&b.moved(&m.at(t)[0]));
         }
         let spells = m.spells();
-        let rule = Rule::new();
         let speed = |t: Real| b.bounds().corners().iter().map(|&p| m.twist(t)[0].at(p).norm()).fold(ZERO, Real::max);
-        let rate = spells.iter().map(|w| rule.extent(*w, tol.fit, &speed)[1]).fold(ZERO, Real::max) / size;
+        let rate = spells.iter().map(|w| extent(*w, tol.fit, &speed)[1]).fold(ZERO, Real::max) / size;
         let mut on: Vec<usize> = (0..b.faces().len()).collect();
         for f in 0..on.len() {
             for g in 0..f {
                 let (x, y) = (b.region(f).bounds(), b.region(g).bounds());
                 let near = x.middle().dist(y.middle()) <= HALF * (x.diagonal() + y.diagonal()) + tol.merge;
-                let one = || b.faces()[f].surface.same(&b.faces()[g].surface, x.middle(), size, tol.merge).is_some();
+                let one = || b.faces()[f].surface.same(&b.faces()[g].surface, &|| x.middle(), size, tol.merge).is_some();
                 if on[f] != on[g] && near && one() {
                     let (a, z) = (on[f].min(on[g]), on[f].max(on[g]));
                     for k in on.iter_mut() {
@@ -68,7 +67,7 @@ impl Walls {
                 }
             }
         }
-        let all: Vec<Vec<Region>> = (0..on.len()).map(|f| (0..on.len()).filter(|&g| on[g] == f).map(|g| b.region(g)).collect()).collect();
+        let all: Vec<Vec<&Region>> = (0..on.len()).map(|f| (0..on.len()).filter(|&g| on[g] == f).map(|g| b.region(g)).collect()).collect();
         let slid: Vec<bool> = all.iter().map(|l| !l.is_empty() && self.stays(l, m, &spells, rate)).collect();
         for f in 0..on.len() {
             if slid[f] {
@@ -165,7 +164,7 @@ impl Walls {
         let s = flat.as_ref().unwrap_or(s);
         if !matches!(s, Surface::Spline(_)) {
             let on = s.point(s.invert(room.middle(), None));
-            if self.still.iter().any(|&f| s.same(&self.parts.faces[f].surface, on, room.diagonal(), merge).is_some()) {
+            if self.still.iter().any(|&f| s.same(&self.parts.faces[f].surface, &|| on, room.diagonal(), merge).is_some()) {
                 return None;
             }
             self.still.push(face);
@@ -178,16 +177,16 @@ impl Walls {
         Some(face)
     }
 
-    fn stays(&self, on: &[Region], m: &Drive, spells: &[[Real; 2]], rate: Real) -> bool {
+    fn stays(&self, on: &[&Region], m: &Drive, spells: &[[Real; 2]], rate: Real) -> bool {
         let tol = self.search.tol;
         let s = &on[0].surface;
         let mut places: Vec<V3> = on.iter().flat_map(|r| r.loops.iter().flatten().flat_map(|p| [p.from(), p.middle()]).collect::<Vec<V3>>()).collect();
-        places.extend(on.iter().flat_map(|r| r.inners()).map(|q| s.point(q)));
+        places.extend(on.iter().flat_map(|r| r.inners()).map(|&q| s.point(q)));
         let most = |t: Real| {
             let w = m.twist(t)[0];
             places.iter().map(|&p| (s.normal(s.invert(p, None)).dot(w.at(p)) / rate).abs()).fold(ZERO, Real::max)
         };
-        spells.iter().all(|w| self.search.rule.within(*w, [-INFINITY, tol.merge], tol.fit, &most))
+        spells.iter().all(|w| within(*w, [-INFINITY, tol.merge], tol.fit, &most))
     }
 
     fn goes_over(&mut self, b: &Body, r: &Rib, m: &Drive, w: [Real; 2], rate: Real, still: [bool; 2]) -> Made<(Vec<(usize, usize)>, bool)> {
@@ -250,8 +249,8 @@ impl Walls {
     }
 
     fn fitted(&self, c: &Chart) -> Option<Sheet> {
-        let known = |a: Real| self.search.rule.nodes.iter().all(|&x| (c.at)(a, lerp(c.spell[0], c.spell[1], x)).is_some());
-        if !self.search.rule.nodes.iter().all(|&x| known(lerp(c.across[0], c.across[1], x))) {
+        let known = |a: Real| nodes().iter().all(|&x| (c.at)(a, lerp(c.spell[0], c.spell[1], x)).is_some());
+        if !nodes().iter().all(|&x| known(lerp(c.across[0], c.across[1], x))) {
             return None;
         }
         let knots = [clamped(&c.across, DEGREE, 1), clamped(&c.spell, DEGREE, 1)];
@@ -259,7 +258,7 @@ impl Walls {
         Some(Sheet::new(fit_surface([DEGREE; 2], knots, [false; 2], self.search.tol.fit, &at)))
     }
 
-    fn charts<'a>(&self, on: &[Region], m: &'a Drive, w: [Real; 2], rate: Real, size: Real) -> Made<Vec<Chart<'a>>> {
+    fn charts<'a>(&self, on: &[&Region], m: &'a Drive, w: [Real; 2], rate: Real, size: Real) -> Made<Vec<Chart<'a>>> {
         let tol = self.search.tol;
         let mut out: Vec<Chart> = Vec::new();
         let windows: Vec<([Real; 2], [Real; 2])> = on.iter().map(|r| r.window()).collect();
@@ -282,7 +281,7 @@ impl Walls {
                     let (a, n) = line(t);
                     (a.abs() - n.norm() * far) / rate
                 };
-                for part in below(&self.search.rule, w, tol, &past) {
+                for part in below(w, tol, &past) {
                     let at = move |a: Real, t: Real| {
                         let (h, n) = line(t);
                         let l = n.norm();
@@ -299,7 +298,7 @@ impl Walls {
                     let way = move |t: Real| m.twist(t)[0].at(o).unit();
                     let mid = way(HALF * (a + b));
                     let k = [V3::X, V3::Y, V3::Z].into_iter().min_by(|x, y| x.dot(mid).abs().total_cmp(&y.dot(mid).abs())).unwrap_or(V3::X);
-                    if !self.search.rule.within([a, b], [HALF, INFINITY], tol.fit / size, &|t| k.cross(way(t)).norm()) {
+                    if !within([a, b], [HALF, INFINITY], tol.fit / size, &|t| k.cross(way(t)).norm()) {
                         if b - a <= numeric::PART {
                             return Err(Refusal::Unsupported("a ball whose middle stops on its way".to_string()));
                         }
@@ -350,15 +349,14 @@ impl Walls {
     }
 }
 
-fn below(rule: &Rule, range: [Real; 2], tol: Tol, f: &dyn Fn(Real) -> Real) -> Vec<[Real; 2]> {
-    let found = cheb::pieces(rule, &range, tol.fit, &|_, _| false, &|t| smooth(f(t)));
+fn below(range: [Real; 2], tol: Tol, f: &impl Fn(Real) -> Real) -> Vec<[Real; 2]> {
+    let found = cheb::pieces(&range, tol.fit, &|_, _| false, &|t| smooth(f(t)));
     let mut cuts: Vec<Real> = cheb::contacts(&found, tol.merge).iter().map(|k| k.at).chain(range).collect();
     cuts.sort_by(|a, b| a.total_cmp(b));
     cuts.windows(2).filter(|w| w[1] - w[0] > numeric::PART && f(HALF * (w[0] + w[1])) < 0.0).map(|w| [w[0], w[1]]).collect()
 }
 
 fn ribs_of(b: &Body, tol: Tol) -> Made<Vec<Rib>> {
-    let rule = Rule::new();
     let mut users: Vec<Vec<(usize, bool)>> = vec![Vec::new(); b.edges().len()];
     for (f, face) in b.faces().iter().enumerate() {
         for u in face.loops.iter().flatten() {
@@ -373,7 +371,7 @@ fn ribs_of(b: &Body, tol: Tol) -> Made<Vec<Rib>> {
             let (p, d) = (e.at(t), e.curve.tangent(t));
             -b.faces()[g].normal(p).dot(b.faces()[f].normal(p).cross(if along { d } else { -d })) * size
         };
-        let [least, most] = rule.extent(e.range, tol.fit, &opens);
+        let [least, most] = extent(e.range, tol.fit, &opens);
         if most <= -tol.merge {
             continue;
         }

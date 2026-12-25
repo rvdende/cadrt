@@ -6,6 +6,7 @@ use numeric::Real;
 use crate::{Body, Edge, Face, Fault, Path, Region, Use};
 use geom::V3;
 use shape::{Curve, Surface};
+use std::rc::Rc;
 
 #[derive(Clone, Drop)]
 pub struct Parts {
@@ -74,6 +75,10 @@ impl Parts {
             Path { curve: e.curve.clone(), range: e.range, along: u.along }
         };
         Region::new(&f.surface, f.flip, f.loops.iter().map(|l| l.iter().map(path).collect()).collect())
+    }
+
+    pub fn regions(&self) -> Vec<Rc<Region>> {
+        (0..self.faces.len()).map(|f| Rc::new(self.region(f))).collect()
     }
 
     pub fn body(self) -> Result<Body, Fault> {

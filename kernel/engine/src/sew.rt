@@ -10,12 +10,12 @@ use brep::{Body, Edge, Made, Parts, Refusal, Use};
 use geom::{Bounds, V3};
 use numeric::Tol;
 use shape::Curve;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
-pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol, holds: &dyn Fn(V3) -> Option<bool>) -> Made<Body> {
+pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol, holds: &impl Fn(V3) -> Option<bool>) -> Made<Body> {
     let faces = dissolve(a, kept, tol)?;
     let mut parts = Parts { vertices: a.points.clone(), edges: Vec::new(), faces: Vec::new() };
-    let mut edge: HashMap<[usize; 3], usize> = HashMap::new();
+    let mut edge: BTreeMap<[usize; 3], usize> = BTreeMap::new();
     for (p, users) in users(&faces) {
         let piece = &a.pieces[p];
         let couples = couples(a, &faces, p, users, tol, holds)?;
@@ -37,7 +37,7 @@ pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol, holds: &dyn Fn(V3) -> Opt
     Ok(parts.body()?)
 }
 
-fn couples(a: &Arrangement, faces: &[Kept], piece: usize, users: Vec<([usize; 3], bool)>, tol: Tol, holds: &dyn Fn(V3) -> Option<bool>) -> Made<Vec<[[usize; 3]; 2]>> {
+fn couples(a: &Arrangement, faces: &[Kept], piece: usize, users: Vec<([usize; 3], bool)>, tol: Tol, holds: &impl Fn(V3) -> Option<bool>) -> Made<Vec<[[usize; 3]; 2]>> {
     let p = &a.pieces[piece];
     let ahead = users.iter().filter(|u| u.1).count();
     if 2 * ahead != users.len() {
@@ -93,7 +93,7 @@ fn couples(a: &Arrangement, faces: &[Kept], piece: usize, users: Vec<([usize; 3]
 
 type Beside = (Real, [usize; 3], bool);
 
-fn turns(round: &[Beside], gaps: &[Real], near: &dyn Fn(usize) -> bool, solid: &dyn Fn(usize) -> Option<bool>) -> Option<Vec<Beside>> {
+fn turns(round: &[Beside], gaps: &[Real], near: &impl Fn(usize) -> bool, solid: &impl Fn(usize) -> Option<bool>) -> Option<Vec<Beside>> {
     let n = round.len();
     let parted: Vec<usize> = (0..n).filter(|&i| !near(i)).collect();
     let widest = parted.iter().copied().max_by(|&i, &j| gaps[i].total_cmp(&gaps[j]))?;
@@ -151,7 +151,7 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
         let (s, t) = (&a.faces[kept[i].face].region.surface, &a.faces[kept[j].face].region.surface);
         let mid = a.pieces[p].mid();
         let size = sizes[i].max(sizes[j]);
-        let one = kept[i].face == kept[j].face || (s.spans(t) && s.same(t, mid, size, tol.merge) == Some(kept[i].flip == kept[j].flip));
+        let one = kept[i].face == kept[j].face || (s.spans(t) && s.same(t, &|| mid, size, tol.merge) == Some(kept[i].flip == kept[j].flip));
         if !one {
             continue;
         }
@@ -176,7 +176,7 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
         }
         prune(&mut runs, &a.pieces);
         let surface = &a.faces[first.face].region.surface;
-        let loops = trace(surface, first.flip, &runs, &a.pieces, &a.points)?;
+        let loops = trace(surface, first.flip, &runs, &a.pieces, &a.points, tol.merge)?;
         let round = |l: &[Run]| brep::winding(surface, &l.iter().map(|r| a.pieces[r.piece].path(r.along)).collect::<Vec<brep::Path>>()) != [ZERO, ZERO];
         let rim = |l: &Vec<Run>| round(l) && !l.iter().all(|r| runs.contains(&r.back()));
         if surface.periods().iter().all(|p| p.is_some()) && !loops.iter().any(rim) {
@@ -190,7 +190,7 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
 
 fn prune(runs: &mut Vec<Run>, pieces: &[Piece]) {
     loop {
-        let mut leaving: HashMap<usize, usize> = HashMap::new();
+        let mut leaving: BTreeMap<usize, usize> = BTreeMap::new();
         for r in runs.iter() {
             *leaving.entry(r.end(pieces, 0)).or_default() += 1;
         }

@@ -9,6 +9,8 @@ mod edit;
 #[cfg(test)]
 mod engine;
 #[cfg(test)]
+mod files;
+#[cfg(test)]
 mod flats;
 #[cfg(test)]
 mod hairs;
@@ -24,3 +26,7 @@ mod shape;
 mod sheet;
 #[cfg(test)]
 mod swept;
+#[cfg(test)]
+mod touch;
+#[cfg(test)]
+mod twice;

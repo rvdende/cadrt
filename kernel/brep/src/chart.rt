@@ -2,8 +2,8 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, DRAWN, HALF, INFINITY, ONE, Real, TWO, ZERO, real, whole};
-use geom::{v2, Frame, V2};
+use numeric::{Elementary, DRAWN, HALF, INFINITY, ONE, Real, ZERO, real, whole};
+use geom::{v2, V2};
 use shape::{Surface, TURN};
 use crate::region::{off, Path};
 
@@ -80,9 +80,23 @@ impl Chart {
                 let w = out[0] * a + out[1] * b;
                 let far = if hi > lo { core + (w - lo) / (hi - lo) } else { core };
                 let r = if cyclic { far + (core - far).ceil().max(ZERO) } else { far.max(ZERO) };
-                v2(r * t.cos(), r * t.sin())
+                let (sin, cos) = t.sin_cos();
+                v2(r * cos, r * sin)
             }
         }
+    }
+
+    pub(crate) fn gone(&self, d: V2) -> [Real; 2] {
+        let Kind::Ring { turn, out, .. } = self.kind else { return [ZERO, ONE] };
+        let unit = units(&self.surface);
+        let (a, b) = (d.x / unit[0], d.y / unit[1]);
+        [(turn[0] * a + turn[1] * b) * TURN, out[0] * a + out[1] * b]
+    }
+
+    pub(crate) fn moved(&self, x: V2, d: V2) -> V2 {
+        let (Kind::Ring { lo, hi, .. }, [turn, out]) = (self.kind, self.gone(d)) else { return d };
+        let far = if hi > lo { out / (hi - lo) } else { ZERO };
+        x.left() * turn + if x.norm() > 0.0 { x * (far / x.norm()) } else { v2(far, ZERO) }
     }
 
     pub fn back(&self, x: V2) -> V2 {
@@ -133,11 +147,11 @@ impl Chart {
         matches!(self.kind, Kind::Ring { core, .. } if core == 0.0)
     }
 
-    pub fn reach(&self, ways: &[Vec<(V2, V2, Real)>], held: [bool; 2]) -> Option<[[Real; 2]; 2]> {
+    pub fn reach(&self, ways: &[Vec<(V2, V2, Real, bool)>], held: [bool; 2]) -> Option<[[Real; 2]; 2]> {
         let with = |r: [Real; 2], x: Real, stray: Real| [r[0].min(x - stray), r[1].max(x + stray)];
         let (mut p, mut q) = ([INFINITY, -INFINITY], [INFINITY, -INFINITY]);
         let Kind::Ring { turn, out, lo, hi, core, cyclic } = self.kind else {
-            for &(a, b, stray) in ways.iter().flatten() {
+            for &(a, b, stray, _) in ways.iter().flatten() {
                 p = with(with(p, a.x, stray), b.x, stray);
                 q = with(with(q, a.y, stray), b.y, stray);
             }
@@ -154,8 +168,9 @@ impl Chart {
                 at -= (at - p[0]).round();
             }
             let start = at;
-            for &(a, b, stray) in way {
-                let near = off(v2(0.0, 0.0), a, b) - stray;
+            for &(a, b, stray, circles) in way {
+                let stray = if circles { ZERO } else { stray };
+                let near = if circles { a.norm().min(b.norm()) } else { off(v2(0.0, 0.0), a, b) - stray };
                 q = with(with(q, near, ZERO), a.norm().max(b.norm()), stray);
                 round = round || !(near > 0.0);
                 let to = at + a.cross(b).atan2(a.dot(b)) / TURN;
@@ -243,7 +258,8 @@ fn bezout(a: i64, b: i64) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use geom::{v3, V3};
+    use geom::{v3, Frame, V3};
+    use numeric::TWO;
 
     #[test]
     fn charts_go_both_ways() {

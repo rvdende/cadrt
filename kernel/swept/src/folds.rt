@@ -9,24 +9,20 @@ use geom::{v2, V2, V3};
 use meet::{contours, Search, Tail};
 use shape::Sheet;
 
-pub fn unfolded(sheet: &Sheet, out: &dyn Fn(V2) -> V3, s: &Search) -> Made<(Vec<[[Real; 2]; 2]>, Vec<(V2, Tail)>)> {
+pub fn unfolded(sheet: &Sheet, out: &impl Fn(V2) -> V3, s: &Search) -> Made<(Vec<[[Real; 2]; 2]>, Vec<(V2, Tail)>)> {
     let range = [sheet.range(0), sheet.range(1)];
     let long = sheet.long();
     let size = long[0].max(long[1]);
     let unit = v2((range[0][1] - range[0][0]) / long[0], (range[1][1] - range[1][0]) / long[1]);
     let place = |x: V2| v2(range[0][0] + x.x * unit.x, range[1][0] + x.y * unit.y);
     let area = |x: V2| {
-        let q = place(x);
-        let p = sheet.s.patch(q.x, q.y, 2);
-        let n = out(q);
-        let k = unit.x * unit.y * size;
-        let u = p.uu.cross(p.v) + p.u.cross(p.uv);
-        let v = p.uv.cross(p.v) + p.u.cross(p.vv);
-        (p.u.cross(p.v).dot(n) * k, v2(u.dot(n) * k * unit.x, v.dot(n) * k * unit.y))
+        let (q, k) = (place(x), unit.x * unit.y * size);
+        let (a, d) = sheet.fold(q, out(q));
+        (a * k, v2(d.x * k * unit.x, d.y * k * unit.y))
     };
     let still = |x: V2| {
         let q = place(x);
-        let p = sheet.s.patch(q.x, q.y, 1);
+        let p = sheet.jet(q, 1);
         let (u, v) = (p.u * unit.x, p.v * unit.y);
         let e = if u.norm2() > v.norm2() { u.unit() } else { v.unit() };
         v2(-v.dot(e), u.dot(e))
@@ -37,7 +33,7 @@ pub fn unfolded(sheet: &Sheet, out: &dyn Fn(V2) -> V3, s: &Search) -> Made<(Vec<
         let b = v2(-a.y, a.x);
         let at = |x: V2| {
             let q = place(x);
-            let p = sheet.s.patch(q.x, q.y, 2);
+            let p = sheet.jet(q, 2);
             let second = |a: V2, b: V2| {
                 p.uu * (a.x * b.x * unit.x * unit.x) + p.uv * ((a.x * b.y + a.y * b.x) * unit.x * unit.y) + p.vv * (a.y * b.y * unit.y * unit.y)
             };
@@ -63,13 +59,13 @@ pub fn unfolded(sheet: &Sheet, out: &dyn Fn(V2) -> V3, s: &Search) -> Made<(Vec<
             let d = area(x).1;
             smooth(d.x * k.x + d.y * k.y)
         };
-        for c in contacts(&pieces(&s.rule, &p.breaks(), s.tol.fit, &|_, _| false, &turns), s.tol.merge) {
+        for c in contacts(&pieces(&p.breaks(), s.tol.fit, &|_, _| false, &turns), s.tol.merge) {
             let x = p.curve.point(c.at);
             let (x, k) = (v2(x.x, x.y), still(v2(x.x, x.y)));
             let way = if k.x.abs() > k.y.abs() { 0 } else { 1 };
             let q = place(x);
             cuts[way].push(if way == 0 { q.x } else { q.y });
-            tails.push((q, (sheet.s.point(q.x, q.y), parting(x, k))));
+            tails.push((q, (sheet.jet(q, 0).p, parting(x, k))));
         }
     }
     let spans = [0, 1].map(|way| {

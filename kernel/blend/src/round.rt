@@ -35,7 +35,7 @@ fn rounded(body: &Body, edges: &[usize], r: Real, follow: bool, crossing: Crossi
         return Err(Refusal::Invalid("a radius that is not above nought".to_string()));
     }
     let parts = Parts::from(body);
-    let whole = Near::new(&parts, vec![true; parts.faces.len()], [r, r], false, false);
+    let whole = Near::new(&parts, body.regions().to_vec(), vec![true; parts.faces.len()], [r, r], false, false);
     let mut creases = Creases::new(&whole, edges, follow)?;
     let bent = |up: Real| -> Vec<usize> { (0..parts.edges.len()).filter(|&e| creases.chosen[e] && creases.bend[e] * up > 0.0).collect() };
     let (outer, inner) = (bent(ONE), bent(-ONE));
@@ -70,7 +70,7 @@ fn rounded(body: &Body, edges: &[usize], r: Real, follow: bool, crossing: Crossi
     }
     let (cuts, fills) = if up > 0.0 { (made, Vec::new()) } else { (Vec::new(), made) };
     let places: Vec<V3> = chosen.iter().map(|&e| parts.edges[e].mid_point()).collect();
-    blended(body, whole.tol, &places, &out, &cuts, &fills)
+    blended(body, &whole, &places, &out, &cuts, &fills)
 }
 
 fn runs(creases: &Creases, chosen: &[usize], up: Real) -> Result<(Vec<Vec<usize>>, Vec<(usize, usize)>), usize> {
@@ -247,7 +247,7 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing, corners: &mut
     let apart = |e: usize| {
         let (u, edge) = (&creases.near.users[e], &parts.edges[e]);
         let mean = |t: Real| (creases.near.out(u[0].0, edge.curve.point(t)) + creases.near.out(u[1].0, edge.curve.point(t))).norm() * HALF;
-        r + r / creases.near.rule.extent(edge.range, creases.near.tol.fit / r, &mean)[0]
+        r + r / numeric::cheb::extent(edge.range, creases.near.tol.fit / r, &mean)[0]
     };
     let far = chosen.iter().map(|&e| apart(e)).fold(ZERO, Real::max);
     let last: Vec<usize> = chosen.iter().flat_map(|&e| [(e, 0), (e, 1)]).filter(|&(e, k)| creases.stops_at(e, k)).map(|(e, k)| parts.edges[e].ends[k]).collect();
@@ -259,7 +259,7 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing, corners: &mut
                 on.faces[f].surface = parts.faces[f].surface.past(r * 2.0);
             }
         }
-        let mut near = Near::new(&on, kept.clone(), [r, r], false, false);
+        let mut near = Near::new(&on, on.regions(), kept.clone(), [r, r], false, false);
         if far > 0.0 && far < near.bounds.diagonal() {
             near.room = near.bounds.grow(far);
         }
@@ -267,7 +267,7 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing, corners: &mut
         let mut d = Drawing::new(Parts::new());
         d.past = (0..parts.faces.len()).map(|f| roll.runs_on(f)).collect();
         draw(&near, up > 0.0, &mut d)?;
-        let a = arrange(&d.candidates(), &Search::new(near.tol));
+        let a = arrange(&d.candidates(&near), &Search::new(near.tol));
         let (mut ways, mut points) = roll.ways(&a, &d);
         roll.end(&mut ways, &mut points);
         ways.retain(|w| !w.touched.iter().any(|o| if let Origin::Edge(e) = *o { barred(e) } else { false }));
@@ -306,6 +306,17 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing, corners: &mut
             kept[f] = true;
         }
     }
+}
+
+fn abreast(c: &Curve, range: [Real; 2], p: V3) -> Real {
+    let t = c.nearest(p, range[0], range[1]);
+    let [x, d, ..] = c.jet(t, 1);
+    t + (p - x).dot(d) / d.norm2()
+}
+
+fn short(c: &Curve, range: [Real; 2], (j, t): (usize, Real), merge: Real) -> bool {
+    let [a, b] = if j == 0 { [t, range[0]] } else { [range[1], t] };
+    c.length(a, b) > merge
 }
 
 pub(crate) fn gap(near: &Near, f: usize, q: V3) -> Real {
@@ -399,7 +410,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let eased: Vec<usize> = bends.iter().map(|b| b.corner).collect();
         let ways = if eased.is_empty() { ways } else { taken(ways, &eased) };
         let mut rests = self.rests(&mut points, d, out);
-        for w in &self.spared(joined(ways, &rests), &rests) {
+        for w in &self.spared(joined(ways, &rests, self.r, self.near.tol), &rests) {
             let p = &w.piece;
             let Some((range, ends)) = self.left(w, p, chosen, (&chains, &bends)) else { continue };
             for &pair in &w.pairs {
@@ -467,7 +478,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         Some((edge.curve.around([from.min(to), from.max(to)]), [from, to]))
     }
 
-    fn rides(&self, c: &Curve, r: Real, t: Real, touched: [Origin; 2], arc: &dyn Fn(Real) -> V3) -> bool {
+    fn rides(&self, c: &Curve, r: Real, t: Real, touched: [Origin; 2], arc: &impl Fn(Real) -> V3) -> bool {
         let near = self.near;
         let foot = |x: V3| c.point(c.refine(x, t));
         let meets = |k: usize| {
@@ -532,7 +543,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let range = [range[0].min(feet[0][0]).min(feet[0][1]), range[1].max(feet[1][0]).max(feet[1][1])];
         let c = &c.past(range);
         let ring = c.point(range[0]).dist(c.point(range[1])) <= near.tol.merge && c.tangent(range[0]).dist(c.tangent(range[1])) * near.bounds.diagonal() <= near.tol.merge;
-        let knots = || knots(c, range);
+        let knots = || knots(c, range, near.tol.merge);
         let at = |t: Real| across(near, up, c, r, t, touched);
         // About a circle of radius `m` the pipe crosses itself where a direction `d` of its section has `r d·n ≥ m`, `n` toward
         // the circle's middle: a ball that would roll there cannot make the round.
@@ -554,7 +565,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let surface = match c {
             Curve::Line { o, d } => Surface::Cylinder { f: Frame::on(*o, *d), r },
             Curve::Circle { f, r: major } => Surface::Torus { f: *f, major: *major, minor: r },
-            _ => Surface::spline(known(nurbs::fit_rows(DEGREE, knots(), (2, &Across::knots()), ring, near.tol, &|t| near.loose(c, t), &|t| at(t).row()))?),
+            _ => Surface::spline(known(nurbs::fit_rows(DEGREE, knots(), (2, &skin::arc_knots()), ring, near.tol, &|t| near.loose(c, t), &|t| at(t).row()))?),
         };
         let rails = [0, 1].map(|k| match touched[k] {
             Origin::Edge(e) => Ok(self.along(e, c, range, ring)),
@@ -570,7 +581,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         range: [Real; 2],
         ring: bool,
         rails: [Option<(Curve, [Real; 2])>; 2],
-        at: &dyn Fn(Real) -> Across,
+        at: &impl Fn(Real) -> Across,
         (ends, held): ([At; 2], [Option<(Arc, [usize; 2])>; 2]),
         touched: [Origin; 2],
         (limits, edges): (Vec<Wall>, Vec<Path>),
@@ -646,7 +657,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         Patch { region: region(&out.parts, face), walls, edges }
     }
 
-    fn meets(&self, patch: usize, o: Origin, clear: &dyn Fn(usize) -> bool, out: &mut Drawing) -> BTreeSet<usize> {
+    fn meets(&self, patch: usize, o: Origin, clear: &impl Fn(usize) -> bool, out: &mut Drawing) -> BTreeSet<usize> {
         let near = self.near;
         let mut beside: BTreeSet<usize> = match o {
             Origin::Face(f) => {
@@ -683,7 +694,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             let most = chosen.iter().map(|&e| beside(e)).max().unwrap_or(0);
             let q = c.point(HALF * (range[0] + range[1]));
             let nearest = chosen.iter().copied().filter(|&e| beside(e) == most).min_by(|&a, &b| far(near, a, q).total_cmp(&far(near, b, q)));
-            let foot = |v: usize| c.nearest(near.parts.vertices[v], range[0], range[1]);
+            let foot = |v: usize| abreast(c, range, near.parts.vertices[v]);
             along.extend(nearest.map(|e| {
                 let [a, b] = edges[e].ends.map(foot);
                 (e, if a <= b { [(0, a), (1, b)] } else { [(1, b), (0, a)] })
@@ -714,7 +725,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             let lines = own.iter().filter(|_| alone).map(|&e| Path { curve: edges[e].curve.clone(), range: edges[e].range, along: true }).collect();
             for (e, feet) in run {
                 for (j, (k, from)) in feet.into_iter().enumerate() {
-                    if let Some(end) = self.creases.ends.iter().find(|end| (end.edge, end.k) == (e, k)) {
+                    if let Some(end) = self.creases.ends.iter().find(|end| (end.edge, end.k) == (e, k) && !short(c, range, (j, from), near.tol.merge)) {
                         if end.bare {
                             let at = across(near, self.up, c, self.r, range[j], pair);
                             out.cover(&Surface::Plane(Frame::on(at.o, at.ahead)), near);
@@ -755,19 +766,27 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         if !near.users[e].iter().all(|u| w.touched.contains(&Origin::Face(u.0))) {
             return None;
         }
-        let edge = &near.parts.edges[e];
-        let foot = |v: usize| c.nearest_whole(near.parts.vertices[v]);
-        let mid = c.nearest_whole(edge.mid_point());
-        let first = if edge.curve.tangent(edge.mid()).dot(c.tangent(mid)) > 0.0 { 0 } else { 1 };
-        let mut at = [first, 1 - first].map(|k| (k, foot(edge.ends[k])));
-        if let Some(turn) = c.turn(near.tol.merge) {
-            let mid = shape::wrapped(mid, HALF * (lo + hi - turn), turn);
-            let part = |x: Real| shape::wrapped(x, ZERO, turn);
-            at = [(at[0].0, mid - part(mid - at[0].1)), (at[1].0, mid + part(at[1].1 - mid))];
-        }
+        let at = self.feet(c, w.piece.range, e);
         let whole = c.period().is_some() && w.piece.ends[0] == w.piece.ends[1];
         let [a, b] = if whole { [at[0].1, at[1].1] } else { [at[0].1.max(lo), at[1].1.min(hi)] };
         if b > a && c.length(a, b) > near.tol.merge && self.rounds(w, pairs, HALF * (a + b)).iter().any(|x| x.0 == e) { Some(at) } else { None }
+    }
+
+    pub(crate) fn feet(&self, c: &Curve, [lo, hi]: [Real; 2], e: usize) -> [(usize, Real); 2] {
+        let (near, edge) = (self.near, &self.near.parts.edges[e]);
+        let mid = c.nearest_whole(edge.mid_point());
+        let beside = edge.curve.nearest(c.point(mid), edge.range[0], edge.range[1]);
+        let ends = if edge.curve.tangent(beside).dot(c.tangent(mid)) > 0.0 { [0, 1] } else { [1, 0] };
+        let [p, q] = ends.map(|k| near.parts.vertices[edge.ends[k]]);
+        let [a, b] = if let Some(turn) = c.turn(near.tol.merge) {
+            let mid = shape::wrapped(mid, HALF * (lo + hi - turn), turn);
+            let part = |x: Real| shape::wrapped(x, ZERO, turn);
+            [mid - part(mid - c.nearest_whole(p)), mid + part(c.nearest_whole(q) - mid)]
+        } else {
+            let [from, to] = c.range().unwrap_or([-INFINITY, INFINITY]);
+            [abreast(c, [from, mid], p), abreast(c, [mid, to], q)]
+        };
+        [(ends[0], a), (ends[1], b)]
     }
 
     fn squared(&self, c: &Curve, t: Real, e: usize, k: usize) -> Real {
@@ -800,8 +819,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                 let Some(span) = self.span(w, &w.pairs, end.edge) else { continue };
                 let p = &mut w.piece;
                 for (j, (k, t)) in span.into_iter().enumerate() {
-                    let past = if j == 0 { p.range[0] - t } else { t - p.range[1] };
-                    if k != end.k || past > 0.0 && p.curve.length(t.min(p.range[j]), t.max(p.range[j])) > merge {
+                    if k != end.k || short(&p.curve, p.range, (j, t), merge) {
                         continue;
                     }
                     let t = self.squared(&p.curve, t, end.edge, k);
@@ -915,7 +933,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let mut cuts: Vec<Real> = Vec::new();
         for u in face.loops.iter().flatten() {
             let e = &near.parts.edges[u.edge];
-            let wall = Field::Wall { curve: &e.curve, range: e.range, on: &face.surface };
+            let wall = Field::wall(&e.curve, e.range, &face.surface, merge);
             cuts.extend(hits(c, [ZERO, TURN], &wall, &near.bounds.grow(merge), &search).at);
         }
         cuts.sort_by(|a, b| a.total_cmp(b));
@@ -1053,16 +1071,16 @@ pub(crate) fn passed(near: &Near, f: usize, x: V3) -> Vec<Use> {
     uses.filter(beyond).collect()
 }
 
-pub(crate) fn crossed(near: &Near, (f, u): (usize, &Use), (c, range): (&Curve, [Real; 2]), far: Real, foot: &dyn Fn(Real) -> Option<V3>) -> Vec<Real> {
+pub(crate) fn crossed(near: &Near, (f, u): (usize, &Use), (c, range): (&Curve, [Real; 2]), far: Real, foot: &impl Fn(Real) -> Option<V3>) -> Vec<Real> {
     let (e, merge) = (&near.parts.edges[u.edge], near.tol.merge);
-    let wall = Field::Wall { curve: &e.curve, range: e.range, on: &near.parts.faces[f].surface };
+    let wall = Field::wall(&e.curve, e.range, &near.parts.faces[f].surface, merge);
     let skip = |a: Real, b: Real| wall.off(c.point(HALF * (a + b))) > far + c.bounds(a, b).diagonal() + merge;
     let seen = |t: Real| foot(t).map_or_else(|| smooth(ZERO / ZERO), |x| wall.seen(x));
-    let found = pieces(&near.rule, &range, near.tol.fit, &skip, &seen);
+    let found = pieces(&range, near.tol.fit, &skip, &seen);
     contacts(&found, merge).iter().map(|k| k.at).filter(|&t| foot(t).is_some_and(|x| wall.off(x) <= merge)).collect()
 }
 
-pub(crate) fn misses(near: &Near, f: usize, c: (&Curve, [Real; 2]), far: Real, foot: &dyn Fn(Real) -> Option<V3>, bars: &dyn Fn(&Use) -> bool) -> bool {
+pub(crate) fn misses(near: &Near, f: usize, c: (&Curve, [Real; 2]), far: Real, foot: &impl Fn(Real) -> Option<V3>, bars: &impl Fn(&Use) -> bool) -> bool {
     let off = |a: Real, b: Real| foot(HALF * (a + b)).is_some_and(|x| passed(near, f, x).iter().any(|u| bars(u)));
     let [lo, hi] = c.1;
     if !off(lo, hi) {

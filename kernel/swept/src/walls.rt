@@ -54,7 +54,8 @@ impl Walls {
     }
 
     pub fn build(&self, oracle: &Oracle) -> Made<Body> {
-        let c = Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, same: &self.same, lies: &self.lies, grazes: &self.grazes, onward: &self.onward, kin: &self.kin };
+        let plain = Candidates::new(&self.parts, self.parts.regions(), &self.group);
+        let c = Candidates { touch: &self.touch, same: &self.same, lies: &self.lies, grazes: &self.grazes, onward: &self.onward, kin: &self.kin, ..plain };
         engine::build(&c, self.search.tol, oracle)
     }
 
@@ -69,7 +70,7 @@ impl Walls {
                 continue;
             }
             let surface = m.sheet(&r.path, self.search.tol);
-            for path in m.parts(&r.path, &self.search.rule, self.search.tol) {
+            for path in m.parts(&r.path, self.search.tol) {
                 let next = Drawn { face: self.parts.faces.len(), flat: m.flat(&path, self.search.tol.fit), path };
                 self.wall(&next.path, &r.on, &surface, m, ends, leg);
                 for d in &drawn {
@@ -160,7 +161,7 @@ impl Walls {
         let mut cuts = range.to_vec();
         let breaks = Path { curve: c.clone(), range, along: true }.breaks();
         for f in slips {
-            let found = pieces(&self.search.rule, &breaks, tol.fit, &|_, _| false, &|t| smooth(grows(f, t)));
+            let found = pieces(&breaks, tol.fit, &|_, _| false, &|t| smooth(grows(f, t)));
             for k in contacts(&found, tol.merge) {
                 let level = |t: Real| grows(f, t).abs() <= tol.merge;
                 if !cuts.iter().any(|&t| level(t) && level(HALF * (t + k.at))) {
@@ -202,7 +203,7 @@ impl Walls {
     fn cross(&mut self, a: &Drawn, b: &Drawn, m: &Screw, leg: usize) {
         let (s, tol) = (&self.search, self.search.tol);
         let plane = Surface::Plane(Frame::WORLD);
-        let wall = Field::Wall { curve: &b.flat, range: b.path.range, on: &plane };
+        let wall = Field::wall(&b.flat, b.path.range, &plane, tol.merge);
         let found = hits(&a.flat, a.path.range, &wall, &b.flat.bounds(b.path.range[0], b.path.range[1]), s);
         let pairs = if found.along.is_empty() { &mut self.touch } else { &mut self.same };
         pairs.push([a.face, b.face]);

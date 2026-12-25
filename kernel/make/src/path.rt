@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::cheb::{pieces, smooth, Piece, Rule};
+use numeric::cheb::{extent, pieces, smooth, sums, within, Sum};
 use numeric::tol::PART;
 use numeric::{Elementary, HALF, INFINITY, ONE, Real, Tol, TWO, ZERO};
 use crate::sweep::torn;
@@ -75,14 +75,14 @@ enum Go {
 struct Track {
     path: Path,
     spans: Vec<(Real, V3, Affine)>,
-    angle: Vec<Piece>,
-    long: Vec<Piece>,
+    angle: Vec<Sum>,
+    long: Vec<Sum>,
     before: Real,
     whole: Real,
     law: Law,
 }
 
-fn value(pieces: &[Piece], t: Real) -> Real {
+fn value(pieces: &[Sum], t: Real) -> Real {
     let k = pieces.partition_point(|p| p.range[1] < t).min(pieces.len() - 1);
     pieces[k].value(t)
 }
@@ -98,11 +98,10 @@ impl Track {
     }
 
     fn new(path: &Path, law: Law, before: Real, whole: Real, fit: Real) -> Option<Track> {
-        let rule = Rule::new();
         let range = path.range;
         let ahead = |u: Real| rates(path, place(path, u))[0].unit();
         let level = path.curve.plane().map(|f| f.z);
-        let level = level.filter(|z| rule.within(range, [-PART, PART], PART, &|u| ahead(u).dot(*z)));
+        let level = level.filter(|z| within(range, [-PART, PART], PART, &|u| ahead(u).dot(*z)));
         let mut todo: Vec<[Real; 2]> = turned(path).windows(2).map(|w| [w[0], w[1]]).rev().collect();
         let mut spans: Vec<(Real, V3, Affine)> = Vec::new();
         let mut cuts = vec![range[0]];
@@ -110,7 +109,7 @@ impl Track {
         while let Some([a, b]) = todo.pop() {
             let mid = HALF * (a + b);
             let t = ahead(mid);
-            if !rule.within([a, b], [HALF, INFINITY], PART, &|u| ahead(u).dot(t)) {
+            if !within([a, b], [HALF, INFINITY], PART, &|u| ahead(u).dot(t)) {
                 if b - a <= (range[1] - range[0]) * PART {
                     return None;
                 }
@@ -136,8 +135,8 @@ impl Track {
             -a.dot(t) * a.dot(turn) / a.cross(t).norm2()
         };
         let size = path.bounds().diagonal();
-        let angle = Piece::sums(&pieces(&rule, &cuts, fit / size, &|_, _| false, &|u| smooth(spin(u))));
-        let long = Piece::sums(&pieces(&rule, &cuts, fit, &|_, _| false, &|u| smooth(rates(path, place(path, u))[0].norm())));
+        let angle = sums(&pieces(&cuts, fit / size, &|_, _| false, &|u| smooth(spin(u))));
+        let long = sums(&pieces(&cuts, fit, &|_, _| false, &|u| smooth(rates(path, place(path, u))[0].norm())));
         let mut out = Track { path: path.clone(), spans: Vec::new(), angle, long, before, whole, law };
         let mut turn = Affine::IDENTITY;
         for (k, &w) in ways.iter().enumerate() {
@@ -255,9 +254,8 @@ impl Go {
     }
 
     fn unfolds(&self, w: &Wire, tol: Tol) -> bool {
-        let rule = Rule::new();
         let least = |go: &dyn Fn(V3) -> Real| {
-            w.loops.iter().flatten().fold(INFINITY, |m, p| m.min(rule.extent(p.range, tol.fit, &|t| go(p.curve.point(t)))[0]))
+            w.loops.iter().flatten().fold(INFINITY, |m, p| m.min(extent(p.range, tol.fit, &|t| go(p.curve.point(t)))[0]))
         };
         match self {
             Go::Line { ends, by, .. } => {
@@ -278,7 +276,7 @@ impl Go {
                     let z = a.normal(w.frame.z).unit();
                     least(&|x| d.point(x).dot(z)) * long
                 };
-                m.breaks().windows(2).all(|r| rule.within([r[0], r[1]], [-tol.merge, INFINITY], tol.merge, &slowest))
+                m.breaks().windows(2).all(|r| within([r[0], r[1]], [-tol.merge, INFINITY], tol.merge, &slowest))
             }
         }
     }
@@ -358,11 +356,10 @@ fn layout(w: &Wire, way: &[Step], law: &Law, mitred: bool) -> Made<Way> {
         }
     }
     let n = way.len();
-    let rule = Rule::new();
     let long: Vec<Real> = curves
         .iter()
         .map(|p| {
-            let all = Piece::sums(&pieces(&rule, &p.breaks(), tol.fit, &|_, _| false, &|t| smooth(p.curve.jet(t, 1)[1].norm())));
+            let all = sums(&pieces(&p.breaks(), tol.fit, &|_, _| false, &|t| smooth(p.curve.jet(t, 1)[1].norm())));
             value(&all, p.range[1])
         })
         .collect();

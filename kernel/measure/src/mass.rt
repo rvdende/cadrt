@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, ONE, PART, PI, Real, TWO, ZERO, lerp, real, whole};
+use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, ONE, PART, Real, TWO, ZERO, lerp, real, whole};
 use brep::{Body, Path, Region};
 use geom::{v2, v3, Affine, Bounds, V2, V3};
 use shape::{Curve, Sheet, Surface, TURN};
@@ -58,7 +58,7 @@ impl Sum {
         (0..N).any(|k| off(k) * times > fine[k] + self.blur[k] || self.doubt[k] > fine[k])
     }
 
-    fn best(rules: &[Rule; 2], times: Real, fine: &Sums, by: &dyn Fn(&Rule) -> Sum) -> (Sums, bool) {
+    fn best(rules: &[Rule; 2], times: Real, fine: &Sums, by: &impl Fn(&Rule) -> Sum) -> (Sums, bool) {
         let first = by(&rules[0]);
         if !first.rough(&rules[0], times, fine) {
             return (first.part, true);
@@ -132,11 +132,11 @@ struct Rows {
 
 impl Rows {
     fn of(r: &Region, size: Real) -> Rows {
-        let s = &r.chart.surface;
+        let s = &r.chart().surface;
         let unit = s.periods().map(|p| p.unwrap_or(ONE));
         let wide = |s: &Sheet| s.s.breaks(0).len() < s.s.breaks(1).len();
         let mut rows = Rows { a: [ONE, ZERO], b: [ZERO, ONE], low: ZERO, high: ZERO, cyclic: false, unit, long: ONE };
-        match (r.chart.ring(), s) {
+        match (r.chart().ring(), s) {
             (Some((_, out, [low, high])), _) => {
                 let level = match s {
                     Surface::Spline(s) if out[0] * out[1] != 0.0 => wide(s),
@@ -253,7 +253,7 @@ struct Skin<'a> {
 
 impl<'a> Skin<'a> {
     fn new(r: &'a Region, within: &'a Bounds, rules: &'a [Rule; 2]) -> Skin<'a> {
-        let s = &r.chart.surface;
+        let s = &r.chart().surface;
         let size = within.diagonal();
         let reach = s.reach(within).max(size);
         let rows = Rows::of(r, size);
@@ -501,7 +501,7 @@ mod tests {
     use super::*;
     use geom::Frame;
     use make::{ball, block, cone, cylinder, extrude, line, loft, polygon, revolve, screw, spline, torus, Made, Wire};
-    use PI;
+    use numeric::PI;
 
     fn check(b: Made<Body>, volume: Real, area: Real, centre: V3) {
         let m = mass(&b.unwrap());

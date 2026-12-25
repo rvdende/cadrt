@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, ZERO};
+use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, ZERO, real};
 use crate::Near;
 use brep::{known, Made, Parts, Use};
 use engine::Candidates;
@@ -10,8 +10,10 @@ use geom::{v3, Affine, Frame, V3};
 use make::cover;
 use meet::{hits, Field, Search};
 use nurbs::basis::{clamped, following, multiplicity};
+use nurbs::H;
 use shape::{Curve, Surface, TURN};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -29,8 +31,8 @@ pub struct Drawing {
     pub lies: Vec<[usize; 2]>,
     pub origin: Vec<Origin>,
     pub past: Vec<bool>,
-    feet: HashMap<usize, usize>,
-    lows: HashMap<usize, usize>,
+    feet: BTreeMap<usize, usize>,
+    lows: BTreeMap<usize, usize>,
     own: bool,
 }
 
@@ -74,8 +76,11 @@ impl Drawing {
         self.lows[&e]
     }
 
-    pub fn candidates(&self) -> Candidates<'_> {
-        Candidates { parts: &self.parts, group: &self.group, touch: &self.touch, same: &[], lies: &self.lies, grazes: &[], onward: &[], kin: &[] }
+    pub fn candidates(&self, near: &Near) -> Candidates<'_> {
+        let own = if self.own { near.regions.len() } else { 0 };
+        let new = (own..self.parts.faces.len()).map(|f| Rc::new(self.parts.region(f)));
+        let regions = near.regions[..own].iter().cloned().chain(new).collect();
+        Candidates { touch: &self.touch, lies: &self.lies, ..Candidates::new(&self.parts, regions, &self.group) }
     }
 
     pub fn face(&mut self, s: Surface, flip: bool, loops: Vec<Vec<Use>>) -> usize {
@@ -116,11 +121,11 @@ struct Side<'a, 'b> {
     near: &'b Near<'a>,
     up: Real,
     far: Real,
-    corners: HashMap<usize, Vec<(V3, usize)>>,
-    rails: HashMap<[usize; 2], usize>,
+    corners: BTreeMap<usize, Vec<(V3, usize)>>,
+    rails: BTreeMap<[usize; 2], usize>,
     moved: Vec<Option<usize>>,
-    arcs: HashMap<usize, Vec<Arc>>,
-    posts: HashMap<[usize; 2], (usize, usize)>,
+    arcs: BTreeMap<usize, Vec<Arc>>,
+    posts: BTreeMap<[usize; 2], (usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -136,11 +141,11 @@ pub fn draw(near: &Near, behind: bool, d: &mut Drawing) -> Made<()> {
         near,
         up: if behind { -ONE } else { ONE },
         far: near.thick[behind as usize],
-        corners: HashMap::new(),
-        rails: HashMap::new(),
+        corners: BTreeMap::new(),
+        rails: BTreeMap::new(),
         moved: vec![None; near.kept.len()],
-        arcs: HashMap::new(),
-        posts: HashMap::new(),
+        arcs: BTreeMap::new(),
+        posts: BTreeMap::new(),
     };
     for f in 0..near.kept.len() {
         if near.kept[f] {
@@ -162,7 +167,7 @@ pub fn draw(near: &Near, behind: bool, d: &mut Drawing) -> Made<()> {
     Ok(())
 }
 
-pub fn rail(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &dyn Fn() -> Vec<Real>, by: &dyn Fn(Real) -> V3) -> Made<Option<Curve>> {
+pub fn rail(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &impl Fn() -> Vec<Real>, by: &impl Fn(Real) -> V3) -> Made<Option<Curve>> {
     let at = |t: Real| c.point(t) + by(t);
     let first = by(range[0]);
     if near.together(range, &|t| [by(t), first]) {
@@ -184,6 +189,20 @@ pub fn rail(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &dyn Fn
         }
     }
     known(nurbs::fit_values(DEGREE, knots(), ring, near.tol, &|t| near.loose(c, t), &|t| nurbs::lift(at(t), 1.0))).map(|c| Some(Curve::spline(c)))
+}
+
+pub fn arc(o: V3, [x, y]: [V3; 2], sweep: Real) -> Vec<H> {
+    let part = sweep / 4.0;
+    let point = |k: usize| {
+        let a = part * real(k);
+        let w = if k % 2 == 1 { part.cos() } else { ONE };
+        nurbs::lift(o + (x * a.cos() + y * a.sin()) / w, w)
+    };
+    (0..5).map(point).collect()
+}
+
+pub fn arc_knots() -> Vec<Real> {
+    clamped(&[ZERO, HALF, ONE], 2, 2)
 }
 
 pub fn between(near: &Near, curves: [&Curve; 2], range: [Real; 2]) -> Made<Surface> {
@@ -239,7 +258,7 @@ impl<'a, 'b> Side<'a, 'b> {
                 let all = sheet.s.breaks(way);
                 for &x in &all[1..all.len() - 1] {
                     let iso = Curve::spline(sheet.s.iso(1 - way, x));
-                    let wall = Field::Wall { curve: &iso, range: sheet.range(1 - way), on: s };
+                    let wall = Field::wall(&iso, sheet.range(1 - way), s, self.near.tol.merge);
                     let copies = least(multiplicity(&sheet.s.knots[way], x), sheet.s.degree[way]);
                     let found = hits(&edge.curve, edge.range, &wall, &self.near.bounds.grow(self.near.tol.merge), &search);
                     inner.extend(found.at.into_iter().map(|t| (t, copies)));
@@ -326,12 +345,19 @@ impl<'a, 'b> Side<'a, 'b> {
             return Ok(Some(s));
         }
         let Surface::Spline(sheet) = &face.surface else { return Ok(None) };
-        let knots = [0, 1].map(|k| following(&sheet.s.knots[k], sheet.s.degree[k], DEGREE));
+        let knots = |k: usize| following(&sheet.s.knots[k], sheet.s.degree[k], DEGREE);
         let at = |u: Real, v: Real| {
             let q = geom::v2(u, v);
             nurbs::lift(face.surface.point(q) + face.surface.normal(q) * by, 1.0)
         };
-        Ok(Some(Surface::spline(nurbs::fit_surface([DEGREE, DEGREE], knots, sheet.wraps, self.near.tol.fit, &at))))
+        Ok(Some(Surface::spline(match sheet.orbit() {
+            Some(o) => {
+                let (across, x) = (1 - o.way, sheet.range(o.way)[0]);
+                let moved = |t: Real| if o.way == 0 { at(x, t) } else { at(t, x) };
+                o.sheet(&known(nurbs::fit_values(DEGREE, knots(across), sheet.wraps[across], self.near.tol, &|_| ZERO, &moved))?)
+            }
+            None => nurbs::fit_surface([DEGREE, DEGREE], [knots(0), knots(1)], sheet.wraps, self.near.tol.fit, &at),
+        })))
     }
 
     fn shift(&mut self, f: usize, d: &mut Drawing) -> Made<Option<usize>> {
@@ -406,7 +432,7 @@ impl<'a, 'b> Side<'a, 'b> {
         }
         let moved = [self.moved[keeps[0].0], self.moved[keeps[1].0]];
         if self.smooth(e) {
-            if let [Some(a), Some(b)] = moved {
+            if let ([Some(a), Some(b)], true) = (moved, self.on_one(e, keeps[0].0, keeps[1].0)) {
                 d.touch.push([a, b]);
             }
             return Ok(());
@@ -415,6 +441,17 @@ impl<'a, 'b> Side<'a, 'b> {
             self.pipe(e, keeps[0], keeps[1], moved, d)?;
         }
         Ok(())
+    }
+
+    fn on_one(&self, e: usize, f: usize, g: usize) -> bool {
+        let (edge, near) = (&self.near.parts.edges[e], self.near);
+        let [a, b] = [f, g].map(|f| &near.parts.faces[f].surface);
+        a.same(b, &|| edge.mid_point(), near.bounds.diagonal(), near.tol.merge).is_some()
+    }
+
+    fn stays_off(&self, e: usize, m: usize, d: &Drawing) -> bool {
+        let (edge, s) = (&self.near.parts.edges[e], &d.parts.faces[m].surface);
+        !matches!(s, Surface::Spline(_)) || self.near.within(edge.range, [self.far - self.near.tol.merge, INFINITY], &|t| s.off(edge.curve.point(t), None))
     }
 
     fn pipe(&mut self, e: usize, a: (usize, bool), b: (usize, bool), moved: [Option<usize>; 2], d: &mut Drawing) -> Made<()> {
@@ -448,14 +485,12 @@ impl<'a, 'b> Side<'a, 'b> {
                 (Surface::Torus { f: *f, major: *r, minor: far }, bent(edge.range[0]) > near.tol.merge)
             }
             c => {
-                let knots = [self.knots(e, &[a.0, b.0]), clamped(&[ZERO, ONE], DEGREE, 1)];
-                let closed = [self.ring(e), false];
-                let at = |t: Real, v: Real| {
+                let row = |t: Real| {
                     let (p, x, y, _) = turn(t);
-                    let w = sweep(t) * v;
-                    nurbs::lift(p + (x * w.cos() + y * w.sin()) * far, 1.0)
+                    arc(p, [x, y].map(|d| d * far), sweep(t))
                 };
-                (Surface::spline(nurbs::fit_surface([DEGREE, DEGREE], knots, closed, near.tol.fit, &at)), true)
+                let knots = self.knots(e, &[a.0, b.0]);
+                (Surface::spline(known(nurbs::fit_rows(DEGREE, knots, (2, &arc_knots()), self.ring(e), near.tol, &|t| near.loose(c, t), &row))?), true)
             }
         };
         let (Some(r), Some(s), true) = (rails[0], rails[1], clear) else {
@@ -464,7 +499,7 @@ impl<'a, 'b> Side<'a, 'b> {
                 if let Some(r) = r {
                     d.lies.push([*r, i]);
                 }
-                if let Some(m) = m {
+                if let Some(m) = m.filter(|&m| self.stays_off(e, m, d)) {
                     d.touch.push([i, m]);
                 }
             }
@@ -495,7 +530,9 @@ impl<'a, 'b> Side<'a, 'b> {
         let flip = (surface.normal(q).dot(x) < 0.0) != (up < 0.0);
         let i = d.face(surface, flip, loops);
         for m in moved.into_iter().flatten() {
-            d.touch.push([i, m]);
+            if self.stays_off(e, m, d) {
+                d.touch.push([i, m]);
+            }
         }
         for (v, edge, ends, k) in own {
             let (a, b) = if k == from { (ends[1], ends[0]) } else { (ends[0], ends[1]) };
@@ -542,11 +579,10 @@ impl<'a, 'b> Side<'a, 'b> {
             }
             i
         };
-        for a in &arcs {
-            d.touch.push([i, a.pipe]);
-        }
-        for &e in edges {
-            for m in self.near.users[e].iter().filter_map(|u| self.moved[u.0]) {
+        let moved = edges.iter().flat_map(|&e| self.near.users[e].iter().filter_map(|u| self.moved[u.0]));
+        for m in arcs.iter().map(|a| a.pipe).chain(moved).collect::<BTreeSet<usize>>() {
+            let s = &d.parts.faces[m].surface;
+            if !matches!(s, Surface::Spline(_)) || s.off(p, None) >= self.far - self.near.tol.merge {
                 d.touch.push([i, m]);
             }
         }

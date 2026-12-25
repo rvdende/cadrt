@@ -4,6 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 rattle_library(
     name = "numeric",
+    const_eval = True,
     deps = ["@rattle//library/std"],
 )
 

@@ -5,7 +5,8 @@
 use geom::{v2, v3, Affine, Frame, V3};
 use make::ball;
 use nurbs::{lift, BCurve, BSurface};
-use numeric::{Elementary, HALF, ONE, PI, Real, TWO, ZERO, lerp, real};
+use crate::engine::{scattered, tumbled};
+use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, TWO, ZERO, lerp, real};
 use shape::{Curve, Surface, TURN};
 
 fn bezier(p: &[V3]) -> BCurve {
@@ -109,7 +110,7 @@ fn boxes_and_windows_of_faces() {
             let merge = part.tol().merge;
             for i in 0..part.faces().len() {
                 let r = part.region(i);
-                let (all, (u, v), on) = (r.bounds().grow(merge), r.window(), &r.chart.surface);
+                let (all, (u, v), on) = (r.bounds().grow(merge), r.window(), &r.chart().surface);
                 let mid = v2(HALF * (u[0] + u[1]), HALF * (v[0] + v[1]));
                 let mut own = r.loops.iter().flatten().fold(geom::Bounds::EMPTY, |a, p| a.join(&p.bounds()));
                 let ranges = match on {
@@ -123,7 +124,7 @@ fn boxes_and_windows_of_faces() {
                 for j in 0..31 * 31 {
                     let q = v2(lerp(ranges[0][0], ranges[0][1], real(j % 31) / 30.0), lerp(ranges[1][0], ranges[1][1], real(j / 31) / 30.0));
                     let p = on.point(q);
-                    if r.side(r.chart.of(q)) == brep::Side::In {
+                    if r.side(r.chart().of(q)) == brep::Side::In {
                         own = own.with(p);
                         let x = r.surface.invert(p, Some(mid));
                         let within = |x: Real, r: [Real; 2]| r[0] - 1e-9 <= x && x <= r[1] + 1e-9;
@@ -140,5 +141,78 @@ fn boxes_and_windows_of_faces() {
         let r = lens.region(i);
         let edges = r.loops.iter().flatten().fold(geom::Bounds::EMPTY, |a, p| a.join(&p.bounds()));
         assert!(r.bounds().diagonal() <= edges.diagonal() * 1.5, "{:?} for {edges:?}", r.bounds());
+    }
+}
+
+fn arcs(low: Real, high: Real, tall: Real) -> BSurface {
+    let w = HALF.sqrt();
+    let points = [(ONE, ZERO, ONE), (ONE, ONE, w), (ZERO, ONE, ONE)].into_iter().flat_map(|(x, y, w)| [lift(v3(x * low, y * low, ZERO), w), lift(v3(x * high, y * high, tall), w)]);
+    BSurface { degree: [2, 1], size: [3, 2], knots: [[ZERO, ZERO, ZERO, ONE, ONE, ONE].to_vec(), [ZERO, ZERO, ONE, ONE].to_vec()], points: points.collect() }
+}
+
+fn patch(k: usize, degree: [usize; 2]) -> BSurface {
+    let size = degree.map(|p| p + 1);
+    let point = |i: usize, j: usize| {
+        let n = 7 * k + i * size[1] + j;
+        let by = [2.0, 3.0, 5.0].map(|m| scattered(n, m));
+        lift(v3(real(i) + by[0] * HALF, real(j) + by[1] * HALF, by[2] * TWO), ONE + scattered(n, 7.0))
+    };
+    let points = (0..size[0]).flat_map(|i| (0..size[1]).map(move |j| (i, j))).map(|(i, j)| point(i, j)).collect();
+    BSurface { degree, size, knots: size.map(|n| (0..2 * n).map(|i| if i < n { ZERO } else { ONE }).collect()), points }
+}
+
+#[test]
+fn nearest_on_every_sheet() {
+    let f = tumbled(3);
+    let [quarter, half, whole] = [4, 2, 1].map(|k| [ZERO, TURN / real::<i32>(k)]);
+    let round = [Surface::Cylinder { f, r: ONE }, Surface::Cone { f, sin: Real::new(0.6), cos: Real::new(0.8) }];
+    let mut all: Vec<BSurface> = [0.1, 5.0, 50.0].into_iter().map(Real::new).flat_map(|h| [arcs(HALF, Real::new(0.4), h), arcs(ONE, Real::new(0.1), h), arcs(ONE, ONE, h)]).collect();
+    all.extend(round.iter().flat_map(|s| [quarter, half, whole].map(|u| s.to_spline(u, [ONE, Real::new(9.0)]))));
+    all.extend([quarter, half, whole].iter().flat_map(|&u| {
+        let ball = Surface::Sphere { f, r: TWO }.to_spline(u, [-PI / 2.0, PI / 2.0]);
+        [ball, Surface::Torus { f, major: Real::new(3.0), minor: ONE }.to_spline(u, whole)]
+    }));
+    all.extend([[1, 1], [2, 1], [1, 3], [3, 3], [5, 2]].iter().enumerate().map(|(k, &d)| patch(k, d)));
+    let steps = 40;
+    for (i, s) in all.into_iter().enumerate() {
+        let Surface::Spline(s) = Surface::spline(s) else { panic!() };
+        let at = |a: usize, b: usize, n: usize| v2(lerp(s.range(0)[0], s.range(0)[1], real(a) / real(n)), lerp(s.range(1)[0], s.range(1)[1], real(b) / real(n)));
+        let dense: Vec<V3> = (0..steps + 1).flat_map(|a| (0..steps + 1).map(move |b| (a, b))).map(|(a, b)| s.jet(at(a, b, steps), 0).p).collect();
+        for (a, b) in (0..5).flat_map(|a| (0..5).map(move |b| (a, b))) {
+            let q = at(a, b, 4);
+            for off in [ZERO, Real::new(0.01), -HALF, TWO] {
+                let p = s.jet(q, 0).p + v3(0.3, -0.5, 0.8) * off;
+                let (foot, gap) = s.nearest(p);
+                let best = dense.iter().map(|x| x.dist(p)).fold(INFINITY, Real::min);
+                assert!(gap <= best + s.close() && (s.jet(foot, 0).p.dist(p) - gap).abs() <= s.close(), "sheet {i} at {a} {b} off {off}: {gap}, not {best}");
+            }
+        }
+    }
+}
+
+#[test]
+fn nearest_beside_a_tip() {
+    for f in [Frame::WORLD, tumbled(3)] {
+        let bowl = bezier(&[(0.0, 0.0), (4.0, 0.0), (8.0, 8.0)].map(|(x, z)| f.point(Real::new(x), ZERO, Real::new(z))));
+        let ball = Surface::Sphere { f: f.at(f.point(ZERO, ZERO, TWO)), r: TWO };
+        let sheets = [shape::revolved(&bowl, &f, ZERO, TURN), ball.to_spline([ZERO, TURN], [-PI / 2.0, PI / 2.0])];
+        for (n, s) in sheets.into_iter().enumerate() {
+            let Surface::Spline(s) = Surface::spline(s) else { panic!() };
+            for (k, a) in (0..18).flat_map(|k| [0.7, 2.9, 4.712].map(|a| (k, Real::new(a)))) {
+                let (far, (y, x)) = (Real::new(10.0).powi(-k), a.sin_cos());
+                let (high, up) = if n == 0 {
+                    (far * far / 8.0, v3(-far * x / 4.0, -far * y / 4.0, ONE).unit())
+                } else {
+                    let high = far * far / (TWO + (TWO * TWO - far * far).sqrt());
+                    (high, v3(-far * x, -far * y, TWO - high) * HALF)
+                };
+                for off in [0.0, 6e-14, 1e-9, 1e-4, 0.5].map(Real::new) {
+                    let p = v3(far * x, far * y, high) + up * off;
+                    let (foot, gap) = s.nearest(f.point(p.x, p.y, p.z));
+                    let miss = s.jet(foot, 0).p.dist(f.point(far * x, far * y, high));
+                    assert!((gap - off).abs() <= 1e-13 && miss <= 1e-7, "sheet {n} at {far} {a} off {off}: {gap}, foot off by {miss}");
+                }
+            }
+        }
     }
 }

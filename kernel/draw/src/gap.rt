@@ -23,7 +23,6 @@ struct Triangle {
 #[derive(Drop)]
 struct Drawn<'a> {
     body: &'a Body,
-    regions: Vec<Region>,
     triangles: Vec<Triangle>,
 }
 
@@ -68,7 +67,7 @@ pub fn gap(a: &Body, b: &Body) -> Made<Real> {
     let search = Search::new(tol);
     let mut asked = HashSet::new();
     let close = pairs.iter().filter(|p| p.0 <= 0.0).map(|p| (a.triangles[p.1].face, b.triangles[p.2].face)).filter(|&x| asked.insert(x));
-    if close.into_iter().any(|(f, g)| !sections(&a.regions[f], &b.regions[g], &mut Vec::new(), &[], &search).arcs.is_empty()) {
+    if close.into_iter().any(|(f, g)| !sections(a.body.region(f), b.body.region(g), &mut Vec::new(), &[], &search).arcs.is_empty()) {
         return Ok(ZERO);
     }
     if best > most + tol.merge {
@@ -143,12 +142,12 @@ impl<'a> Drawn<'a> {
                 triangles.push(Triangle { face, at: t.map(|k| skin.places[k]), edges, off: if exact { ZERO } else { sag } });
             }
         }
-        Ok(Drawn { body, regions: (0..body.faces().len()).map(|f| body.region(f)).collect(), triangles })
+        Ok(Drawn { body, triangles })
     }
 
     fn parts(&self, triangle: usize) -> Vec<Part<'_>> {
         let t = &self.triangles[triangle];
-        let mut out = vec![Part::Face(&self.regions[t.face])];
+        let mut out = vec![Part::Face(self.body.region(t.face))];
         out.extend(t.edges.iter().map(|&e| Part::Edge(&self.body.edges()[e])));
         out
     }

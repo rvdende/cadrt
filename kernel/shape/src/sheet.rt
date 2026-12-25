@@ -2,11 +2,13 @@
 
 #![dialect(Rust)]
 
-use numeric::{drawn_turn, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, PI, Real, ZERO};
+use numeric::{drawn_turn, lerp, DRAWN, EPSILON, Elementary, HALF, INFINITY, ONE, PART, PI, Real, ZERO};
 use geom::{v2, v3, Bounds, Frame, Tree, V2, V3};
-use nurbs::{BCurve, BSurface, Patch, H};
-use crate::Curvature;
+use nurbs::{BCurve, BSurface, Patch, Spans, H};
+use crate::orbit::{carried, Orbit};
+use crate::{Curvature, Curve};
 use std::cell::OnceCell;
+use std::marker::Unconditional;
 
 #[derive(Drop)]
 pub struct Sheet {
@@ -16,41 +18,139 @@ pub struct Sheet {
     pub bounds: Bounds,
     close: Real,
     stretches: [Vec<Real>; 2],
-    pieces: OnceCell<Pieces>,
+    spans: Spans,
+    breaks: [Vec<Real>; 2],
+    blocks: OnceCell<Block>,
+    orbit: OnceCell<Option<Orbit>>,
+}
+
+pub type Foot = (V2, Patch);
+
+#[derive(Drop)]
+struct Block {
+    cells: [[usize; 2]; 2],
+    bounds: Bounds,
+    below: OnceCell<Below>,
 }
 
 #[derive(Drop)]
-struct Pieces {
-    cells: Vec<Cell>,
-    tree: Tree<usize>,
+enum Below {
+    Halves(Box<[Block; 2]>),
+    Pieces(Vec<Piece>, Tree<usize>),
 }
 
 #[derive(Drop)]
-struct Cell {
-    piece: BSurface,
+struct Piece {
+    s: BSurface,
     middle: V2,
+    at: Patch,
     bounds: Bounds,
     frame: Frame,
     within: Bounds,
     folds: bool,
+    halves: OnceCell<Vec<Piece>>,
 }
 
-impl Cell {
-    fn new(piece: BSurface, close: Real) -> Cell {
-        let (middle, frame, within) = laid(&piece);
-        let bounds = piece.bounds(piece.range(0), piece.range(1));
+impl Piece {
+    fn new(s: BSurface, close: Real) -> Piece {
+        let (u, v) = (s.range(0), s.range(1));
+        let middle = v2(HALF * (u[0] + u[1]), HALF * (v[0] + v[1]));
+        let at = s.patch(middle.x, middle.y, 2);
+        let frame = Frame::toward(at.p, at.u.cross(at.v), at.u);
         let net = |h: &H| frame.local(nurbs::drop(*h));
-        let wide = [0, 1].iter().all(|&way| reach(&piece, way, &net) > close);
-        let folds = wide && (frame.z == V3::ZERO || folds(&piece, &net, close));
-        Cell { piece, middle, bounds, frame, within, folds }
+        let within = s.points.iter().fold(Bounds::EMPTY, |b, h| b.with(net(h)));
+        let wide = [0, 1].iter().all(|&way| reach(&s, way, &net) > close);
+        let folds = wide && (frame.z == V3::ZERO || folds(&s, &net, close));
+        Piece { middle, at, bounds: s.bounds(u, v), frame, within, folds, halves: OnceCell::new(), s }
     }
 
-    fn parts(&self, close: Real) -> Vec<Cell> {
-        halves(&self.piece, &|way| turning(&self.piece, way, close)).into_iter().map(|s| Cell::new(s, close)).collect()
+    fn halves(&self, close: Real) -> &[Piece] {
+        self.halves.get_or_init(|| halves(&self.s, &|way| turning(&self.s, way, close)).into_iter().map(|s| Piece::new(s, close)).collect())
     }
 }
 
-fn halves(s: &BSurface, most: &dyn Fn(usize) -> Real) -> Vec<BSurface> {
+impl Block {
+    fn new(sheet: &Sheet, cells: [[usize; 2]; 2]) -> Block {
+        let [u, v] = [0, 1].map(|way| cells[way].map(|k| sheet.breaks[way][k]));
+        Block { cells, bounds: sheet.s.bounds(u, v), below: OnceCell::new() }
+    }
+
+    fn below(&self, sheet: &Sheet) -> &Below {
+        self.below.get_or_init(|| {
+            let [u, v] = [0, 1].map(|way| self.cells[way].map(|k| sheet.breaks[way][k]));
+            let many = self.cells.map(|c| c[1] - c[0] > 1);
+            if many == [false; 2] {
+                let mut all = Vec::new();
+                divide(&sheet.s.between(u, v), sheet.bounds.diagonal() * DRAWN, sheet.close, &mut all);
+                let tree = Tree::new(all.iter().enumerate().map(|(i, c)| (c.bounds, i)).collect());
+                return Below::Pieces(all, tree);
+            }
+            let middle = v2(HALF * (u[0] + u[1]), HALF * (v[0] + v[1]));
+            let long = |a: V2, b: V2| {
+                let [a, m, b] = [a, middle, b].map(|q| sheet.s.point(q.x, q.y));
+                a.dist(m) + m.dist(b)
+            };
+            let is_tall = || long(v2(middle.x, v[0]), v2(middle.x, v[1])) > long(v2(u[0], middle.y), v2(u[1], middle.y));
+            let way = if many[1] && (!many[0] || is_tall()) { 1 } else { 0 };
+            let [a, b] = self.cells[way];
+            let half = |over: [usize; 2]| {
+                let mut cells = self.cells;
+                cells[way] = over;
+                Block::new(sheet, cells)
+            };
+            Below::Halves(Box::new([half([a, (a + b) / 2]), half([(a + b) / 2, b])]))
+        })
+    }
+
+    fn all(&self, sheet: &Sheet, good: &(dyn Fn(&Bounds) -> bool + Unconditional), see: &mut (dyn FnMut(&Piece) + Unconditional)) {
+        if !good(&self.bounds) {
+            return;
+        }
+        match self.below(sheet) {
+            Below::Halves(halves) => halves.iter().for_each(|h| h.all(sheet, good, see)),
+            Below::Pieces(all, tree) => {
+                let mut on = Vec::new();
+                tree.all(good, &mut on);
+                on.into_iter().for_each(|i| see(&all[i]));
+            }
+        }
+    }
+
+    fn nearest<F: FnMut(&Piece) -> Real + Unconditional>(&self, sheet: &Sheet, p: V3, far: Real, see: &mut F) -> Real {
+        match self.below(sheet) {
+            Below::Pieces(all, tree) => tree.nearest(p, far, &mut |i: usize| see(&all[i])),
+            Below::Halves(halves) => {
+                let [a, b] = &**halves;
+                let off = |h: &Block| h.bounds.dist2(p);
+                let (first, last) = if off(a) <= off(b) { (a, b) } else { (b, a) };
+                let near = if off(first) < far { first.nearest(sheet, p, far, see) } else { far };
+                if off(last) < near { last.nearest(sheet, p, near, see) } else { near }
+            }
+        }
+    }
+}
+
+fn slopes(j: &Patch, p: V3) -> ([Real; 2], [Real; 3]) {
+    let d = j.p - p;
+    ([d.dot(j.u), d.dot(j.v)], [j.u.norm2() + d.dot(j.uu), j.u.dot(j.v) + d.dot(j.uv), j.v.norm2() + d.dot(j.vv)])
+}
+
+fn valley([a, b, c]: [Real; 3]) -> bool {
+    a > 0.0 && a * c - b * b > 0.0
+}
+
+fn upward(j: &Patch, full: [Real; 3]) -> [Real; 3] {
+    let flat = [j.u.norm2(), j.u.dot(j.v), j.v.norm2()];
+    let area = |[a, b, c]: [Real; 3]| a * c - b * b;
+    let (det, sum) = (area(full), flat[0] * full[2] - flat[1] * full[1] * 2.0 + flat[2] * full[0]);
+    if det > 0.0 {
+        return if sum > 0.0 { full } else { full.map(|x| -x) };
+    }
+    let root = (sum * sum - area(flat) * det * 4.0).sqrt();
+    if root > 0.0 { [0, 1, 2].map(|k| (sum * full[k] - det * flat[k] * 2.0) / root) } else { flat }
+}
+
+fn halves(s: &BSurface, most: &impl Fn(usize) -> Real) -> Vec<BSurface> {
     let r = [s.range(0), s.range(1)];
     let m = r.map(|r| HALF * (r[0] + r[1]));
     let open = [0, 1].map(|way| r[way][0] < m[way] && m[way] < r[way][1]);
@@ -63,7 +163,7 @@ fn halves(s: &BSurface, most: &dyn Fn(usize) -> Real) -> Vec<BSurface> {
     vec![s.between(r[0], [r[1][0], m[1]]), s.between(r[0], [m[1], r[1][1]])]
 }
 
-fn reach(s: &BSurface, way: usize, net: &dyn Fn(&H) -> V3) -> Real {
+fn reach(s: &BSurface, way: usize, net: &impl Fn(&H) -> V3) -> Real {
     let [n, m] = s.size;
     let at = |i: usize, j: usize| net(if way == 0 { &s.points[j * m + i] } else { &s.points[i * m + j] });
     let (lines, count) = if way == 0 { (m, n) } else { (n, m) };
@@ -80,20 +180,36 @@ impl Sheet {
         let wraps = [s.wraps(0, close), s.wraps(1, close)];
         let poles = [0, 1].map(|way| [0, 1].map(|end| pole(&s, way, end, close)));
         let stretches = [0, 1].map(|way| s.stretches(way, tol.fit));
-        Sheet { s, wraps, poles, bounds, close, stretches, pieces: OnceCell::new() }
+        let breaks = [0, 1].map(|way| s.breaks(way));
+        Sheet { spans: Spans::surface(&s), s, wraps, poles, bounds, close, stretches, breaks, blocks: OnceCell::new(), orbit: OnceCell::new() }
     }
 
-    fn pieces(&self) -> &Pieces {
-        self.pieces.get_or_init(|| {
-            let mut cells = Vec::new();
-            for u in self.s.breaks(0).windows(2) {
-                for v in self.s.breaks(1).windows(2) {
-                    let piece = self.s.between([u[0], u[1]], [v[0], v[1]]);
-                    divide(&piece, self.bounds.diagonal() * DRAWN, self.close, &mut cells);
-                }
+    pub fn closed(&self) -> Option<Sheet> {
+        let wraps = [0, 1].map(|way| self.wraps[way] || self.poles[way] == [None, None] && self.s.meets(way, self.close));
+        if wraps == self.wraps { None } else { Some(Sheet { wraps, ..Sheet::new(self.s.clone()) }) }
+    }
+
+    pub fn leaves(&self) -> Vec<BSurface> {
+        let cuts = [0, 1].map(|way| {
+            let [a, b] = self.range(way);
+            let mut cuts = self.s.kinks(way);
+            if cuts.is_empty() && self.wraps[way] && !self.s.wraps(way, self.close) {
+                cuts.push(HALF * (a + b));
             }
-            Pieces { tree: Tree::new(cells.iter().enumerate().map(|(i, c)| (c.bounds, i)).collect()), cells }
-        })
+            cuts.insert(0, a);
+            cuts.push(b);
+            cuts
+        });
+        let [us, vs] = cuts.each_ref().map(|c| c.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<[Real; 2]>>());
+        us.iter().flat_map(|&u| vs.iter().map(|&v| self.s.between(u, v)).collect::<Vec<BSurface>>()).collect()
+    }
+
+    fn blocks(&self) -> &Block {
+        self.blocks.get_or_init(|| Block::new(self, [0, 1].map(|way| [0, self.breaks[way].len() - 1])))
+    }
+
+    pub fn orbit(&self) -> Option<&Orbit> {
+        self.orbit.get_or_init(|| Orbit::of(&self.s)).as_ref()
     }
 
     pub fn close(&self) -> Real {
@@ -101,7 +217,9 @@ impl Sheet {
     }
 
     pub fn middles(&self) -> Vec<V2> {
-        self.pieces().cells.iter().map(|c| c.middle).collect()
+        let mut out = Vec::new();
+        self.blocks().all(self, &|_| true, &mut |c: &Piece| out.push(c.middle));
+        out
     }
 
     pub fn stretches(&self, way: usize) -> &[Real] {
@@ -109,7 +227,7 @@ impl Sheet {
     }
 
     pub fn stretch(&self, q: V2) -> Option<[[usize; 2]; 2]> {
-        if self.poles.iter().flatten().flatten().any(|p| self.s.point(q.x, q.y).dist(*p) <= self.close) {
+        if self.poles.iter().flatten().flatten().any(|p| self.jet(q, 0).p.dist(*p) <= self.close) {
             return None;
         }
         Some([(0, q.x), (1, q.y)].map(|(way, x)| {
@@ -123,6 +241,22 @@ impl Sheet {
         self.s.range(way)
     }
 
+    pub fn laps(&self, way: usize, [lo, hi]: [Real; 2]) -> Vec<[Real; 2]> {
+        let [a, b] = self.range(way);
+        let long = b - a;
+        if !(lo < hi && hi - lo < long) {
+            return vec![[a, b]];
+        }
+        let mut out = vec![[lo.max(a), hi.min(b)]];
+        if self.wraps[way] {
+            let start = lo - ((lo - a) / long).floor() * long;
+            let end = start + (hi - lo);
+            out = vec![[start, end.min(b)], [a, end - long]];
+        }
+        out.retain(|r| r[0] < r[1]);
+        out
+    }
+
     pub fn into_range(&self, q: V2) -> V2 {
         let fix = |x: Real, way: usize| {
             let [a, b] = self.s.range(way);
@@ -132,7 +266,7 @@ impl Sheet {
         v2(fix(q.x, 0), fix(q.y, 1))
     }
 
-    fn wrapped(&self, q: V2) -> V2 {
+    pub fn wrapped(&self, q: V2) -> V2 {
         let fix = |x: Real, way: usize| {
             let [a, b] = self.s.range(way);
             if self.wraps[way] { x - ((x - a) / (b - a)).floor() * (b - a) } else { x }
@@ -145,33 +279,47 @@ impl Sheet {
             let [a, b] = self.s.range(1 - way);
             let c = self.s.iso(way, HALF * (a + b));
             let r = c.range();
-            crate::Curve::spline(c).length(r[0], r[1])
+            Curve::spline(c).length(r[0], r[1])
         })
     }
 
+    pub fn jet(&self, q: V2, order: usize) -> Patch {
+        self.spans.patch(&self.s, q.x, q.y, order)
+    }
+
     pub fn patch(&self, u: Real, v: Real, order: usize) -> Patch {
-        let q = self.into_range(v2(u, v));
-        self.s.patch(q.x, q.y, order)
+        self.jet(self.into_range(v2(u, v)), order)
     }
 
     pub fn foot(&self, p: V3, guess: V2) -> (V2, Real) {
-        let mut q = self.into_range(guess);
-        let mut last = INFINITY;
+        let q = self.into_range(guess);
+        let (foot, gap) = self.settle(p, (q, self.jet(q, 2)));
+        (foot.0, gap)
+    }
+
+    pub fn settle(&self, p: V3, from: Foot) -> (Foot, Real) {
+        self.settled(p, from, None).unwrap_or((from, INFINITY))
+    }
+
+    fn grain(&self, p: V3) -> Real {
+        self.bounds.reach().max(p.largest())
+    }
+
+    fn settled(&self, p: V3, (mut q, mut j): Foot, known: Option<(V2, Real)>) -> Option<(Foot, Real)> {
         let size = [self.s.range(0), self.s.range(1)].map(|r| r[1] - r[0]);
-        let mut j = self.s.patch(q.x, q.y, 2);
+        let mut last = INFINITY;
         let mut gap = j.p.dist(p);
         loop {
-            let d = j.p - p;
-            let g = [d.dot(j.u), d.dot(j.v)];
-            let (e, f, h) = (j.u.norm2(), j.u.dot(j.v), j.v.norm2());
-            let full = [e + d.dot(j.uu), f + d.dot(j.uv), h + d.dot(j.vv)];
-            let valley = full[0] > 0.0 && full[0] * full[2] - full[1] * full[1] > 0.0;
-            let [a, b, c] = if valley { full } else { [e, f, h] };
+            let (g, full) = slopes(&j, p);
+            if known.is_some_and(|known| self.drains(q, (g, full, gap), known)) {
+                return None;
+            }
+            let [a, b, c] = upward(&j, full);
             let mut step = match numeric::solve::two(a, b, b, c, g) {
                 Some([x, y]) => v2(-x, -y),
-                None if e >= h && e > 0.0 => v2(-g[0] / e, 0.0),
-                None if h > 0.0 => v2(0.0, -g[1] / h),
-                None => return (q, gap),
+                None if a >= c && a > 0.0 => v2(-g[0] / a, 0.0),
+                None if c > 0.0 => v2(0.0, -g[1] / c),
+                None => return Some(((q, j), gap)),
             };
             for way in 0..2 {
                 let [lo, hi] = self.s.range(way);
@@ -194,41 +342,48 @@ impl Sheet {
                 }
             }
             let mut next = self.into_range(q + step);
-            let mut ahead = self.s.patch(next.x, next.y, 2);
+            let mut ahead = self.jet(next, 2);
             let mut there = ahead.p.dist(p);
             // The distance tells a foot's place only to the root of its rounding; from there on the steps tell.
-            let scale = p.largest() + gap;
-            let rises = |there: Real| !(there <= gap) && !numeric::negligible(there - gap, scale);
-            while rises(there) && step.norm() > EPSILON * size[0].max(size[1]) {
+            let scale = self.grain(p) + gap;
+            let taken = |way: usize, x: Real, dx: Real| {
+                let [lo, hi] = self.s.range(way);
+                if self.wraps[way] { dx } else { (x + dx).max(lo).min(hi) - x }
+            };
+            let rises = |there: Real, step: V2| {
+                let (x, y) = (taken(0, q.x, step.x), taken(1, q.y, step.y));
+                let told = -(g[0] * x + g[1] * y) - HALF * (a * x * x + c * y * y) - b * x * y;
+                let most = (gap * gap - told.max(0.0)).max(0.0).sqrt();
+                !(there <= most) && !numeric::negligible(there - most, scale)
+            };
+            while rises(there, step) && step.norm() > EPSILON * size[0].max(size[1]) {
                 step = step * 0.5;
                 next = self.into_range(q + step);
-                ahead = self.s.patch(next.x, next.y, 2);
+                ahead = self.jet(next, 2);
                 there = ahead.p.dist(p);
             }
-            let moved = (step.x / size[0]).abs().max((step.y / size[1]).abs());
+            let moved = ahead.p.dist(j.p);
             let still = numeric::negligible(gap - there, scale);
-            if rises(there) || still && !(moved < HALF * last) {
-                return (q, gap);
+            if rises(there, step) || still && !numeric::nears(moved, last) {
+                return Some(((q, j), gap));
             }
             q = next;
             j = ahead;
             gap = there;
-            if moved <= EPSILON {
-                return (q, gap);
+            if numeric::negligible(moved, scale) {
+                return Some(((q, j), gap));
             }
             last = moved;
         }
     }
 
-    pub fn beyond(&self, p: V3, guess: V2) -> Option<V2> {
+    pub fn beyond(&self, p: V3, (mut q, mut j): Foot) -> Option<Foot> {
         let size = [self.s.range(0), self.s.range(1)].map(|r| r[1] - r[0]);
-        let mut q = guess;
         let mut last = INFINITY;
         loop {
-            let j = self.s.patch(q.x, q.y, 2);
-            let d = j.p - p;
-            let (a, b, c) = (j.u.norm2() + d.dot(j.uu), j.u.dot(j.v) + d.dot(j.uv), j.v.norm2() + d.dot(j.vv));
-            let [x, y] = numeric::solve::two(a, b, b, c, [d.dot(j.u), d.dot(j.v)])?;
+            let (g, full) = slopes(&j, p);
+            let [a, b, c] = if valley(full) { full } else { [j.u.norm2(), j.u.dot(j.v), j.v.norm2()] };
+            let [x, y] = numeric::solve::two(a, b, b, c, g)?;
             q = self.wrapped(v2(q.x - x, q.y - y));
             for (way, x) in [(0, q.x), (1, q.y)] {
                 let [lo, hi] = self.s.range(way);
@@ -237,16 +392,17 @@ impl Sheet {
                 }
             }
             let moved = (x / size[0]).abs().max((y / size[1]).abs());
-            if !(moved > EPSILON && numeric::nears(moved, last)) {
-                let least = a > 0.0 && a * c - b * b > 0.0;
-                return if least && moved.min(last) <= EPSILON.sqrt() { Some(q) } else { None };
+            let told = last.is_finite() && moved <= EPSILON.sqrt() && moved * (moved / last).powi(2) <= EPSILON;
+            if told || !(moved > EPSILON && numeric::nears(moved, last)) {
+                return if valley(full) && moved.min(last) <= EPSILON.sqrt() { Some((q, j.ahead(-x, -y))) } else { None };
             }
             last = moved;
+            j = self.jet(q, 2);
         }
     }
 
     pub fn past(&self, p: V3, q: V2) -> [Real; 2] {
-        let j = self.s.patch(q.x, q.y, 1);
+        let j = self.jet(q, 1);
         let d = p - j.p;
         let of = |way: usize| {
             let (x, out, along) = if way == 0 { (q.x, j.u, j.v.unit()) } else { (q.y, j.v, j.u.unit()) };
@@ -262,7 +418,7 @@ impl Sheet {
     pub fn next(&self, p: V3, guess: V2) -> Option<V2> {
         let size = [self.s.range(0), self.s.range(1)].map(|r| r[1] - r[0]);
         let mut q = self.into_range(guess);
-        let mut here = self.s.patch(q.x, q.y, 1);
+        let mut here = self.jet(q, 1);
         let mut slopes = here;
         let mut last = INFINITY;
         for taken in 0.. {
@@ -289,51 +445,67 @@ impl Sheet {
                 break;
             }
             last = moved;
-            here = self.s.patch(q.x, q.y, 1);
+            here = self.jet(q, 1);
         }
         let q = self.into_range(q);
-        if self.s.point(q.x, q.y).dist(p) <= self.close { Some(q) } else { None }
+        if self.jet(q, 0).p.dist(p) <= self.close { Some(q) } else { None }
     }
 
     pub fn nearest(&self, p: V3) -> (V2, Real) {
-        self.nearer(p, (v2(0.0, 0.0), INFINITY))
+        let (foot, gap) = self.nearer(p, None);
+        (foot.0, gap)
     }
 
-    pub fn nearer(&self, p: V3, known: (V2, Real)) -> (V2, Real) {
-        let mut best = known;
-        let Pieces { cells, tree } = self.pieces();
-        tree.nearest(p, best.1 * best.1, &mut |i: usize| {
-            let c = &cells[i];
+    pub fn nearer(&self, p: V3, known: Option<(Foot, Real)>) -> (Foot, Real) {
+        let mut best = known.unwrap_or_else(|| {
+            let q = self.middle();
+            ((q, self.jet(q, 0)), INFINITY)
+        });
+        self.blocks().nearest(self, p, best.1 * best.1, &mut |c: &Piece| {
             if c.within.dist2(c.frame.local(p)) < best.1 * best.1 {
-                let before = best.1;
-                if c.folds {
+                let known = if best.1.is_finite() { Some((best.0 .0, best.1)) } else { None };
+                let found = if !c.folds {
+                    self.settled(p, (c.middle, c.at), known)
+                } else {
+                    let before = best.1;
                     self.about_fold(p, c, &mut best);
-                }
-                if !c.folds || best.1 < before {
-                    let found = self.foot(p, if c.folds { best.0 } else { c.middle });
-                    if found.1 < best.1 {
-                        best = found;
-                    }
+                    if best.1 < before { self.settled(p, best.0, None) } else { None }
+                };
+                if let Some(found) = found.filter(|f| f.1 < best.1) {
+                    best = found;
                 }
             }
-            if numeric::negligible(best.1, p.largest()) { ZERO } else { best.1 * best.1 }
+            if numeric::negligible(best.1, self.grain(p)) { ZERO } else { best.1 * best.1 }
         });
         best
     }
 
-    fn about_fold(&self, p: V3, piece: &Cell, best: &mut (V2, Real)) {
+    fn drains(&self, q: V2, (g, full, far): ([Real; 2], [Real; 3], Real), (to, gap): (V2, Real)) -> bool {
+        let [a, b, d] = full;
+        valley(full) && numeric::solve::two(a, b, b, d, g).is_some_and(|[x, y]| {
+            let away = |q: V2| [(0, to.x - q.x), (1, to.y - q.y)].map(|(way, d)| {
+                let [lo, hi] = self.s.range(way);
+                if self.wraps[way] { crate::wrapped(d, HALF * (lo - hi), hi - lo).abs() } else { d.abs() }
+            });
+            let (before, after) = (away(q), away(self.into_range(q - v2(x, y))));
+            let (drop, told) = (far * far - gap * gap, g[0] * x + g[1] * y);
+            after[0] <= before[0] * HALF && after[1] <= before[1] * HALF && (told - drop).abs() <= drop * HALF
+        })
+    }
+
+    fn about_fold(&self, p: V3, piece: &Piece, best: &mut (Foot, Real)) {
         let middle = piece.middle;
         let least = piece.within.dist2(piece.frame.local(p)).max(piece.bounds.dist2(p)).sqrt();
-        let here = piece.piece.point(middle.x, middle.y).dist(p);
+        let here = piece.at.p.dist(p);
         if here < best.1 {
-            *best = (middle, here);
+            *best = ((middle, piece.at), here);
         }
-        if least >= best.1 || numeric::negligible(best.1, p.largest()) {
+        if least >= best.1 || numeric::negligible(best.1, self.grain(p)) {
             return;
         }
-        let parts = if best.1 - least <= self.close || !piece.folds { Vec::new() } else { piece.parts(self.close) };
+        let parts: &[Piece] = if best.1 - least <= self.close || !piece.folds { &[] } else { piece.halves(self.close) };
         if parts.is_empty() {
-            let found = self.foot(p, middle);
+            let found = self.settle(p, (middle, piece.at));
             if found.1 < best.1 {
                 *best = found;
             }
@@ -346,8 +518,40 @@ impl Sheet {
         }
     }
 
+    pub fn rim(&self, c: &Curve, loose: Real) -> Option<[V2; 2]> {
+        let Curve::Spline(c) = c else { return None };
+        [(0, 0), (0, 1), (1, 0), (1, 1)].into_iter().find_map(|(way, end)| self.runs_along(c, way, end, loose))
+    }
+
+    fn runs_along(&self, c: &BCurve, way: usize, end: usize, loose: Real) -> Option<[V2; 2]> {
+        let BSurface { degree, size, knots, points } = &self.s;
+        let (on, last, still) = (1 - way, size[way] - 1, &knots[way]);
+        let clamped = [still[degree[way]] == still[0], still[last + 1] == still[last + 1 + degree[way]]][end];
+        if !clamped || c.degree != degree[on] || c.points.len() != size[on] {
+            return None;
+        }
+        let (n, m, along) = (size[on], c.knots.len(), &knots[on]);
+        let own = |i: usize| points[if way == 0 { end * last * size[1] + i } else { i * size[1] + end * last }];
+        [false, true].into_iter().find_map(|back| {
+            let turned = |i: usize, n: usize| if back { n - 1 - i } else { i };
+            let [v, w] = [c.points[0][3], own(turned(0, n))[3]];
+            let point = |i: usize| {
+                let (a, b) = (c.points[i], own(turned(i, n)));
+                nurbs::drop(a).dist(nurbs::drop(b)) <= loose && numeric::negligible(a[3] * w - b[3] * v, a[3] * w)
+            };
+            let [from, to] = [0, m - 1].map(|i| along[turned(i, m)]);
+            let rate = (to - from) / (c.knots[m - 1] - c.knots[0]);
+            let knot = |i: usize| numeric::negligible(from + (c.knots[i] - c.knots[0]) * rate - along[turned(i, m)], from.abs().max(to.abs()));
+            if !((0..n).all(point) && (0..m).all(knot)) {
+                return None;
+            }
+            let (x, start) = (self.range(way)[end], from - c.knots[0] * rate);
+            Some(if way == 0 { [v2(x, start), v2(0.0, rate)] } else { [v2(start, x), v2(rate, 0.0)] })
+        })
+    }
+
     pub fn ends(&self, q: V2, step: V3) -> bool {
-        let j = self.s.patch(q.x, q.y, 1);
+        let j = self.jet(q, 1);
         let across = j.u.dot(j.v);
         let by = numeric::solve::two(j.u.norm2(), across, across, j.v.norm2(), [step.dot(j.u), step.dot(j.v)]);
         by.is_none_or(|[x, y]| [q.x + x, q.y + y].iter().zip([0, 1]).any(|(x, way)| {
@@ -359,11 +563,9 @@ impl Sheet {
     pub fn crossed(&self, o: V3, d: V3) -> Option<Vec<(V2, Real)>> {
         let f = Frame::on(o, d);
         let inv = v3(ONE / d.x, ONE / d.y, ONE / d.z);
-        let mut on = Vec::new();
-        let Pieces { cells, tree } = self.pieces();
-        tree.all(&|b| b.grow(self.close).hit(o, inv), &mut on);
         let mut out = Vec::new();
-        let told = on.iter().map(|&i| &cells[i]).all(|c| self.pierced(&f, &c.piece, &mut out));
+        let mut told = true;
+        self.blocks().all(self, &|b| b.grow(self.close).hit(o, inv), &mut |c: &Piece| told = told && self.pierced(&f, &c.s, &mut out));
         if told { Some(out) } else { None }
     }
 
@@ -405,7 +607,7 @@ impl Sheet {
         let mut q = v2(HALF * (a[0] + a[1]), HALF * (b[0] + b[1]));
         let mut last = INFINITY;
         loop {
-            let j = self.s.patch(q.x, q.y, 1);
+            let j = self.jet(q, 1);
             let (p, u, v) = (f.local(j.p), f.along(j.u), f.along(j.v));
             let [x, y] = numeric::solve::two(u.x, v.x, u.y, v.y, [p.x, p.y])?;
             q = v2(q.x - x, q.y - y);
@@ -416,31 +618,26 @@ impl Sheet {
             let moved = (x / size[0]).abs().max((y / size[1]).abs());
             if !(moved > EPSILON && numeric::nears(moved, last)) {
                 let q = held(q);
-                let p = f.local(self.s.point(q.x, q.y));
+                let p = f.local(self.jet(q, 0).p);
                 return if moved.min(last) <= EPSILON.sqrt() && p.x.hypot(p.y) <= self.close { Some((q, p.z)) } else { None };
             }
             last = moved;
         }
     }
 
-    pub fn poles_at(&self, p: V3, close: Real) -> Vec<Pole> {
-        let mut out = Vec::new();
-        for way in 0..2 {
-            for end in 0..2 {
-                if self.poles[way][end].is_some_and(|x| x.dist(p) <= close) {
-                    out.push((way, self.s.range(way)[end], end == 1));
-                }
-            }
-        }
-        out
+    pub fn poles_at(&self, p: V3, close: Real) -> Poles {
+        [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(way, end)| {
+            let is_here = self.poles[way][end].is_some_and(|x| x.dist(p) <= close);
+            if is_here { Some((way, self.s.range(way)[end], end == 1)) } else { None }
+        })
     }
 
     pub fn same(&self, other: &Sheet, at: V3, tol: Real) -> Option<bool> {
         let (q, r) = (self.invert(at, None), other.invert(at, None));
-        if self.s.point(q.x, q.y).dist(other.s.point(r.x, r.y)) > tol {
+        if self.jet(q, 0).p.dist(other.jet(r, 0).p) > tol {
             return None;
         }
-        let (j, k) = (self.s.patch(q.x, q.y, 1), other.s.patch(r.x, r.y, 1));
+        let (j, k) = (self.jet(q, 1), other.jet(r, 1));
         let (uu, uv, vv) = (k.u.dot(k.u), k.u.dot(k.v), k.v.dot(k.v));
         let det = uu * vv - uv * uv;
         let along = |d: V3| [(d.dot(k.u) * vv - d.dot(k.v) * uv) / det, (d.dot(k.v) * uu - d.dot(k.u) * uv) / det];
@@ -480,6 +677,60 @@ impl Sheet {
         if one { Some(j.u.cross(j.v).dot(k.u.cross(k.v)) > 0.0) } else { None }
     }
 
+    fn spans(&self, n: V3) -> bool {
+        let long = [0, 1].map(|way| self.range(way)[1] - self.range(way)[0]);
+        let size = self.bounds.diagonal();
+        n.norm() * long[0] * long[1] > size * size * PART
+    }
+
+    fn middle(&self) -> V2 {
+        let [x, y] = [0, 1].map(|way| HALF * (self.range(way)[0] + self.range(way)[1]));
+        v2(x, y)
+    }
+
+    pub fn upright(&self, q: V2, j: &Patch) -> V3 {
+        let n = j.u.cross(j.v);
+        if self.spans(n) {
+            return n.unit();
+        }
+        let (j, d) = (self.jet(q, 2), self.middle() - q);
+        let (u, v) = (j.uu * d.x + j.uv * d.y, j.uv * d.x + j.vv * d.y);
+        let first = j.u.cross(v) + u.cross(j.v);
+        if self.spans(first) { first.unit() } else { u.cross(v).unit() }
+    }
+
+    pub fn fold(&self, q: V2, n: V3) -> (Real, V2) {
+        let j = self.jet(q, 2);
+        let (u, v) = (j.uu.cross(j.v) + j.u.cross(j.uv), j.uv.cross(j.v) + j.u.cross(j.vv));
+        (j.u.cross(j.v).dot(n), v2(u.dot(n), v.dot(n)))
+    }
+
+    pub fn curvature(&self, q: V2) -> Curvature {
+        let step = EPSILON.sqrt().sqrt();
+        let fix = |x: Real, way: usize| {
+            let [a, b] = self.range(way);
+            let lo = if self.poles[way][0].is_some() { lerp(a, b, step) } else { x };
+            let hi = if self.poles[way][1].is_some() { lerp(b, a, step) } else { x };
+            x.max(lo).min(hi)
+        };
+        let q = self.into_range(v2(fix(q.x, 0), fix(q.y, 1)));
+        let j = self.jet(q, 2);
+        let n = self.upright(q, &j);
+        if self.spans(j.u.cross(j.v)) {
+            return Curvature::of(&j, n);
+        }
+        let inward = q.lerp(self.middle(), step);
+        let beside = self.jet(inward, 2);
+        let c = Curvature::of(&beside, self.upright(inward, &beside));
+        let (d, dd) = if j.u.norm2() >= j.v.norm2() { (j.u, j.uu) } else { (j.v, j.vv) };
+        let (a, flat, sharp) = (d.unit(), -dd.dot(n) / d.norm2(), ONE / numeric::tol::noise(self.bounds.reach()));
+        if c.most > -c.least {
+            Curvature { most: sharp, least: flat, along: n.cross(a) }
+        } else {
+            Curvature { most: flat, least: -sharp, along: a }
+        }
+    }
+
     pub fn invert(&self, p: V3, guess: Option<V2>) -> V2 {
         if let Some(g) = guess {
             if let Some((way, x, _)) = nearest_pole(self.poles_at(p, self.close), g) {
@@ -495,9 +746,10 @@ impl Sheet {
 }
 
 pub type Pole = (usize, Real, bool);
+pub type Poles = [Option<Pole>; 4];
 
-pub fn nearest_pole(all: Vec<Pole>, q: V2) -> Option<Pole> {
-    all.into_iter().min_by(|a, b| ([q.x, q.y][a.0] - a.1).abs().total_cmp(&([q.x, q.y][b.0] - b.1).abs()))
+pub fn nearest_pole(all: Poles, q: V2) -> Option<Pole> {
+    all.into_iter().flatten().min_by(|a, b| ([q.x, q.y][a.0] - a.1).abs().total_cmp(&([q.x, q.y][b.0] - b.1).abs()))
 }
 
 fn pole(s: &BSurface, way: usize, end: usize, close: Real) -> Option<V3> {
@@ -509,7 +761,7 @@ fn pole(s: &BSurface, way: usize, end: usize, close: Real) -> Option<V3> {
     if (1..count).all(|j| at(j).dist(first) <= close) { Some(first) } else { None }
 }
 
-fn divide(s: &BSurface, smallest: Real, close: Real, out: &mut Vec<Cell>) {
+fn divide(s: &BSurface, smallest: Real, close: Real, out: &mut Vec<Piece>) {
     let (u, v) = (s.range(0), s.range(1));
     let bounds = s.bounds(u, v);
     let turn = [0, 1].map(|way| turning(s, way, close));
@@ -525,16 +777,7 @@ fn divide(s: &BSurface, smallest: Real, close: Real, out: &mut Vec<Cell>) {
         }
         return;
     }
-    out.push(Cell::new(s.clone(), close));
-}
-
-fn laid(s: &BSurface) -> (V2, Frame, Bounds) {
-    let (u, v) = (s.range(0), s.range(1));
-    let middle = v2(HALF * (u[0] + u[1]), HALF * (v[0] + v[1]));
-    let j = s.patch(middle.x, middle.y, 1);
-    let frame = Frame::toward(j.p, j.u.cross(j.v), j.u);
-    let within = s.points.iter().fold(Bounds::EMPTY, |b, h| b.with(frame.local(nurbs::drop(*h))));
-    (middle, frame, within)
+    out.push(Piece::new(s.clone(), close));
 }
 
 fn grazes(s: &BSurface, way: V3, close: Real) -> bool {
@@ -551,7 +794,7 @@ fn grazes(s: &BSurface, way: V3, close: Real) -> bool {
     [u[0], u[2]].iter().all(|&x| [v[0], v[2]].iter().all(|&y| slope(x, y) <= steep))
 }
 
-fn folds(s: &BSurface, net: &dyn Fn(&H) -> V3, close: Real) -> bool {
+fn folds(s: &BSurface, net: &impl Fn(&H) -> V3, close: Real) -> bool {
     let [n, m] = s.size;
     let at = |i: usize, j: usize| net(&s.points[i * m + j]);
     let mut legs: [Vec<V2>; 2] = [Vec::new(), Vec::new()];
@@ -598,20 +841,31 @@ fn turning(s: &BSurface, way: usize, close: Real) -> Real {
 }
 
 pub fn revolved(c: &BCurve, f: &Frame, lo: Real, hi: Real) -> BSurface {
-    let unit = crate::Curve::Circle { f: Frame::WORLD, r: ONE }.to_spline(lo, hi);
-    let mut points = Vec::with_capacity(unit.points.len() * c.points.len());
-    for a in &unit.points {
-        let (cos, sin, w) = (a[0] / a[3], a[1] / a[3], a[3]);
-        for h in &c.points {
-            let p = f.local(nurbs::drop(*h));
-            let q = f.point(p.x * cos - p.y * sin, p.x * sin + p.y * cos, p.z);
-            points.push(nurbs::lift(q, w * h[3]));
-        }
-    }
-    BSurface {
-        degree: [2, c.degree],
-        size: [unit.points.len(), c.points.len()],
-        knots: [unit.knots, c.knots.clone()],
-        points,
+    carried(&Curve::Circle { f: Frame::WORLD, r: ONE }.to_spline(lo, hi), f, c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Surface, TURN};
+    use numeric::TWO;
+    use geom::Frame;
+
+    #[test]
+    fn stretches_across_the_seam() {
+        let Surface::Spline(sheet) = Surface::spline(Surface::Cylinder { f: Frame::WORLD, r: ONE }.to_spline([ZERO, TURN], [ZERO, ONE])) else { panic!("no sheet") };
+        let near = |way: usize, r: [Real; 2], want: &[[Real; 2]]| {
+            let is = sheet.laps(way, r);
+            let alike = |(a, b): (&[Real; 2], &[Real; 2])| (0..2).all(|k| (a[k] - b[k]).abs() < 1e-14);
+            assert!(is.len() == want.len() && is.iter().zip(want).all(alike) && is.iter().all(|r| r[0] < r[1]));
+        };
+        let (narrow, one, two) = (Real::new(4.6e-9), ONE, TWO);
+        near(0, [-Real::new(2.6e-24), narrow], &[[ZERO, narrow]]);
+        near(0, [-narrow, -narrow / 2.0], &[[TURN - narrow, TURN - narrow / 2.0]]);
+        near(0, [-one, one], &[[TURN - one, TURN], [ZERO, one]]);
+        near(0, [TURN + one, TURN + two], &[[one, two]]);
+        near(0, [-one, TURN], &[[ZERO, TURN]]);
+        near(1, [-HALF / 2.0, HALF], &[[ZERO, HALF]]);
+        near(1, [one, one + HALF], &[]);
     }
 }

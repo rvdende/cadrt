@@ -2,9 +2,9 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, Real, ZERO};
-use brep::{Body, Parts};
+use brep::Body;
 use engine::Solid;
+use numeric::Elementary;
 
 #[derive(Drop)]
 pub struct Lump {
@@ -14,35 +14,24 @@ pub struct Lump {
 
 pub fn lumps(b: &Body) -> Option<Vec<Lump>> {
     let shells = b.shells();
-    if shells.len() == 1 {
-        return Some(vec![Lump { outer: shells[0].clone(), voids: Vec::new() }]);
+    if let [one] = &shells[..] {
+        return Some(vec![Lump { outer: one.clone(), voids: Vec::new() }]);
     }
-    let tol = b.tol();
-    let mut outer: Vec<(Real, Option<Solid>, Lump)> = Vec::new();
-    let mut voids = Vec::new();
+    let (mut outer, mut voids): (Vec<(Solid, Lump)>, Vec<Vec<usize>>) = (Vec::new(), Vec::new());
     for s in shells {
-        let alone = only(b, &s);
-        let volume = alone.as_ref().map_or(ZERO, |x| measure::mass(x).volume);
-        if volume < 0.0 {
-            voids.push(s);
+        let alone = Solid::of(s.iter().map(|&f| b.regions()[f].clone()).collect(), b.tol());
+        if alone.bounded()? {
+            outer.push((alone, Lump { outer: s, voids: Vec::new() }));
         } else {
-            outer.push((volume, alone.map(|x| Solid::new(&x, tol)), Lump { outer: s, voids: Vec::new() }));
+            voids.push(s);
         }
     }
-    outer.sort_by(|a, b| a.0.total_cmp(&b.0));
     for v in voids {
         let r = b.region(v[0]);
         let p = r.surface.point(r.inner());
-        let home = outer.iter().position(|o| o.1.as_ref().is_some_and(|s| s.holds(p) == Some(true)))?;
-        outer[home].2.voids.push(v);
+        let around = outer.iter_mut().filter(|o| o.0.holds(p) == Some(true));
+        let home = around.min_by(|a, b| a.0.bounds.diagonal().total_cmp(&b.0.bounds.diagonal()))?;
+        home.1.voids.push(v);
     }
-    Some(outer.into_iter().map(|o| o.2).collect())
-}
-
-fn only(b: &Body, faces: &[usize]) -> Option<Body> {
-    let mut parts = Parts { vertices: b.vertices().to_vec(), edges: b.edges().to_vec(), faces: Vec::new() };
-    for &f in faces {
-        parts.faces.push(b.faces()[f].clone());
-    }
-    parts.body().ok()
+    Some(outer.into_iter().map(|o| o.1).collect())
 }

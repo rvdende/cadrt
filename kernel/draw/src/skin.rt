@@ -20,7 +20,7 @@ pub struct Skin {
 }
 
 pub fn skin(body: &Body, face: usize, r: &Region, threads: &[Thread], places: &[V3], [sag, merge]: [Real; 2], taken: &HashSet<[usize; 2]>) -> Result<Skin, Vec<Change>> {
-    let s = &r.chart.surface;
+    let s = &r.chart().surface;
     let (mut rings, passed) = border(body, face, r, threads, places, merge);
     let tips = ends(r, &passed);
     rings.extend(tips.iter().map(|t| t.1.clone()));
@@ -105,7 +105,7 @@ pub fn skin(body: &Body, face: usize, r: &Region, threads: &[Thread], places: &[
 }
 
 fn ends(r: &Region, passed: &[Row]) -> Vec<(V3, Vec<Stop>)> {
-    let s = &r.chart.surface;
+    let s = &r.chart().surface;
     let periods = s.periods();
     let across = if periods[0].is_some() || periods[1].is_none() { 1 } else { 0 };
     let mut out: Vec<(V3, Vec<Stop>)> = Vec::new();
@@ -113,7 +113,7 @@ fn ends(r: &Region, passed: &[Row]) -> Vec<(V3, Vec<Stop>)> {
         let Some(x) = x else { continue };
         let of = |t: Real| if across == 1 { v2(t, x) } else { v2(x, t) };
         let tip = s.point(of(ZERO));
-        if !passed.contains(&(across, end == 1)) && r.side(r.chart.of(of(ZERO))) == Side::In {
+        if !passed.contains(&(across, end == 1)) && r.side(r.chart().of(of(ZERO))) == Side::In {
             let period = periods[1 - across].unwrap_or(ONE);
             let ahead = (across == 1) == (end == 0);
             let turn = |k: usize| period * real::<usize>(if ahead { k } else { THIRDS - k }) / real::<usize>(THIRDS);
@@ -151,7 +151,7 @@ fn cut_out(r: &Region, cloth: &Cloth, flat: &Flat, inside: &[bool]) -> Skin {
                 let mut beside = spots[k];
                 let [a, b] = [spots[next][i], spots[(k + 2) % 3][i]];
                 beside[i] = a + (b - a) / 2;
-                r.chart.surface.normal(cloth.grid.param(beside))
+                r.chart().surface.normal(cloth.grid.param(beside))
             });
             corners[k] = out.places.len();
             number[v[k]] = Some(corners[k]);

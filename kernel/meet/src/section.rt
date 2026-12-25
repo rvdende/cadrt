@@ -25,8 +25,19 @@ pub struct Sections {
     pub lost: Vec<V3>,
 }
 
+fn on_rim(r: &Region, both: &[Path], merge: Real) -> Option<usize> {
+    let Surface::Spline(sheet) = &r.surface else { return None };
+    let rim = |p: &&Path| {
+        let q = sheet.invert(p.middle(), None);
+        let j = sheet.jet(q, 1);
+        let ends = |way: usize| sheet.range(way).map(|end| ([q.x, q.y][way] - end).abs() * [j.u, j.v][way].norm());
+        (0..2).any(|way| !sheet.wraps[way] && ends(way).iter().any(|&off| off <= merge))
+    };
+    Some(both.iter().filter(rim).count())
+}
+
 pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, both: &[Path], s: &Search) -> Sections {
-    if matches!(b.surface, Surface::Spline(_)) && !matches!(a.surface, Surface::Spline(_)) {
+    if on_rim(b, both, s.tol.merge) > on_rim(a, both, s.tol.merge) {
         return sections(b, a, points, both, s);
     }
     let within = overlap(&a.bounds().grow(s.tol.merge), &b.bounds().grow(s.tol.merge));
@@ -218,7 +229,6 @@ fn flat_pair(a: &Region, b: &Region, within: &Bounds, points: &[V3], s: &Search)
     Some(out)
 }
 
-/// Points enough to tell one conic from another: they share four at most.
 const PLACES: usize = 5;
 
 fn stretch(c: &Curve, within: &Bounds) -> [Real; 2] {
@@ -227,7 +237,7 @@ fn stretch(c: &Curve, within: &Bounds) -> [Real; 2] {
 }
 
 fn crossings(c: &Curve, d: &Curve, a: &Region, b: Option<&Region>, within: &Bounds, points: &mut Vec<V3>, s: &Search) {
-    let wall = Field::Wall { curve: d, range: stretch(d, within), on: &a.surface };
+    let wall = Field::wall(d, stretch(d, within), &a.surface, s.tol.merge);
     let near = |x: V3| a.touches(x, s.tol.merge) && b.map_or(true, |b| b.touches(x, s.tol.merge));
     for x in hits(c, stretch(c, within), &wall, within, s).at.into_iter().map(|t| c.point(t)) {
         if wall.off(x) <= s.tol.merge && near(x) && !points.iter().any(|&p| s.same(p, x)) {
@@ -246,7 +256,7 @@ pub fn spans(a: &Region, b: Option<&Region>, ends: [V3; 2], c: &Curve, range: [R
     let along = |p: &Path| {
         let off = |x: V3| p.curve.point(p.curve.nearest(x, p.range[0], p.range[1])).dist(x);
         let on = |x: V3| p.bounds().dist2(x) <= merge * merge && off(x) <= merge;
-        on(mid) && ends.iter().all(|&x| on(x)) && s.rule.within(range, [ZERO, merge], s.tol.fit, &|t| off(c.point(t)))
+        on(mid) && ends.iter().all(|&x| on(x)) && numeric::cheb::within(range, [ZERO, merge], s.tol.fit, &|t| off(c.point(t)))
     };
     let across = |r: &Region| r.lies(mid, merge) == Side::In && !r.loops.iter().flatten().any(along);
     across(a) && b.map_or(true, across)

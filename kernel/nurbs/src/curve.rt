@@ -3,8 +3,8 @@
 #![dialect(Rust)]
 
 use numeric::{lerp, negligible, EPSILON, Elementary, INFINITY, ONE, Real, TWO, ZERO};
-use crate::basis::{basis, breaks, clamped, multiplicity, span, ANY, COMMON, DEGREE};
-use crate::{drop, lift, mix, H};
+use crate::basis::{basis, breaks, clamped, multiplicity, shares, single, span, ANY, COMMON, DEGREE};
+use crate::{blend, drop, lift, mix, H};
 use geom::{Affine, Bounds, V3};
 
 pub type Jet = [V3; 4];
@@ -84,12 +84,12 @@ impl BCurve {
     }
 
     pub fn bounds(&self, a: Real, b: Real) -> Bounds {
-        if !(self.knots.contains(&a) && self.knots.contains(&b)) {
+        let [lo, hi] = self.range();
+        let (first, last) = (span(&self.knots, self.degree, a), self.knots.partition_point(|&k| k < b));
+        if !(a >= lo && a < b && b <= hi && self.knots[first] == a && self.knots[last] == b) {
             return self.between(a, b).points.iter().fold(Bounds::EMPTY, |r, &h| r.with(drop(h)));
         }
-        let first = span(&self.knots, self.degree, a) - self.degree;
-        let last = span(&self.knots, self.degree, b);
-        self.points[first..last + 1].iter().fold(Bounds::EMPTY, |r, &h| r.with(drop(h)))
+        self.points[first - self.degree..last].iter().fold(Bounds::EMPTY, |r, &h| r.with(drop(h)))
     }
 
     pub fn moved(&self, m: &Affine) -> BCurve {
@@ -128,11 +128,16 @@ impl BCurve {
     }
 
     pub fn between(&self, a: Real, b: Real) -> BCurve {
+        let p = self.degree;
+        if let Some(s) = single(&self.knots, p, a, b) {
+            let own = &self.points[s - p..s + 1];
+            let points = shares(&self.knots, p, s, [a, b]).iter().map(|w| blend(w, own.iter())).collect();
+            return BCurve { degree: p, knots: clamped(&[a, b], p, 0), points };
+        }
         let [lo, hi] = self.range();
         if a < lo || b > hi {
             return self.past(a, b).between(a, b);
         }
-        let p = self.degree;
         let (i, j) = (span(&self.knots, p, a), span(&self.knots, p, b));
         let mut c = BCurve { degree: p, knots: self.knots[i - p..j + p + 2].to_vec(), points: self.points[i - p..j + 1].to_vec() };
         c.insert(a, p);

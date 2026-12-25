@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO, lerp};
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, TWO, ZERO, lerp};
 use crate::{invalid, Made};
 use brep::{Path, Region, Side};
 use geom::{v2, v3, Affine, Bounds, Frame, V2, V3};
@@ -148,7 +148,7 @@ impl Wire {
                 if !within.meets(&q.bounds()) {
                     continue;
                 }
-                let wall = Field::Wall { curve: &q.curve, range: q.range, on: &plane };
+                let wall = Field::wall(&q.curve, q.range, &plane, fine.merge);
                 let found = hits(&p.curve, p.range, &wall, &within, &search);
                 let on_q = |t: Real| {
                     let x = p.curve.point(t);
@@ -219,34 +219,27 @@ impl Wire {
     }
 
     fn crossing_at(loops: &[Vec<Path>], frame: &Frame, x: V3, merge: Real) -> bool {
-        let mut passes: Vec<[(&Path, Real, Real); 2]> = Vec::new();
+        let mut passes: Vec<[(&Vec<Path>, usize, Real, bool); 2]> = Vec::new();
         for l in loops {
-            let n = l.len();
             for (j, p) in l.iter().enumerate() {
                 let t = p.curve.nearest(x, p.range[0], p.range[1]);
                 if p.curve.point(t).dist(x) > merge || x.dist(p.from()) <= merge {
                     continue;
                 }
-                let ahead = if p.along { ONE } else { -ONE };
-                if x.dist(p.to()) <= merge {
-                    let q = &l[(j + 1) % n];
-                    let (end, start) = (if p.along { p.range[1] } else { p.range[0] }, if q.along { q.range[0] } else { q.range[1] });
-                    passes.push([(p, end, -ahead), (q, start, if q.along { ONE } else { -ONE })]);
-                } else {
-                    passes.push([(p, t, -ahead), (p, t, ahead)]);
-                }
+                let on = if x.dist(p.to()) <= merge { ((j + 1) % l.len(), l[(j + 1) % l.len()].ends()[0]) } else { (j, t) };
+                passes.push([(l, j, if on.0 == j { t } else { p.ends()[1] }, false), (l, on.0, on.1, true)]);
             }
         }
-        let bend = |&(p, t, _): &(&Path, Real, Real)| {
-            let [_, d, dd, _] = p.curve.jet(t, 2);
-            d.cross(dd).norm() / d.norm().powi(3)
+        let size = loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds())).diagonal();
+        let leaves = |&(l, j, t, ahead): &(&Vec<Path>, usize, Real, bool)| {
+            let (from, way) = (l[j].curve.point(t), l[j].curve.tangent(t));
+            let off = |far: Real| (further(l, (j, t), far, ahead) - from).cross(way).norm();
+            std::iter::successors(Some(merge), |far| Some(*far * TWO)).take_while(|&far| far <= size).find(|&far| off(far) > merge)
         };
-        let most = passes.iter().flatten().map(bend).fold(ZERO, Real::max);
-        let far = if most > 0.0 { (merge * 2.0 / most).sqrt() } else { merge };
-        let angle = |&(p, t, way): &(&Path, Real, Real)| {
-            let speed = p.curve.jet(t, 1)[1].norm();
-            let there = (t + way * far / speed).clamp(p.range[0], p.range[1]);
-            let d = frame.local(p.curve.point(there)) - frame.local(p.curve.point(t));
+        let far = passes.iter().flatten().filter_map(leaves).fold(INFINITY, Real::min);
+        let far = if far.is_finite() { far } else { merge };
+        let angle = |&(l, j, t, ahead): &(&Vec<Path>, usize, Real, bool)| {
+            let d = frame.local(further(l, (j, t), far, ahead)) - frame.local(l[j].curve.point(t));
             d.y.atan2(d.x)
         };
         let ways: Vec<[Real; 2]> = passes.iter().map(|w| [angle(&w[0]), angle(&w[1])]).collect();
@@ -265,7 +258,7 @@ impl Wire {
             let within = p.bounds().grow(merge);
             let mut at = p.range.to_vec();
             for q in self.loops.iter().flatten().filter(|q| within.meets(&q.bounds())) {
-                let found = hits(&p.curve, p.range, &Field::Wall { curve: &q.curve, range: q.range, on: &plane }, &within, &search);
+                let found = hits(&p.curve, p.range, &Field::wall(&q.curve, q.range, &plane, merge), &within, &search);
                 at.extend(found.at.into_iter().chain(found.along.into_iter().flatten()));
             }
             at.sort_by(|a, b| a.total_cmp(b));
@@ -302,10 +295,9 @@ impl Wire {
         Wire { frame: m.frame(&self.frame), loops, outer: self.outer.clone() }
     }
 
-    pub fn side(&self, f: &dyn Fn(V3) -> Real, least: Real, fit: Real) -> Option<bool> {
-        let rule = numeric::cheb::Rule::new();
+    pub fn side(&self, f: &impl Fn(V3) -> Real, least: Real, fit: Real) -> Option<bool> {
         let keeps = |k: Real| {
-            let all = |p: &Path| rule.within(p.range, [least, INFINITY], fit, &|t| f(p.curve.point(t)) * k);
+            let all = |p: &Path| numeric::cheb::within(p.range, [least, INFINITY], fit, &|t| f(p.curve.point(t)) * k);
             self.loops.iter().flatten().all(all)
         };
         match (keeps(ONE), keeps(-ONE)) {
@@ -326,7 +318,7 @@ impl Wire {
         })
     }
 
-    pub fn parted(&self, parts: &dyn Fn(usize, &Path) -> Vec<Path>) -> Wire {
+    pub fn parted(&self, parts: &impl Fn(usize, &Path) -> Vec<Path>) -> Wire {
         let run = |i: usize, p: &Path| {
             let mut out = parts(i, p);
             if !p.along {
@@ -339,6 +331,22 @@ impl Wire {
     }
 }
 
+fn further(l: &[Path], (mut j, mut t): (usize, Real), mut far: Real, ahead: bool) -> V3 {
+    let (next, start, stop) = if ahead { (1, 0, 1) } else { (l.len() - 1, 1, 0) };
+    for _ in 0..l.len() {
+        let c = &l[j].curve;
+        let end = l[j].ends()[stop];
+        let room = c.point(t).dist(c.point(end));
+        if room >= far {
+            return c.point((t + (far / c.jet(t, 1)[1].norm()).with_sign_of(end - t)).clamp(l[j].range[0], l[j].range[1]));
+        }
+        far -= room;
+        j = (j + next) % l.len();
+        t = l[j].ends()[start];
+    }
+    l[j].curve.point(t)
+}
+
 fn back(l: &[Path]) -> Vec<Path> {
     l.iter().rev().map(|p| p.reversed()).collect()
 }
@@ -348,7 +356,6 @@ pub fn area(loops: &[Vec<Path>], n: V3) -> Real {
     let b = loops.iter().flatten().fold(Bounds::EMPTY, |b, p| b.join(&p.bounds()));
     let o = b.middle();
     let size = b.diagonal() * (b.diagonal() + b.reach());
-    let rule = numeric::quad::gauss(numeric::ORDER);
     let mut sum = ZERO;
     for p in loops.iter().flatten() {
         let f = |t: Real| {
@@ -364,7 +371,7 @@ pub fn area(loops: &[Vec<Path>], n: V3) -> Real {
             }
         }
         breaks.push(p.range[1]);
-        let part: Real = breaks.windows(2).map(|w| shape::integral(&rule, w[0], w[1], size, &f)).fold(ZERO, |a, b| a + b);
+        let part: Real = breaks.windows(2).map(|w| shape::integral(w[0], w[1], size, &f)).fold(ZERO, |a, b| a + b);
         sum += if p.along { part } else { -part };
     }
     sum

@@ -1,0 +1,629 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use numeric::tol::noise;
+use numeric::{lerp, drawn_turn, DRAWN, EPSILON, Elementary, HALF, ONE, ORDER, PART, PI, Real, TWO, ZERO, real, whole};
+use crate::region::{Path, Region, GOLDEN};
+use geom::{v2, V2, V3};
+use shape::{Curve, Surface, TURN};
+use std::cell::OnceCell;
+use std::mem::take;
+
+#[derive(Drop)]
+pub(crate) struct Laid {
+    times: Vec<Vec<Vec<Real>>>,
+    at: Vec<Vec<Vec<V2>>>,
+    rates: Vec<Vec<Option<V2>>>,
+    pub(crate) tracks: Vec<Vec<V2>>,
+}
+
+#[derive(Clone, Copy)]
+enum Form {
+    Straight,
+    Round { o: V2, sin: Real, cos: Real },
+    Free,
+}
+
+#[derive(Drop)]
+pub(crate) struct Step {
+    pub(crate) ring: usize,
+    pub(crate) path: Option<usize>,
+    pub(crate) a: V2,
+    pub(crate) b: V2,
+    pub(crate) stray: Real,
+    t: [Real; 2],
+    form: Form,
+    finer: OnceCell<Option<Box<[Step; 2]>>>,
+}
+
+/// The terms of a Chebyshev series that an edge's distance from a chord is judged by. A stretch that needs more is halved.
+const TERMS: usize = ORDER / 2 + 1;
+
+const SWEPT: usize = 2 * ORDER;
+
+impl Laid {
+    pub(crate) fn part(&mut self, rings: &[usize]) -> Laid {
+        Laid {
+            times: rings.iter().map(|&i| take(&mut self.times[i])).collect(),
+            at: rings.iter().map(|&i| take(&mut self.at[i])).collect(),
+            rates: rings.iter().map(|&i| take(&mut self.rates[i])).collect(),
+            tracks: rings.iter().map(|&i| take(&mut self.tracks[i])).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Bow {
+    mid: V2,
+    up: V2,
+    along: V2,
+    sin: Real,
+    cos: Real,
+}
+
+impl Bow {
+    fn within(&self, x: V2, left: bool) -> (bool, V2, Real) {
+        let (d, size) = (x - self.mid, self.up.cross(self.along));
+        let (rise, aside) = (d.cross(self.along) / size, self.up.cross(d) / size);
+        let over = aside * aside + rise * (rise + TWO * self.cos) - self.sin * self.sin;
+        let way = self.along * (rise + self.cos) - self.up * aside;
+        (left == (size < 0.0) && over < 0.0, way, (HALF * over * size).abs())
+    }
+}
+
+impl Step {
+    pub(crate) fn on_ring(self, ring: usize) -> Step {
+        let finer = self.finer.into_inner().map(|f| f.map(|halves| {
+            let [a, b] = *halves;
+            Box::new([a.on_ring(ring), b.on_ring(ring)])
+        }));
+        Step { ring, finer: finer.map_or(OnceCell::new(), |f| OnceCell::from(f)), ..self }
+    }
+
+    fn rise(&self) -> V2 {
+        let Form::Round { o, cos, .. } = self.form else { return v2(0.0, 0.0) };
+        (self.a.lerp(self.b, HALF) - o) * (ONE / cos - 1.0)
+    }
+
+    fn bow(&self) -> Option<Bow> {
+        let Form::Round { o, sin, cos } = self.form else { return None };
+        let mid = self.a.lerp(self.b, HALF);
+        Some(Bow { mid, up: (mid - o) * (ONE / cos), along: (self.b - self.a) * (HALF / sin), sin, cos })
+    }
+
+    pub(crate) fn is_round(&self) -> bool {
+        matches!(self.form, Form::Round { .. })
+    }
+
+    pub(crate) fn middle(&self) -> V2 {
+        self.a.lerp(self.b, HALF) + self.rise()
+    }
+
+    pub(crate) fn levels(&self) -> [Real; 2] {
+        let (low, high) = (self.a.y.min(self.b.y), self.a.y.max(self.b.y));
+        let Some(Bow { mid, up, along, sin, cos }) = self.bow() else { return [low, high] };
+        let [first, last] = [sin, -sin].map(|s| up.y * s + along.y * cos);
+        let (o, most) = (mid.y - up.y * cos, up.y.hypot(along.y));
+        [if first < 0.0 && last > 0.0 { o - most } else { low }, if first > 0.0 && last < 0.0 { o + most } else { high }]
+    }
+
+    pub(crate) fn cuts(&self, y: Real) -> [Option<Real>; 2] {
+        let Some(Bow { mid, up, along, cos, .. }) = self.bow() else {
+            let (a, b) = (self.a, self.b);
+            return [if (a.y <= y) != (b.y <= y) { Some(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y)) } else { None }, None];
+        };
+        let (h, size) = (y - mid.y + up.y * cos, up.y * up.y + along.y * along.y);
+        let wide = (size - h * h).sqrt();
+        [-wide, wide].map(|w| {
+            let (c, s) = ((h * up.y + along.y * w) / size, (h * along.y - up.y * w) / size);
+            if c >= cos { Some(mid.x + up.x * (c - cos) + along.x * s) } else { None }
+        })
+    }
+}
+
+impl Region {
+    pub(crate) fn laid(&self) -> &Laid {
+        self.laid.get_or_init(|| {
+            let sag = self.around.diagonal() * DRAWN;
+            let rates: Vec<Vec<Option<V2>>> = self.loops.iter().map(|l| l.iter().map(|p| self.rate(p)).collect()).collect();
+            let times: Vec<Vec<Vec<Real>>> = self.loops.iter().zip(&rates).map(|(l, r)| l.iter().zip(r).map(|(p, rate)| self.times(p, *rate, sag)).collect()).collect();
+            let mut at = Vec::with_capacity(times.len());
+            let mut tracks = Vec::with_capacity(times.len());
+            for (i, l) in times.iter().enumerate() {
+                let own = l.iter().zip(&self.loops[i]).zip(&rates[i]).map(|((times, p), rate)| {
+                    let mid = HALF * (p.range[0] + p.range[1]);
+                    let q = || self.on().invert(p.curve.point(mid), None);
+                    match (rate, self.even(p)) {
+                        (_, Some([o, d])) => times.iter().map(|&t| o + d * t).collect(),
+                        (Some(d), _) => {
+                            let q = q();
+                            times.iter().map(|&t| q + *d * (t - mid)).collect()
+                        }
+                        _ => self.lay(p, times, (mid, q())).0,
+                    }
+                });
+                let own = self.chained(self.joined(i, l, own.collect()));
+                let mut track: Vec<V2> = own.iter().flatten().copied().collect();
+                if self.flip {
+                    track.reverse();
+                }
+                at.push(own);
+                tracks.push(track);
+            }
+            Laid { times, at, rates, tracks }
+        })
+    }
+
+    fn times(&self, p: &Path, rate: Option<V2>, sag: Real) -> Vec<Real> {
+        let turn = match (rate, self.surface.periods()) {
+            (Some(_), [None, None]) => ZERO,
+            (Some(d), [Some(whole), None]) => d.x.abs() / whole,
+            (Some(d), [None, Some(whole)]) => d.y.abs() / whole,
+            (None, _) if self.surface.is_plane() && p.curve.period().is_some() => ONE / TURN,
+            _ => return p.sample(sag),
+        };
+        p.evenly(turn * (p.range[1] - p.range[0]) * 3.0)
+    }
+
+    fn even(&self, p: &Path) -> Option<[V2; 2]> {
+        if let Surface::Spline(sheet) = &self.surface { sheet.rim(&p.curve, self.blur) } else { None }
+    }
+
+    fn rate(&self, p: &Path) -> Option<V2> {
+        let on = self.on();
+        let small = |x: Real| x.abs() <= self.blur;
+        let axis = match on {
+            Surface::Plane(f) => return if let Curve::Line { d, .. } = &p.curve { Some(v2(d.dot(f.x), d.dot(f.y))) } else { None },
+            Surface::Cylinder { f, .. } | Surface::Cone { f, .. } | Surface::Sphere { f, .. } | Surface::Torus { f, .. } => f,
+            Surface::Spline(_) => return self.even(p).map(|[_, d]| d),
+        };
+        match (on, &p.curve) {
+            (Surface::Cylinder { .. }, Curve::Line { d, .. }) if small(d.cross(axis.z).norm() * (p.range[1] - p.range[0])) => Some(v2(0.0, d.dot(axis.z))),
+            (Surface::Cone { .. }, Curve::Line { o, d }) if small((axis.o - *o).cross(*d).norm()) => Some(v2(0.0, (p.middle() - axis.o).dot(*d).signum())),
+            (_, Curve::Circle { f, r }) => {
+                let out = f.o - axis.o;
+                if small(f.z.cross(axis.z).norm() * *r) && small(out.cross(axis.z).norm()) {
+                    return Some(v2(f.z.dot(axis.z).signum(), 0.0));
+                }
+                let Surface::Torus { major, .. } = on else { return None };
+                let way = axis.z.cross(out);
+                let upright = on.tip().is_none() && small(out.dot(axis.z)) && small(out.norm() - major) && small(f.z.cross(way).norm() / major * r);
+                if upright { Some(v2(0.0, -f.z.dot(way).signum())) } else { None }
+            }
+            _ => None,
+        }
+    }
+
+    fn form(&self, ring: usize, path: usize) -> Form {
+        let t = &self.laid().times[ring][path];
+        let round = |o: V2, rate: Real| {
+            let (sin, cos) = (HALF * rate * (t[1] - t[0])).abs().sin_cos();
+            Form::Round { o, sin, cos }
+        };
+        if let Some(d) = self.laid().rates[ring][path] {
+            return match self.chart().gone(d) {
+                [turn, _] if turn == 0.0 => Form::Straight,
+                [turn, out] if out == 0.0 => round(v2(0.0, 0.0), turn),
+                _ => Form::Free,
+            };
+        }
+        match (&self.surface, &self.loops[ring][path].curve) {
+            (Surface::Plane(on), Curve::Circle { f, .. } | Curve::Ellipse { f, .. }) => {
+                let o = on.local(f.o);
+                round(v2(o.x, o.y), ONE)
+            }
+            _ => Form::Free,
+        }
+    }
+
+    pub(crate) fn lines(&self) -> &[Step] {
+        self.lines.get_or_init(|| {
+            let (tracks, chart) = (&self.laid().tracks, self.chart());
+            let mut rings: Vec<Vec<Step>> = tracks.iter().enumerate().map(|(i, t)| self.ring(i, chart.below(t))).collect();
+            if let Some(c) = (0..rings.len()).find(|&i| chart.founds(&tracks[i])) {
+                for i in (0..rings.len()).filter(|&i| i != c) {
+                    let up = self.over(&rings[c], &rings[i]);
+                    if up > 0.0 {
+                        rings[i] = self.ring(i, chart.below(&tracks[i]) + up);
+                    }
+                }
+            }
+            rings.into_iter().flatten().collect()
+        })
+    }
+
+    fn ring(&self, ring: usize, up: Real) -> Vec<Step> {
+        let (laid, chart) = (self.laid(), self.chart());
+        let mut lines: Vec<Step> = Vec::new();
+        for (j, t) in laid.times[ring].iter().enumerate() {
+            let at: Vec<V2> = laid.at[ring][j].iter().map(|&q| chart.of(chart.raised(q, up))).collect();
+            let form = self.form(ring, j);
+            for k in 1..t.len() {
+                self.draw(self.step((ring, j, form), [t[k - 1], t[k]], at[k - 1], at[k]), &mut lines);
+            }
+        }
+        let n = lines.len();
+        for k in 0..n {
+            let [from, to] = [k, (k + 1) % n].map(|k| [lines[k].a, lines[k].b]);
+            if from[1] != to[0] {
+                self.jump(ring, from, to, &mut lines);
+            }
+        }
+        lines
+    }
+
+    fn chained(&self, mut at: Vec<Vec<V2>>) -> Vec<Vec<V2>> {
+        if self.surface.periods().iter().all(|p| p.is_some()) {
+            for j in 1..at.len() {
+                let (last, first) = (at[j - 1][at[j - 1].len() - 1], at[j][0]);
+                let by = self.turned(last, first) - first;
+                at[j] = at[j].iter().map(|&q| q + by).collect();
+            }
+        }
+        at
+    }
+
+    fn over(&self, below: &[Step], own: &[Step]) -> Real {
+        let (Some(first), Some(last)) = (below.first(), own.first()) else { return ZERO };
+        let foot = |x: V3| {
+            let near = self.loops[first.ring].iter().enumerate().map(|(k, p)| {
+                let t = p.curve.nearest(x, p.range[0], p.range[1]);
+                (p.curve.point(t).dist(x), k, t)
+            });
+            near.min_by(|a, b| a.0.total_cmp(&b.0))
+        };
+        let places = self.loops[last.ring].iter().enumerate().filter_map(|(j, p)| {
+            let t = lerp(p.range[0], p.range[1], GOLDEN);
+            Some((foot(p.curve.point(t))?, j, t))
+        });
+        let Some(((apart, k, s), j, t)) = places.max_by(|a, b| a.0 .0.total_cmp(&b.0 .0)) else { return ZERO };
+        let x = self.chart().of(self.found(own, last.ring, j, t));
+        if apart <= noise(self.around.reach()) {
+            return (self.chart().of(self.found(below, first.ring, k, s)).norm() - x.norm()).round() + 1.0;
+        }
+        let mut up = ZERO;
+        loop {
+            let y = x * (ONE + up / x.norm());
+            if self.wound(below, y) == Some(0) {
+                return up;
+            }
+            up += 1.0;
+        }
+    }
+
+    fn lay(&self, p: &Path, times: &[Real], from: (Real, V2)) -> (Vec<V2>, bool) {
+        let mut out = vec![from.1; times.len()];
+        let mut sure = true;
+        let first = times.partition_point(|&t| if p.along { t < from.0 } else { t > from.0 });
+        for side in [(0..first).rev().collect::<Vec<usize>>(), (first..times.len()).collect()] {
+            let mut last = from;
+            for k in side {
+                let (t, x) = (times[k], p.curve.point(times[k]));
+                let told = self.limit(p, t, x, last);
+                sure = sure && told.is_some();
+                last = (t, told.unwrap_or_else(|| self.turned(last.1, self.on().invert(x, Some(last.1)))));
+                out[k] = last.1;
+            }
+        }
+        (out, sure)
+    }
+
+    pub fn torn(&self) -> bool {
+        let bare = match &self.surface {
+            Surface::Sphere { .. } | Surface::Torus { .. } => false,
+            Surface::Spline(s) => (0..2).any(|way| !s.wraps[way] && s.poles[way].contains(&None)),
+            _ => true,
+        };
+        let (laid, sag) = (self.laid(), self.around.diagonal() * DRAWN);
+        let open = |l: &Vec<Vec<V2>>| (0..l.len()).any(|i| self.apart(l[i][l[i].len() - 1], l[(i + 1) % l.len()][0]));
+        let off = |i: usize, j: usize| {
+            let c = &self.loops[i][j].curve;
+            laid.times[i][j].iter().zip(&laid.at[i][j]).any(|(&t, &q)| self.on().point(q).dist(c.point(t)) > sag)
+        };
+        self.loops.is_empty() && bare || laid.at.iter().any(open) || (0..self.loops.len()).any(|i| (0..self.loops[i].len()).any(|j| off(i, j)))
+    }
+
+    fn apart(&self, a: V2, b: V2) -> bool {
+        let Surface::Spline(sheet) = &self.surface else { return false };
+        let b = self.turned(a, b);
+        let [p, m, q] = [a, a.lerp(b, HALF), b].map(|x| sheet.jet(x, 0).p);
+        m.dist(p) > p.dist(q) + sheet.close()
+    }
+
+    fn joined(&self, ring: usize, times: &[Vec<Real>], mut at: Vec<Vec<V2>>) -> Vec<Vec<V2>> {
+        if !matches!(self.surface, Surface::Spline(_)) {
+            return at;
+        }
+        let n = at.len();
+        for start in 0..n {
+            for back in [false, true] {
+                let mut new = at.clone();
+                let mut next = start;
+                for _ in 0..n + 1 {
+                    let last = (next + n - 1) % n;
+                    let (a, b) = (new[last][new[last].len() - 1], new[next][0]);
+                    if !self.apart(a, b) {
+                        at = new;
+                        break;
+                    }
+                    let (k, end, q) = if back { (last, times[last].len() - 1, b) } else { (next, 0, a) };
+                    let (laid, sure) = self.lay(&self.loops[ring][k], &times[k], (times[k][end], q));
+                    if !sure {
+                        break;
+                    }
+                    new[k] = laid;
+                    next = if back { last } else { (next + 1) % n };
+                }
+            }
+        }
+        at
+    }
+
+    fn limit(&self, p: &Path, t: Real, x: V3, from: (Real, V2)) -> Option<V2> {
+        let s = self.on();
+        if !s.is_pole(x, self.merge) {
+            return s.follow(&p.curve, from, t);
+        }
+        let mid = HALF * (p.range[0] + p.range[1]);
+        let d = p.curve.tangent(t);
+        let bend = p.curve.jet(t, 2)[2];
+        let beside = s.invert(p.curve.point(lerp(t, mid, EPSILON.sqrt().sqrt())), Some(from.1));
+        let Some(pole) = s.pole(x, self.merge, beside) else { return Some(beside) };
+        let (way, at, _) = pole;
+        let turn = s.leaving(pole, if t < mid { d } else { -d }, bend - d * bend.dot(d), [beside.x, beside.y][1 - way]);
+        Some(if way == 0 { v2(at, turn) } else { v2(turn, at) })
+    }
+
+    fn jump(&self, ring: usize, from: [V2; 2], to: [V2; 2], out: &mut Vec<Step>) {
+        let (a, b) = (from[1], to[0]);
+        let mut last = a;
+        let mut go = |x: V2| {
+            out.push(Step { ring, path: None, t: [ZERO; 2], a: last, b: x, stray: ZERO, form: Form::Straight, finer: OnceCell::new() });
+            last = x;
+        };
+        let (s, chart) = (self.on(), self.chart());
+        let q = chart.back(a);
+        if chart.closed() && a.norm() > HALF && s.pole(s.point(q), self.merge, q).is_some() {
+            let left = if self.flip { -ONE } else { ONE };
+            let by = left * a.cross(b).atan2(a.dot(b));
+            let whole_turn = if by.abs() > PART { by < 0.0 } else { left * from[0].cross(to[1]) < 0.0 };
+            let turn = if whole_turn { by + shape::TURN } else { by };
+            let n: usize = whole((turn / drawn_turn()).ceil().max(1.0));
+            let wide = ONE / (HALF * turn / real(n)).cos();
+            for i in 0..n + 1 {
+                let (s, c) = (left * turn * real(i) / real(n)).sin_cos();
+                go(v2(a.x * c - a.y * s, a.x * s + a.y * c) * wide);
+            }
+        }
+        go(b);
+    }
+
+    fn draw(&self, s: Step, out: &mut Vec<Step>) {
+        if !s.is_round() && s.stray > HALF * s.a.dist(s.b) && self.halves(&s).is_some() {
+            if let Some(Some(halves)) = s.finer.into_inner() {
+                let [first, last] = *halves;
+                self.draw(first, out);
+                self.draw(last, out);
+            }
+        } else {
+            out.push(s);
+        }
+    }
+
+    /// A stretch of an edge, with how far from its chord it may go.
+    ///
+    /// The stretch is `Σ cₖ Tₖ` over its range, and no `Tₖ` is more than two from the line through its ends. What is left
+    /// out of a smooth function's sum is of the size of the last terms kept. Across the chord that bounds it; past the
+    /// chord's ends it goes only if it turns back along it, which takes slopes `k² cₖ` that outdo the chord's own.
+    fn step(&self, (ring, path, form): (usize, usize, Form), t: [Real; 2], a: V2, b: V2) -> Step {
+        let straight = Step { ring, path: Some(path), t, a, b, stray: ZERO, form, finer: OnceCell::new() };
+        match form {
+            Form::Straight => return straight,
+            Form::Round { .. } => return Step { stray: straight.rise().norm(), ..straight },
+            Form::Free => {}
+        }
+        let c: [V2; TERMS] = self.terms(&straight, &self.loops[ring][path].curve);
+        let d = b - a;
+        let long = d.norm();
+        let along = if long > 0.0 { d * (ONE / long) } else { d };
+        let sum = |f: &dyn Fn(V2) -> Real, power: i32| {
+            let of = |k: usize| f(c[k]).abs() * real(k).powi(power);
+            (2..TERMS).chain(TERMS - 2..TERMS).map(of).fold(ZERO, |a, b| a + b)
+        };
+        let aside = if long > 0.0 { sum(&|c| along.cross(c), 0) } else { sum(&|c| c.norm(), 0) };
+        let back = if sum(&|c| along.dot(c), 2) < HALF * long { ZERO } else { sum(&|c| along.dot(c), 0) };
+        Step { stray: TWO * aside.max(back), ..straight }
+    }
+
+    fn terms<const N: usize>(&self, s: &Step, curve: &Curve) -> [V2; N] {
+        let mut c = [v2(0.0, 0.0); N];
+        for i in 0..N {
+            let x = (PI * (real(i) + HALF) / real(N)).cos();
+            let y = self.chart().of(self.at(s, curve, lerp(s.t[0], s.t[1], HALF + HALF * x)));
+            let mut now = [ONE, x];
+            for k in 0..N {
+                c[k] = c[k] + y * (now[0] * TWO / real(N));
+                now = [now[1], TWO * x * now[1] - now[0]];
+            }
+        }
+        c
+    }
+
+    fn sweeps(&self, s: &Step, o: V2) -> [Real; 2] {
+        let chord = HALF * (s.a - o).cross(s.b - o);
+        if let Form::Round { o: mid, sin, cos } = s.form {
+            return [chord + HALF * (s.a - mid).cross(s.b - mid) * (sin.atan2(cos) / (sin * cos) - 1.0), ZERO];
+        }
+        let curve = s.path.filter(|_| s.stray > 0.0).map(|p| &self.loops[s.ring][p].curve);
+        let Some(curve) = curve else { return [chord, ZERO] };
+        let mut c: [V2; SWEPT] = self.terms(s, curve);
+        c[0] = c[0] * HALF - s.a;
+        let mut sum = chord;
+        for j in 0..SWEPT {
+            for k in (0..SWEPT).filter(|k| (j + k) % 2 == 1) {
+                let [j2, k2] = [j * j, k * k].map(|n| real(n));
+                sum += c[j].cross(c[k]) * k2 / (k2 - j2);
+            }
+        }
+        let left = c[SWEPT - 2].norm() + c[SWEPT - 1].norm();
+        let long: Real = (1..SWEPT).map(|k| TWO * real(k) * c[k].norm()).fold(ZERO, |a, b| a + b);
+        [sum, if left <= noise(s.a.norm() + s.b.norm()) { ZERO } else { left * long }]
+    }
+
+    fn at(&self, s: &Step, curve: &Curve, t: Real) -> V2 {
+        let (on, chart) = (self.on(), self.chart());
+        if let Some(d) = s.path.and_then(|p| self.laid().rates[s.ring][p]) {
+            let (x, from) = if s.a.norm() < s.b.norm() { (s.b, s.t[1]) } else { (s.a, s.t[0]) };
+            return chart.back(x) + d * (t - from);
+        }
+        let p = curve.point(t);
+        let cyclic = chart.cyclic();
+        let guess = chart.back(if cyclic { s.a } else { s.a.lerp(s.b, (t - s.t[0]) / (s.t[1] - s.t[0])) });
+        let along = || {
+            let ends = [(s.t[0], chart.back(s.a)), (s.t[1], chart.back(s.b))];
+            let [a, b] = ends.map(|(_, q)| {
+                let j = on.patch(q.x, q.y, 1);
+                j.u.cross(j.v).norm2()
+            });
+            on.follow(curve, ends[if a > b { 0 } else { 1 }], t)
+        };
+        let near = |q: V2| on.beside(guess, q);
+        let next = match on {
+            _ if cyclic => None,
+            Surface::Spline(sheet) => sheet.next(p, guess).map(near),
+            _ => return on.invert(p, Some(guess)),
+        };
+        next.or_else(along).unwrap_or_else(|| near(on.invert(p, Some(guess))))
+    }
+
+    pub fn along(&self, ring: usize, path: usize, t: Real) -> V2 {
+        self.found(self.lines(), ring, path, t)
+    }
+
+    fn found(&self, lines: &[Step], ring: usize, path: usize, t: Real) -> V2 {
+        let p = &self.loops[ring][path];
+        let gone = |s: &Step| if p.along { s.t[1] < t } else { s.t[1] > t };
+        let before = |s: &Step| s.ring < ring || s.ring == ring && s.path.is_some_and(|k| k < path || k == path && gone(s));
+        let s = &lines[lines.partition_point(before)];
+        if t == s.t[0] || t == s.t[1] {
+            return self.chart().back(if t == s.t[0] { s.a } else { s.b });
+        }
+        self.at(s, &p.curve, t)
+    }
+
+    pub(crate) fn winds(&self, at: &[V2], ring: Option<usize>) -> Option<Real> {
+        let own = |s: &Step| ring.is_none_or(|r| s.ring == r);
+        let lines = self.lines();
+        let from = lines.iter().position(|s| own(s)).unwrap_or(lines.len());
+        let own = &lines[from..from + lines[from..].iter().take_while(|s| own(s)).count()];
+        let n: Real = real(at.iter().try_fold(0, |sum, &x| Some(sum + self.wound(own, x)?))?);
+        Some(if self.flip { -n } else { n })
+    }
+
+    fn wound(&self, steps: &[Step], x: V2) -> Option<i32> {
+        let mut sum = 0;
+        for s in steps {
+            sum += self.crossed(s, x)?;
+        }
+        Some(sum)
+    }
+
+    pub(crate) fn lifts(&self, x: V2) -> Vec<V2> {
+        let r = x.norm();
+        if !self.chart().cyclic() || r == 0.0 {
+            return vec![x];
+        }
+        let far = self.lines().iter().fold(ZERO, |a, s| a.max(s.a.norm().max(s.b.norm()) + s.stray));
+        let first = r - (r - 1.0).floor();
+        let n: usize = whole((far - first).ceil().max(1.0));
+        (0..n).map(|k| x * ((first + real(k)) / r)).collect()
+    }
+
+    fn crossed(&self, s: &Step, x: V2) -> Option<i32> {
+        let (a, b) = (s.a - x, s.b - x);
+        let beyond = |p: Real, q: Real| p.min(q) > s.stray || p.max(q) < -s.stray;
+        let way = a.cross(b);
+        let over = |left: bool| if a.y <= 0.0 && b.y > 0.0 && left { 1 } else if a.y > 0.0 && b.y <= 0.0 && !left { -1 } else { 0 };
+        if beyond(a.x, b.x) || beyond(a.y, b.y) || way.abs() > s.stray * s.a.dist(s.b) {
+            return Some(over(way > 0.0));
+        }
+        let Some(bow) = s.bow() else {
+            let [first, last] = self.halves(s)?;
+            return Some(self.crossed(first, x)? + self.crossed(last, x)?);
+        };
+        let runs_left = bow.up.cross(bow.along) > 0.0;
+        let left = way > 0.0 || way == 0.0 && !runs_left;
+        let (within, along, apart) = bow.within(x, left);
+        let grain = self.grain(x, self.chart().back(x), along.unit());
+        if left != runs_left && apart <= grain * along.norm() || a.norm().min(b.norm()) <= grain {
+            return None;
+        }
+        Some(over(left) + if !within { 0 } else if runs_left { 1 } else { -1 })
+    }
+
+    fn grain(&self, x: V2, q: V2, way: V2) -> Real {
+        let j = self.on().patch(q.x, q.y, 1);
+        let by = |d: V3| if d.norm() > self.blur { self.blur / d.norm() } else { ZERO };
+        let aside = |d: V2| self.chart().moved(x, d).cross(way).abs();
+        noise(x.norm()).max(aside(v2(by(j.u), 0.0))).max(aside(v2(0.0, by(j.v))))
+    }
+
+    pub(crate) fn halves<'a>(&self, s: &'a Step) -> Option<&'a [Step; 2]> {
+        s.finer.get_or_init(|| self.halved(s).map(Box::new)).as_deref()
+    }
+
+    fn halved(&self, s: &Step) -> Option<[Step; 2]> {
+        let mid = HALF * (s.t[0] + s.t[1]);
+        let path = s.path?;
+        let Path { curve, range, .. } = &self.loops[s.ring][path];
+        let apart = (s.t[0] - mid).abs().min((s.t[1] - mid).abs());
+        if !(apart > ZERO) || (s.t[1] - s.t[0]).abs() <= (range[1] - range[0]).abs() * PART {
+            return None;
+        }
+        let q = self.at(s, curve, mid);
+        let m = self.chart().of(q);
+        if s.stray <= self.grain(m, q, (s.b - s.a).unit()) {
+            return None;
+        }
+        let own = (s.ring, path, s.form);
+        let [a, b] = [self.step(own, [s.t[0], mid], s.a, m), self.step(own, [mid, s.t[1]], m, s.b)];
+        if let Surface::Spline(sheet) = &self.surface {
+            let short = curve.point(s.t[0]).dist2(curve.point(s.t[1])) <= sheet.close() * sheet.bounds.diagonal();
+            if short && a.stray.min(b.stray) > HALF * s.stray {
+                return None;
+            }
+        }
+        Some([a, b])
+    }
+
+    pub fn runs_left(&self, ring: usize, slit: &impl Fn(usize) -> bool) -> bool {
+        let counts = |s: &&Step| s.ring == ring && !s.path.is_some_and(|p| slit(p));
+        let mut steps: Vec<&Step> = self.lines().iter().filter(counts).collect();
+        let Some(o) = steps.first().map(|s| s.a) else { return false };
+        let whole = |told: &[[Real; 2]]| told.iter().fold([ZERO; 2], |x, y| [x[0] + y[0], x[1] + y[1]]);
+        let left = |sum: Real| if self.flip { sum < 0.0 } else { sum > 0.0 };
+        let chord = |s: &Step| [HALF * (s.a - o).cross(s.b - o), s.stray * (s.a.dist(s.b) * 2.0 + PI * s.stray)];
+        let rough: Vec<[Real; 2]> = steps.iter().map(|s| if s.is_round() { self.sweeps(s, o) } else { chord(s) }).collect();
+        let [sum, miss] = whole(&rough);
+        if sum.abs() > miss {
+            return left(sum);
+        }
+        loop {
+            let told: Vec<[Real; 2]> = steps.iter().map(|s| self.sweeps(s, o)).collect();
+            let [sum, miss] = whole(&told);
+            let share = HALF * sum.abs().max(HALF * miss) / real(steps.len());
+            let mut finer: Vec<&Step> = Vec::with_capacity(steps.len());
+            for (&s, by) in steps.iter().zip(&told) {
+                match if by[1] > share { self.halves(s) } else { None } {
+                    Some(halves) => finer.extend(halves),
+                    None => finer.push(s),
+                }
+            }
+            if sum.abs() > miss || finer.len() == steps.len() {
+                return left(sum);
+            }
+            steps = finer;
+        }
+    }
+}

@@ -35,7 +35,7 @@ impl Pass {
                     let z = m.axis.z;
                     let up = z * z.dot(n);
                     let (x, y) = (n - up, n.cross(z));
-                    [self.turned(p, up, x, y, [ZERO, m.angle])?, self.turned(p, -up, -x, -y, [ZERO, m.angle])?]
+                    [self.turned(p, up, x, y, [ZERO, m.angle], PART)?, self.turned(p, -up, -x, -y, [ZERO, m.angle], PART)?]
                 }
                 _ => [false, false],
             });
@@ -82,13 +82,13 @@ impl Pass {
             }
             known = true;
             for k in 0..2 {
-                out[k] = out[k] || self.passed(x, if k == 0 { m } else { -m }, w, ends)?;
+                out[k] = out[k] || self.passed(x, if k == 0 { m } else { -m }, w, ends, least)?;
             }
         }
         if known { Some(out) } else { None }
     }
 
-    fn passed(&self, x: V3, n: V3, w: V3, [first, last]: [bool; 2]) -> Option<bool> {
+    fn passed(&self, x: V3, n: V3, w: V3, [first, last]: [bool; 2], least: Real) -> Option<bool> {
         let lone = !self.way.round();
         let e = w - n * w.dot(n);
         if e.norm() <= PART * w.norm() || w.norm() == 0.0 {
@@ -96,10 +96,10 @@ impl Pass {
         }
         let toward = e.norm().atan2(w.dot(n));
         let range = [if last && lone { ZERO } else { toward - PI }, if first && lone { ZERO } else { toward }];
-        self.turned(x, V3::ZERO, n, e.unit(), range)
+        self.turned(x, V3::ZERO, n, e.unit(), range, least)
     }
 
-    fn turned(&self, p: V3, up: V3, x: V3, y: V3, range: [Real; 2]) -> Option<bool> {
+    fn turned(&self, p: V3, up: V3, x: V3, y: V3, range: [Real; 2], loose: Real) -> Option<bool> {
         let mut cuts = range.to_vec();
         for f in self.solid.touching(p) {
             let m = self.solid.normal(f, p);
@@ -117,8 +117,9 @@ impl Pass {
         }
         cuts.sort_by(|a, b| a.total_cmp(b));
         let mut known = true;
-        for w in cuts.windows(2) {
-            if w[1] - w[0] <= PART {
+        let last = cuts.len() - 2;
+        for (i, w) in cuts.windows(2).enumerate() {
+            if w[1] - w[0] <= if i == 0 || i == last { loose } else { PART } {
                 continue;
             }
             let mut part = HALF * (w[1] - w[0]);

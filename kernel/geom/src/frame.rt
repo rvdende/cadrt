@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use numeric::{Elementary, FRAC_PI_2, ONE, Real, TWO};
+use numeric::{Elementary, ONE, Real, TWO};
 use crate::{v3, V3};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -184,6 +184,7 @@ impl Twist {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use numeric::FRAC_PI_2;
 
     #[test]
     fn maps() {

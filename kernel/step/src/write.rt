@@ -2,13 +2,13 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, ONE, Real, ZERO, plain};
+use numeric::{Elementary, Real, plain};
 use crate::lumps;
 use brep::{Body, Face, Made, Refusal};
 use geom::{Frame, V3};
 use nurbs::{BCurve, BSurface, H};
 use shape::{Curve, Surface};
-use std::fmt::Write;
+use std::fmt::{self, Display, Formatter, Write};
 
 #[derive(Drop)]
 struct File {
@@ -17,17 +17,23 @@ struct File {
 }
 
 pub fn write(b: &Body, name: &str) -> Made<String> {
-    let mut f = File { text: String::new(), last: 0 };
     let name = clean(name);
+    let mut f = File {
+        text: format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('{name}','',(''),(''),'cadrt','cadrt','');\n\
+             FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n"
+        ),
+        last: 0,
+    };
     let product = head(&mut f, &name);
-    let units = f.add("( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )");
-    let angle = f.add("( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )");
-    let solid = f.add("( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() )");
-    let near = f.add(&format!(
+    let units = f.add(format_args!("( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )"));
+    let angle = f.add(format_args!("( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )"));
+    let solid = f.add(format_args!("( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() )"));
+    let near = f.add(format_args!(
         "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{units},'distance_accuracy_value','')",
-        real(b.tol().merge)
+        Num(b.tol().merge)
     ));
-    let context = f.add(&format!(
+    let context = f.add(format_args!(
         "( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{near})) \
          GLOBAL_UNIT_ASSIGNED_CONTEXT((#{units},#{angle},#{solid})) REPRESENTATION_CONTEXT('','') )"
     ));
@@ -38,7 +44,7 @@ pub fn write(b: &Body, name: &str) -> Made<String> {
         .iter()
         .map(|&p| {
             let p = f.point(p);
-            f.add(&format!("VERTEX_POINT('',#{p})"))
+            f.add(format_args!("VERTEX_POINT('',#{p})"))
         })
         .collect();
     let edges: Vec<usize> = b
@@ -46,87 +52,81 @@ pub fn write(b: &Body, name: &str) -> Made<String> {
         .iter()
         .map(|e| {
             let c = f.curve(&e.curve, e.range);
-            f.add(&format!("EDGE_CURVE('',#{},#{},#{c},.T.)", vertices[e.ends[0]], vertices[e.ends[1]]))
+            f.add(format_args!("EDGE_CURVE('',#{},#{},#{c},.T.)", vertices[e.ends[0]], vertices[e.ends[1]]))
         })
         .collect();
     let faces: Vec<usize> = (0..b.faces().len()).map(|i| f.face(b, i, &edges)).collect();
-    let shell = |f: &mut File, list: &[usize]| {
-        let list = refs(&list.iter().map(|&i| faces[i]).collect::<Vec<usize>>());
-        f.add(&format!("CLOSED_SHELL('',{list})"))
-    };
+    let shell = |f: &mut File, of: &[usize]| f.add(format_args!("CLOSED_SHELL('',{})", list(of, |&i| Ref(faces[i]))));
     let lumps = lumps(b).ok_or_else(|| Refusal::Failed("a void is in none of the body's solids".to_string()))?;
     for l in lumps {
         let outer = shell(&mut f, &l.outer);
         let item = if l.voids.is_empty() {
-            f.add(&format!("MANIFOLD_SOLID_BREP('{name}',#{outer})"))
+            f.add(format_args!("MANIFOLD_SOLID_BREP('{name}',#{outer})"))
         } else {
             let voids: Vec<usize> = l
                 .voids
                 .iter()
                 .map(|v| {
                     let s = shell(&mut f, v);
-                    f.add(&format!("ORIENTED_CLOSED_SHELL('',*,#{s},.T.)"))
+                    f.add(format_args!("ORIENTED_CLOSED_SHELL('',*,#{s},.T.)"))
                 })
                 .collect();
-            f.add(&format!("BREP_WITH_VOIDS('{name}',#{outer},{})", refs(&voids)))
+            f.add(format_args!("BREP_WITH_VOIDS('{name}',#{outer},{})", refs(&voids)))
         };
         items.push(item);
     }
-    let shape = f.add(&format!("ADVANCED_BREP_SHAPE_REPRESENTATION('{name}',{},#{context})", refs(&items)));
-    f.add(&format!("SHAPE_DEFINITION_REPRESENTATION(#{product},#{shape})"));
-    Ok(format!(
-        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('{name}','',(''),(''),'cadrt','cadrt','');\n\
-         FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
-        f.text
-    ))
+    let shape = f.add(format_args!("ADVANCED_BREP_SHAPE_REPRESENTATION('{name}',{},#{context})", refs(&items)));
+    f.add(format_args!("SHAPE_DEFINITION_REPRESENTATION(#{product},#{shape})"));
+    f.text.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+    Ok(f.text)
 }
 
 fn head(f: &mut File, name: &str) -> usize {
-    let app = f.add("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
-    f.add(&format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"));
-    let context = f.add(&format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
-    let product = f.add(&format!("PRODUCT('{name}','{name}','',(#{context}))"));
-    f.add(&format!("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{product}))"));
-    let formation = f.add(&format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
-    let stage = f.add(&format!("PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"));
-    let definition = f.add(&format!("PRODUCT_DEFINITION('design','',#{formation},#{stage})"));
-    f.add(&format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"))
+    let app = f.add(format_args!("APPLICATION_CONTEXT('core data for automotive mechanical design processes')"));
+    f.add(format_args!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"));
+    let context = f.add(format_args!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
+    let product = f.add(format_args!("PRODUCT('{name}','{name}','',(#{context}))"));
+    f.add(format_args!("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{product}))"));
+    let formation = f.add(format_args!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
+    let stage = f.add(format_args!("PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"));
+    let definition = f.add(format_args!("PRODUCT_DEFINITION('design','',#{formation},#{stage})"));
+    f.add(format_args!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"))
 }
 
 impl File {
-    fn add(&mut self, record: &str) -> usize {
+    fn add(&mut self, record: fmt::Arguments) -> usize {
         self.last += 1;
         let _ = writeln!(self.text, "#{}={record};", self.last);
         self.last
     }
 
     fn point(&mut self, p: V3) -> usize {
-        self.add(&format!("CARTESIAN_POINT('',({},{},{}))", real(p.x), real(p.y), real(p.z)))
+        self.add(format_args!("CARTESIAN_POINT('',({},{},{}))", Num(p.x), Num(p.y), Num(p.z)))
     }
 
     fn direction(&mut self, d: V3) -> usize {
-        self.add(&format!("DIRECTION('',({},{},{}))", real(d.x), real(d.y), real(d.z)))
+        self.add(format_args!("DIRECTION('',({},{},{}))", Num(d.x), Num(d.y), Num(d.z)))
     }
 
     fn placement(&mut self, g: &Frame) -> usize {
         let (o, z, x) = (self.point(g.o), self.direction(g.z), self.direction(g.x));
-        self.add(&format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"))
+        self.add(format_args!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"))
     }
 
     fn curve(&mut self, c: &Curve, range: [Real; 2]) -> usize {
         match c {
             Curve::Line { o, d } => {
                 let (o, d) = (self.point(*o), self.direction(*d));
-                let v = self.add(&format!("VECTOR('',#{d},1.)"));
-                self.add(&format!("LINE('',#{o},#{v})"))
+                let v = self.add(format_args!("VECTOR('',#{d},1.)"));
+                self.add(format_args!("LINE('',#{o},#{v})"))
             }
             Curve::Circle { f, r } => {
                 let g = self.placement(f);
-                self.add(&format!("CIRCLE('',#{g},{})", real(*r)))
+                self.add(format_args!("CIRCLE('',#{g},{})", Num(*r)))
             }
             Curve::Ellipse { f, a, b } => {
                 let g = self.placement(f);
-                self.add(&format!("ELLIPSE('',#{g},{},{})", real(*a), real(*b)))
+                self.add(format_args!("ELLIPSE('',#{g},{},{})", Num(*a), Num(*b)))
             }
             Curve::Spline(s) => {
                 let s = if range == s.range() { s.clamp() } else { s.between(range[0], range[1]) };
@@ -137,18 +137,18 @@ impl File {
 
     fn spline_curve(&mut self, c: &BCurve) -> usize {
         let points = self.net(&c.points);
-        let (copies, knots) = knots(&c.knots, c.degree);
-        let head = format!("{},{}", c.degree, refs(&points));
+        let (degree, points, (copies, knots)) = (c.degree, refs(&points), knots(&c.knots, c.degree));
+        let (copies, knots) = (counts(&copies), reals(&knots));
         if c.is_polynomial() {
-            return self.add(&format!(
-                "B_SPLINE_CURVE_WITH_KNOTS('',{head},.UNSPECIFIED.,.F.,.F.,{copies},{knots},.UNSPECIFIED.)"
+            return self.add(format_args!(
+                "B_SPLINE_CURVE_WITH_KNOTS('',{degree},{points},.UNSPECIFIED.,.F.,.F.,{copies},{knots},.UNSPECIFIED.)"
             ));
         }
-        self.add(&format!(
-            "( BOUNDED_CURVE() B_SPLINE_CURVE({head},.UNSPECIFIED.,.F.,.F.) \
+        self.add(format_args!(
+            "( BOUNDED_CURVE() B_SPLINE_CURVE({degree},{points},.UNSPECIFIED.,.F.,.F.) \
              B_SPLINE_CURVE_WITH_KNOTS({copies},{knots},.UNSPECIFIED.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() \
              RATIONAL_B_SPLINE_CURVE({}) REPRESENTATION_ITEM('') )",
-            reals(c.points.iter().map(|h| h[3]))
+            weights(&c.points)
         ))
     }
 
@@ -160,30 +160,30 @@ impl File {
         match s {
             Surface::Plane(f) => {
                 let g = self.placement(f);
-                self.add(&format!("PLANE('',#{g})"))
+                self.add(format_args!("PLANE('',#{g})"))
             }
             Surface::Cylinder { f, r } => {
                 let g = self.placement(f);
-                self.add(&format!("CYLINDRICAL_SURFACE('',#{g},{})", real(*r)))
+                self.add(format_args!("CYLINDRICAL_SURFACE('',#{g},{})", Num(*r)))
             }
             Surface::Cone { f, sin, cos } => {
                 let g = self.placement(f);
-                self.add(&format!("CONICAL_SURFACE('',#{g},0.,{})", real(sin.atan2(*cos))))
+                self.add(format_args!("CONICAL_SURFACE('',#{g},0.,{})", Num(sin.atan2(*cos))))
             }
             Surface::Sphere { f, r } => {
                 let g = self.placement(f);
-                self.add(&format!("SPHERICAL_SURFACE('',#{g},{})", real(*r)))
+                self.add(format_args!("SPHERICAL_SURFACE('',#{g},{})", Num(*r)))
             }
             Surface::Torus { f, major, minor } => {
                 let g = self.placement(f);
                 if *major >= *minor {
-                    return self.add(&format!("TOROIDAL_SURFACE('',#{g},{},{})", real(*major), real(*minor)));
+                    return self.add(format_args!("TOROIDAL_SURFACE('',#{g},{},{})", Num(*major), Num(*minor)));
                 }
                 let outer = if *major >= 0.0 { ".T." } else { ".F." };
-                self.add(&format!(
+                self.add(format_args!(
                     "DEGENERATE_TOROIDAL_SURFACE('',#{g},{},{},{outer})",
-                    real(major.abs()),
-                    real(*minor)
+                    Num(major.abs()),
+                    Num(*minor)
                 ))
             }
             Surface::Spline(sheet) => self.spline_surface(&sheet.s),
@@ -192,27 +192,27 @@ impl File {
 
     fn spline_surface(&mut self, s: &BSurface) -> usize {
         let points = self.net(&s.points);
-        let rows: Vec<String> = points.chunks(s.size[1]).map(refs).collect();
-        let (cu, ku) = knots(&s.knots[0], s.degree[0]);
-        let (cv, kv) = knots(&s.knots[1], s.degree[1]);
-        let head = format!("{},{},({})", s.degree[0], s.degree[1], rows.join(","));
+        let points: Vec<&[usize]> = points.chunks(s.size[1]).collect();
+        let [du, dv] = s.degree;
+        let ((cu, ku), (cv, kv)) = (knots(&s.knots[0], du), knots(&s.knots[1], dv));
+        let (points, cu, ku, cv, kv) = (list(&points, |&r| refs(r)), counts(&cu), reals(&ku), counts(&cv), reals(&kv));
         if s.points.iter().all(|h| h[3] == s.points[0][3]) {
-            return self.add(&format!(
-                "B_SPLINE_SURFACE_WITH_KNOTS('',{head},.UNSPECIFIED.,.F.,.F.,.F.,{cu},{cv},{ku},{kv},.UNSPECIFIED.)"
+            return self.add(format_args!(
+                "B_SPLINE_SURFACE_WITH_KNOTS('',{du},{dv},{points},.UNSPECIFIED.,.F.,.F.,.F.,{cu},{cv},{ku},{kv},.UNSPECIFIED.)"
             ));
         }
-        let weights: Vec<String> = s.points.chunks(s.size[1]).map(|r| reals(r.iter().map(|h| h[3]))).collect();
-        self.add(&format!(
-            "( BOUNDED_SURFACE() B_SPLINE_SURFACE({head},.UNSPECIFIED.,.F.,.F.,.F.) \
+        let rows: Vec<&[H]> = s.points.chunks(s.size[1]).collect();
+        self.add(format_args!(
+            "( BOUNDED_SURFACE() B_SPLINE_SURFACE({du},{dv},{points},.UNSPECIFIED.,.F.,.F.,.F.) \
              B_SPLINE_SURFACE_WITH_KNOTS({cu},{cv},{ku},{kv},.UNSPECIFIED.) GEOMETRIC_REPRESENTATION_ITEM() \
-             RATIONAL_B_SPLINE_SURFACE(({})) REPRESENTATION_ITEM('') SURFACE() )",
-            weights.join(",")
+             RATIONAL_B_SPLINE_SURFACE({}) REPRESENTATION_ITEM('') SURFACE() )",
+            list(&rows, |&r| weights(r))
         ))
     }
 
     fn face(&mut self, b: &Body, i: usize, edges: &[usize]) -> usize {
         let Face { surface, flip, loops } = &b.faces()[i];
-        let turned = if loops.is_empty() { None } else { Some(b.region(i).chart.surface.clone()) };
+        let turned = if loops.is_empty() { None } else { Some(b.region(i).chart().surface.clone()) };
         let surface = match (surface, &turned) {
             (Surface::Sphere { .. }, Some(s)) => s,
             _ => surface,
@@ -222,22 +222,22 @@ impl File {
         for l in loops {
             let uses: Vec<usize> = l
                 .iter()
-                .map(|u| self.add(&format!("ORIENTED_EDGE('',*,*,#{},{})", edges[u.edge], truth(u.along))))
+                .map(|u| self.add(format_args!("ORIENTED_EDGE('',*,*,#{},{})", edges[u.edge], truth(u.along))))
                 .collect();
-            let l = self.add(&format!("EDGE_LOOP('',{})", refs(&uses)));
-            bounds.push(self.add(&format!("FACE_BOUND('',#{l},.T.)")));
+            let l = self.add(format_args!("EDGE_LOOP('',{})", refs(&uses)));
+            bounds.push(self.add(format_args!("FACE_BOUND('',#{l},.T.)")));
         }
         if let (true, Surface::Torus { f, major, minor }, Some(tip)) = (loops.is_empty(), surface, surface.tip()) {
             let c = Curve::Circle { f: Frame { o: f.o + f.x * *major, x: f.x, y: f.z, z: -f.y }, r: *minor };
             let ends = [-tip, tip].map(|t| {
                 let p = self.point(c.point(t));
-                self.add(&format!("VERTEX_POINT('',#{p})"))
+                self.add(format_args!("VERTEX_POINT('',#{p})"))
             });
             let arc = self.curve(&c, [-tip, tip]);
-            let e = self.add(&format!("EDGE_CURVE('',#{},#{},#{arc},.T.)", ends[0], ends[1]));
-            let uses = [".T.", ".F."].map(|way| self.add(&format!("ORIENTED_EDGE('',*,*,#{e},{way})")));
-            let l = self.add(&format!("EDGE_LOOP('',{})", refs(&uses)));
-            bounds.push(self.add(&format!("FACE_BOUND('',#{l},.T.)")));
+            let e = self.add(format_args!("EDGE_CURVE('',#{},#{},#{arc},.T.)", ends[0], ends[1]));
+            let uses = [".T.", ".F."].map(|way| self.add(format_args!("ORIENTED_EDGE('',*,*,#{e},{way})")));
+            let l = self.add(format_args!("EDGE_LOOP('',{})", refs(&uses)));
+            bounds.push(self.add(format_args!("FACE_BOUND('',#{l},.T.)")));
         } else if loops.is_empty() {
             let r = b.region(i);
             let p = match surface {
@@ -245,56 +245,100 @@ impl File {
                 _ => r.surface.point(r.inner()),
             };
             let p = self.point(p);
-            let v = self.add(&format!("VERTEX_POINT('',#{p})"));
-            let l = self.add(&format!("VERTEX_LOOP('',#{v})"));
-            bounds.push(self.add(&format!("FACE_BOUND('',#{l},.T.)")));
+            let v = self.add(format_args!("VERTEX_POINT('',#{p})"));
+            let l = self.add(format_args!("VERTEX_LOOP('',#{v})"));
+            bounds.push(self.add(format_args!("FACE_BOUND('',#{l},.T.)")));
         }
         // Past the axis a tube's circles run the other way round, and the format's normal there looks in.
         let inward = matches!(surface, Surface::Torus { major, .. } if *major < 0.0);
-        self.add(&format!("ADVANCED_FACE('',{},#{s},{})", refs(&bounds), truth(*flip == inward)))
+        self.add(format_args!("ADVANCED_FACE('',{},#{s},{})", refs(&bounds), truth(*flip == inward)))
     }
 }
 
-fn knots(all: &[Real], degree: usize) -> (String, String) {
-    let mut copies: Vec<usize> = Vec::new();
-    let mut values: Vec<Real> = Vec::new();
+fn knots(all: &[Real], degree: usize) -> (Vec<usize>, Vec<Real>) {
+    let (mut copies, mut values): (Vec<usize>, Vec<Real>) = (Vec::new(), Vec::new());
     for &k in all {
-        if values.last() == Some(&k) {
-            if let Some(n) = copies.last_mut() {
-                *n = (*n + 1).min(degree + 1);
+        match copies.last_mut() {
+            Some(n) if values.last() == Some(&k) => *n = (*n + 1).min(degree + 1),
+            _ => {
+                values.push(k);
+                copies.push(1);
             }
-        } else {
-            values.push(k);
-            copies.push(1);
         }
     }
-    let copies: Vec<String> = copies.iter().map(|n| n.to_string()).collect();
-    (format!("({})", copies.join(",")), reals(values.into_iter()))
+    (copies, values)
 }
 
 fn truth(x: bool) -> &'static str {
     if x { ".T." } else { ".F." }
 }
 
-fn refs(list: &[usize]) -> String {
-    let all: Vec<String> = list.iter().map(|i| format!("#{i}")).collect();
-    format!("({})", all.join(","))
+struct Num(Real);
+
+struct Ref(usize);
+
+struct List<'a, T, F>(&'a [T], F);
+
+fn list<T, D: Display, F: Fn(&T) -> D>(all: &[T], as_text: F) -> List<'_, T, F> {
+    List(all, as_text)
 }
 
-fn reals(list: impl Iterator<Item = Real> + Drop) -> String {
-    let all: Vec<String> = list.map(real).collect();
-    format!("({})", all.join(","))
+fn refs(all: &[usize]) -> impl Display + '_ {
+    list(all, |&i| Ref(i))
 }
 
-pub fn real(x: Real) -> String {
-    let s = format!("{:?}", plain(x));
-    match s.split_once('e') {
-        Some((m, e)) if m.contains('.') => format!("{m}E{e}"),
-        Some((m, e)) => format!("{m}.E{e}"),
-        None => match s.strip_suffix(".0") {
-            Some(whole) => format!("{whole}."),
-            None => s,
-        },
+fn counts(all: &[usize]) -> impl Display + '_ {
+    list(all, |&n| n)
+}
+
+fn reals(all: &[Real]) -> impl Display + '_ {
+    list(all, |&x| Num(x))
+}
+
+fn weights(points: &[H]) -> impl Display + '_ {
+    list(points, |h| Num(h[3]))
+}
+
+impl<T, D: Display, F: Fn(&T) -> D> Display for List<'_, T, F> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("(")?;
+        for (i, x) in self.0.iter().enumerate() {
+            write!(f, "{}{}", if i == 0 { "" } else { "," }, (self.1)(x))?;
+        }
+        f.write_str(")")
+    }
+}
+
+impl Display for Ref {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
+impl Display for Num {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let x = plain(self.0);
+        let near = x as i64;
+        if near as f64 == x {
+            return write!(f, "{near}.");
+        }
+        write!(Pointed { to: f, point: false }, "{x:?}")
+    }
+}
+
+struct Pointed<'a, 'b> {
+    to: &'a mut Formatter<'b>,
+    point: bool,
+}
+
+impl Write for Pointed<'_, '_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let Some((before, after)) = s.split_once('e') else {
+            self.point |= s.contains('.');
+            return self.to.write_str(s);
+        };
+        let point = self.point || before.contains('.');
+        write!(self.to, "{before}{}E{after}", if point { "" } else { "." })
     }
 }
 
@@ -306,11 +350,12 @@ fn clean(name: &str) -> String {
 mod tests {
     use super::*;
     use geom::v3;
+    use numeric::{ONE, ZERO};
 
     #[test]
     fn numbers() {
         for (x, s) in [(ONE, "1."), (Real::new(0.1), "0.1"), (Real::new(1e-7), "1.E-7"), (-Real::new(2.5e-9), "-2.5E-9"), (Real::new(1e22), "1.E22"), (ZERO, "0.")] {
-            assert_eq!(real(x), s);
+            assert_eq!(Num(x).to_string(), s);
         }
     }
 

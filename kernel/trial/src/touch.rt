@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::engine::{holds, meridian, on, tumbled, volume};
+use blend::{fillet, Crossing};
+use brep::{Body, Path};
+use engine::{common, cut, join};
+use geom::{v2, Frame};
+use make::{arc, circle, cone, cylinder, extrude, line, revolve, torus};
+use numeric::{Elementary, Real, HALF, ONE, PI, TWO, ZERO};
+use shape::TURN;
+
+fn all(a: &Body, b: &Body, both: Real) {
+    let (x, y) = (volume(a), volume(b));
+    holds(common(&[a, b]), both);
+    holds(join(&[a, b]), x + y - both);
+    holds(cut(a, &[b]), x - both);
+    holds(cut(b, &[a]), y - both);
+}
+
+fn elbow(f: &Frame) -> Body {
+    revolve(&on(&meridian(f), circle(v2(3.0, 0.0), ONE)), f, TURN / 4.0).unwrap()
+}
+
+#[test]
+fn a_pipe_run_into_its_own_elbow() {
+    let both = [(0.5, 1.559718456861918), (1.0, 3.052290841610737), (2.0, 5.550040969952935), (3.0, 6.892071150402966), (4.0, 7.010302878879504)];
+    for k in 0..4 {
+        let f = tumbled(k);
+        let along = Frame { o: f.point(3.0, -5.0, 0.0), x: f.z, y: f.x, z: f.y };
+        for (long, both) in both.map(|x| (Real::new(x.0), Real::new(x.1))) {
+            let pipe = cylinder(&along, ONE, long + 5.0).unwrap();
+            all(&pipe, &elbow(&f), both);
+        }
+        let ring = torus(&f, Real::new(3.0), ONE).unwrap();
+        all(&cylinder(&along, ONE, Real::new(10.0)).unwrap(), &ring, Real::new(7.010302878879504 * 2.0));
+    }
+}
+
+#[test]
+fn two_elbows_that_leave_one_circle() {
+    for k in 0..6 {
+        let f = tumbled(k);
+        let o = f.point(3.0, 0.0, 0.0);
+        let other = Frame { o: o - f.z * 3.0, x: f.z, y: f.y, z: -f.x };
+        all(&elbow(&f), &elbow(&other), Real::new(6.02139858307));
+    }
+}
+
+#[test]
+fn a_cone_and_a_rod_on_one_table() {
+    let (sin, cos) = (PI / 9.0).sin_cos();
+    for k in 0..6 {
+        let f = tumbled(k);
+        let (way, up) = (f.x * cos + f.z * sin, f.z * cos - f.x * sin);
+        let long = Real::new(8.0);
+        let tip = cone(&Frame { o: f.o, x: up, y: way.cross(up), z: way }, ZERO, long * sin / cos, long).unwrap();
+        let rod = cylinder(&Frame { o: f.point(0.5, 0.0, 1.0), x: f.y, y: f.z, z: f.x }, ONE, Real::new(5.5)).unwrap();
+        all(&rod, &tip, Real::new(13.6455149299));
+    }
+}
+
+fn rounded(x: Real, y: Real, r: Real) -> Vec<Path> {
+    let (a, b, turn) = (x * HALF - r, y * HALF - r, PI * HALF);
+    let corners = [(a, -b, -ONE), (a, b, ZERO), (-a, b, ONE), (-a, -b, TWO)];
+    let round = corners.map(|(x, y, k)| arc(v2(x, y), r, turn * k, turn));
+    let ends = [(a + r, -b, a + r, b), (a, b + r, -a, b + r), (-a - r, b, -a - r, -b), (-a, -b - r, a, -b - r)];
+    round.into_iter().zip(ends).flat_map(|(c, (x, y, z, w))| [c, line(v2(x, y), v2(z, w))]).collect()
+}
+
+#[test]
+fn a_round_as_wide_as_an_earlier_one_leaves_it() {
+    let ([x, y, r, low, high], quarter) = ([10.0, 9.3, 0.8, 3.0, 2.0].map(Real::new), ONE - PI / 4.0);
+    for (k, (wide, foot)) in [(1.2, 0.75), (1.1365, 0.7593), (0.9, 0.3)].into_iter().map(|(a, b)| (Real::new(a), Real::new(b))).enumerate() {
+        let f = tumbled(k);
+        let post = extrude(&on(&f.at(f.point(ZERO, ZERO, -low)), rounded(x, y, r)), f.z * low).unwrap();
+        let plate = extrude(&on(&f, rounded(x + wide * 2.0, y + wide * 2.0, r + wide)), f.z * high).unwrap();
+        let size = |r: Real| (x - r * 2.0 + y - r * 2.0) * 2.0;
+        let (around, area) = (|by: Real| size(r) + TURN * (r + by), |by: Real| (x + by * 2.0) * (y + by * 2.0) - (r + by).powi(2) * quarter * 4.0);
+        let body = join(&[&post, &plate]).unwrap();
+        let edge = |b: &Body, by: Real| b.edge_at(f.point(1.0, -y * HALF - by, 0.0)).unwrap();
+        let filled = fillet(&body, &[edge(&body, ZERO)], foot, Crossing::RunOn).unwrap();
+        let rest = wide - foot;
+        let whole = area(ZERO) * low + area(wide) * high;
+        let fill = around(ZERO) * foot * foot * quarter + PI * foot.powi(3) * (Real::new(10.0) - PI * 3.0) / 6.0;
+        let lost = around(wide) * rest * rest * quarter - PI * rest.powi(3) * (Real::new(5.0) / 3.0 - PI / 2.0);
+        holds(Ok(filled.clone()), whole + fill);
+        holds(fillet(&filled, &[edge(&filled, wide)], rest, Crossing::RunOn), whole + fill - lost);
+    }
+}
