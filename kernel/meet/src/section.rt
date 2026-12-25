@@ -281,7 +281,12 @@ fn flat_pair(a: &Region, b: &Region, within: &Bounds, points: &[V3], s: &Search)
             }
             _ => None,
         };
-        let shallow = |(o, r): (V3, Real)| [r, -r].into_iter().any(|r| b.off(a.point(a.invert(o + p.z * r, None)), None) <= s.tol.merge);
+        let shallow = |(o, r): (V3, Real)| {
+            [r, -r].map(|r| a.point(a.invert(o + p.z * r, None))).into_iter().any(|x| {
+                let amid = r <= s.tol.merge || (x - o).dot(p.z).abs() > s.tol.merge;
+                amid && b.off(x, None) <= s.tol.merge
+            })
+        };
         let touching = all.len() == 1 && middle.is_some_and(shallow);
         for c in curves {
             let [lo, hi] = stretch(&c, within);

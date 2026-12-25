@@ -1,7 +1,8 @@
 #!/bin/bash
-# conformance.sh NAME [ARGS..]: brep-conformance without NIST's files, by the adapter as it is built. The results go to
+# conformance.sh NAME [ARGS..]: brep-conformance without NIST's files, by the adapter, which it builds first. The results go to
 # build/conformance/NAME.json and .log, and are held against BASE, another NAME. With HOST=user@machine it runs there.
 here=$(cd "$(dirname "$0")/.."; pwd); suite=${SUITE:-$HOME/work/brep-conformance}; out=$here/build/conformance; name=$1; shift
+(cd "$here" && mkdir -p build/logs && nice ~/.local/bin/bazel build //kernel/cadrt/serve > build/logs/serve.log 2>&1) || { grep -A9 "^error" "$here/build/logs/serve.log"; exit 1; }
 mkdir -p "$out"; run="--skip-nist --timeout ${T:-60} --threads ${THREADS:-10}"
 if [ -n "$HOST" ]; then
     there=work/cadrt-conformance/$name; ssh "$HOST" "mkdir -p $there"

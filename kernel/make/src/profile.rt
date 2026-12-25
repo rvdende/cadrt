@@ -96,6 +96,7 @@ impl Wire {
         if w.loops.iter().any(|l| l.is_empty() || l.windows(2).any(|p| p[0].to().dist(p[1].from()) > tol)) {
             return invalid("the stretches of the chain do not meet");
         }
+        w.lies()?;
         Ok(w.moved(&Affine::onto(frame)))
     }
 
@@ -105,8 +106,26 @@ impl Wire {
         self.loops.iter().map(|l| crate::tube::starts(l, l.len() + open(l) as usize)).collect()
     }
 
+    fn lies(&self) -> Made<()> {
+        let length = |r: Real| r > 0.0 && r.is_finite();
+        let sound = |p: &Path| {
+            let round = match p.curve {
+                Curve::Circle { r, .. } => length(r),
+                Curve::Ellipse { a, b, .. } => length(a) && length(b),
+                _ => true,
+            };
+            round && p.from().is_finite() && p.to().is_finite()
+        };
+        if !self.loops.iter().flatten().all(sound) {
+            return invalid("an arc whose radius is not a length above nought, or a point that is no place");
+        }
+        let (b, merge) = (self.bounds(), self.tol().merge);
+        if b.lo.z >= -merge && b.hi.z <= merge { Ok(()) } else { invalid("the profile does not lie in its plane") }
+    }
+
     fn check(&self) -> Made<()> {
         let w = self;
+        w.lies()?;
         let tol = w.tol().merge;
         for l in &w.loops {
             if l.is_empty() {

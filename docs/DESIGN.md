@@ -134,7 +134,7 @@ which they cross sideways by more than the tolerance. Four rules keep the result
 4. **About an edge, faces too near each other for their order to be read off their directions** are put in the order in which
    solid and none take turns. Where two orders fit, the solid is asked.
 
-Curved faces that lie almost on each other follow the same rules, and four more:
+Curved faces that lie almost on each other follow the same rules, and five more:
 
 5. **What an edge lies on is claimed for the stretches where it does**, never for the whole edge. Between two places where it
    crosses a face it may still lie in it to within the tolerance.
@@ -142,7 +142,11 @@ Curved faces that lie almost on each other follow the same rules, and four more:
    root of the rounding over `b`, and along the direction in which they do not, anywhere.
 7. **An outline that runs out along a line and straight back loses that stub.** Such stubs come from places known to the fitting
    tolerance on lines that cross at a slight angle. Dropping them changes no edge's count.
-8. **Faces thinner than the tolerance may vanish.** The volume is then off by no more than twice the tolerance times their area.
+8. **A crossing is known no better than its faces are.** How far the given edges of a face lie off its surface tells how well the
+   surface is known. Where a place known before lies on the curve, and both are nearer the surface than that, it is the
+   crossing. Without this a ball's way that runs smoothly from a wall onto a fitted round is cut twice, up to some 10⁻⁴ apart, and
+   the sliver between the cuts spoils what is made from the body later. Exact faces keep every crossing they have.
+9. **Faces thinner than the tolerance may vanish.** The volume is then off by no more than twice the tolerance times their area.
 
 Checked on 6000 random pairs of boxes from 10⁻¹² to 10⁻⁴ apart: the volumes of all three booleans agree with rational
 arithmetic to within the tolerance times the area. Checked too on some 3600 pairs of curved bodies, each a copy of the other moved or
@@ -205,8 +209,25 @@ These rules hold for all of them:
 - Where a contact slides along an edge and turns back, the pipe would lie folded on itself. It is cut there.
 - Across a turn of θ, pipes of radius `r` differ by about `rθ²`. Where that is within the fitting tolerance they share one
   section and nothing is put between them.
+- A blend is refused if it finds no end where its edge has one: if its run turns back from the wall at its end before its section has
+  passed it.
+- An end wall is a face whose plane crosses the run at the end of the edge. Faces with the normal of a face beside the edge run it on
+  and are none.
+- A place where the arrangement lost a curve matters only if the ball can be there.
 - Where texts differ on the result, both are offered. `Crossing` says whether two rounds that cross at a corner each run on
   into the face across, or end with their edges.
+
+## Offsets
+
+A solid grown, shrunk, hollowed or a sheet thickened is bounded by its faces moved along their normals. `skin` draws these, and at
+edges that open either a pipe about the edge or, if corners are to be `sharp`, the moved faces run on until they meet.
+
+- **A sharp corner is judged by all faces of its joined ends** (`near.rt`, `mitres`). Edges that vanish at this thickness are taken as
+  one corner. Of the faces at a far end only planes speak, as the plane that touches a curved face there says nothing of the corner.
+- **A free-form face is run on as far as the mitre needs**, and only while it stays regular: where its narrowest width across the new
+  strip gets lost, the step is halved. A curve is run on by no more than its last span at a time.
+- **At a rim where faces join smoothly** a shell with `sharp` corners ends flush with the plane of the opened face, and one without
+  rounds over.
 
 ## Edits
 

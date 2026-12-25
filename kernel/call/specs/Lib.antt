@@ -16,7 +16,7 @@ from std.List use ◌++◌
 from std.Logic use ◌⊎◌
 from Rattle.call.types use
     protocol-Kind as Kind, protocol-Make as Make, protocol-Edit as Edit, protocol-Ask as Ask,
-    protocol-Request as Request, protocol-Reply as Reply, Cuboid, Cylinder, Sphere, Torus, Cone, Extrude, LoftThrough, Slab, Fillet, Chamfer, Draft,
+    protocol-Request as Request, protocol-Reply as Reply, Cuboid, Cylinder, Sphere, Torus, Cone, Extrude, LoftThrough, Slab, Fillet, FilletVariable, Chamfer, Draft,
     Project, Mesh, Display, Reset, Build, Combine, UnionAll, DifferenceAll, Change, Split, Query, Measure,
     Unknown, Solid, Solids, Refused
 
@@ -67,6 +67,7 @@ must_make_refuse _ = false
 
 abbrev pub must_edit_refuse : Edit → Bool
 must_edit_refuse (Fillet _ radius) = lt radius nought
+must_edit_refuse (FilletVariable _ _ r_from r_to) = not (positive r_from && positive r_to)
 must_edit_refuse (Chamfer _ distance) = lt distance nought
 must_edit_refuse (Draft _ _ _ angle) = lt quarter_turn angle
 must_edit_refuse _ = false

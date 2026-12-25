@@ -28,6 +28,7 @@ pub struct Drawing {
     pub group: Vec<usize>,
     pub touch: Vec<[usize; 2]>,
     pub lies: Vec<[usize; 2]>,
+    pub seats: Vec<[usize; 2]>,
     pub origin: Vec<Origin>,
     pub past: Vec<bool>,
     feet: BTreeMap<usize, usize>,
@@ -44,6 +45,7 @@ impl Drawing {
             past: Vec::new(),
             touch: Vec::new(),
             lies: Vec::new(),
+            seats: Vec::new(),
             feet: same(parts.vertices.len()),
             lows: same(parts.edges.len()),
             own: !parts.faces.is_empty(),
@@ -77,7 +79,7 @@ impl Drawing {
         let own = if self.own { near.regions.len() } else { 0 };
         let new = (own..self.parts.faces.len()).map(|f| Rc::new(self.parts.region(f)));
         let regions = near.regions[..own].iter().cloned().chain(new).collect();
-        Candidates { touch: &self.touch, lies: &self.lies, ..Candidates::new(&self.parts, regions, &self.group) }
+        Candidates { touch: &self.touch, lies: &self.lies, seats: &self.seats, ..Candidates::new(&self.parts, regions, &self.group) }
     }
 
     pub fn face(&mut self, s: Surface, flip: bool, loops: Vec<Vec<Use>>) -> usize {
@@ -314,7 +316,8 @@ impl<'a, 'b> Side<'a, 'b> {
         let Some(s) = self.near.offset(f, self.far * self.up)? else { return Ok(None) };
         let face = &self.near.parts.faces[f];
         let uses: Vec<Use> = face.loops.iter().flatten().copied().collect();
-        let mut whole = !d.past.get(f).copied().unwrap_or(false);
+        let onward = uses.iter().any(|u| self.near.onward.values().any(|&e| e == u.edge));
+        let mut whole = !onward && !d.past.get(f).copied().unwrap_or(false);
         for u in &uses {
             let range = self.near.parts.edges[u.edge].range;
             let curve = &self.near.parts.edges[u.edge].curve;
@@ -373,10 +376,55 @@ impl<'a, 'b> Side<'a, 'b> {
             if let ([Some(a), Some(b)], true) = (moved, self.near.one(keeps[0].0, keeps[1].0, e)) {
                 d.touch.push([a, b]);
             }
+            if let ([Some(a), Some(b)], true) = (moved, self.near.sharp) {
+                for k in 0..2 {
+                    self.run_on(e, k, keeps[0].0, [a, b], d)?;
+                }
+            }
             return Ok(());
         }
         if !self.near.sharp && self.opens(e) {
             self.pipe(e, keeps[0], keeps[1], moved, d)?;
+        } else if let [Some(a), Some(b)] = moved {
+            for v in self.near.parts.edges[e].ends {
+                let [x, y] = [keeps[0].0, keeps[1].0].map(|f| self.vertex(v, f, d));
+                if x == y {
+                    d.seats.extend([[x, a], [x, b]]);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn run_on(&mut self, e: usize, k: usize, f: usize, on: [usize; 2], d: &mut Drawing) -> Made<()> {
+        let edge = &self.near.parts.edges[e];
+        let (v, near) = (edge.ends[k], self.near);
+        let others: Vec<usize> = self.faces_at(v).into_iter().filter_map(|g| self.moved[g]).filter(|g| !on.contains(g)).collect();
+        if edge.ends[0] == edge.ends[1] || others.is_empty() {
+            return Ok(());
+        }
+        let Some(rail) = self.rail(e, f, self.far)? else { return Ok(()) };
+        let from = edge.range[k];
+        let long = rail.beyond(edge.range, k, near.room.diagonal(), 1);
+        let mut whole = edge.range;
+        whole[k] += if k == 0 { -long } else { long };
+        let rail = rail.past(whole);
+        let ahead = [from.min(whole[k]), from.max(whole[k])];
+        let (search, merge) = (Search::new(near.tol), near.tol.merge);
+        let mut ends: Option<Real> = None;
+        for &g in &others {
+            let found = hits(&rail, ahead, &Field::of(&d.parts.faces[g].surface), &near.room, &search);
+            for t in found.at {
+                ends = Some(ends.map_or(t, |u| if (u - from).abs() < (t - from).abs() { u } else { t }));
+            }
+        }
+        let Some(to) = ends else { return Ok(()) };
+        let range = [from.min(to), from.max(to)];
+        let lies = |g: usize| near.within(range, [-INFINITY, merge], &|t| d.parts.faces[g].surface.off(rail.point(t), None));
+        if rail.longer(range, merge) && on.iter().all(|&g| lies(g)) {
+            let ends = range.map(|t| d.parts.vertex(rail.point(t)));
+            let i = d.parts.edge(rail, range, ends);
+            d.lies.extend(on.map(|g| [i, g]));
         }
         Ok(())
     }

@@ -3,8 +3,9 @@
 #![dialect(Rust)]
 
 use numeric::Real;
+use crate::body::back;
 use crate::{Body, Edge, Face, Fault, Path, Region, Use};
-use geom::V3;
+use geom::{Affine, V3};
 use shape::{Curve, Surface};
 use std::rc::Rc;
 
@@ -118,6 +119,20 @@ impl Parts {
         self.faces.extend(p.faces.iter().map(|f| Face { loops: f.loops.iter().map(shift).collect(), ..f.clone() }));
     }
 
+    pub fn moved(&self, m: &Affine) -> Parts {
+        let mirrored = m.det() < 0.0;
+        let edge = |e: &Edge| {
+            let (curve, range) = e.moved(m);
+            Edge { curve, range, ends: e.ends }
+        };
+        let face = |i: usize| {
+            let (surface, flip) = self.faces[i].moved(m, &|| Rc::new(self.region(i)));
+            let loops = &self.faces[i].loops;
+            Face { surface, flip, loops: if mirrored { loops.iter().map(|l| back(l)).collect() } else { loops.clone() } }
+        };
+        Parts { vertices: self.vertices.iter().map(|&p| m.point(p)).collect(), edges: self.edges.iter().map(edge).collect(), faces: (0..self.faces.len()).map(face).collect() }
+    }
+
     pub fn region(&self, face: usize) -> Region {
         let f = &self.faces[face];
         let path = |u: &Use| {
@@ -145,6 +160,9 @@ impl Parts {
                         let mut ends = [0, 0];
                         for k in 0..2 {
                             let Some(&p) = self.vertices.get(e.ends[k]) else { return Err(Fault::Missing) };
+                            if !p.is_finite() {
+                                return Err(Fault::Nowhere);
+                            }
                             if vertex[e.ends[k]] == usize::MAX {
                                 vertex[e.ends[k]] = out.vertex(p);
                             }

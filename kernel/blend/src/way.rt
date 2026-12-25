@@ -110,7 +110,10 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         for o in on {
             let Origin::Face(f) = *o else { continue };
             for u in near.parts.faces[f].loops.iter().flatten().filter(|u| near.ends(u.edge)) {
-                out.extend(crossed(near, (f, u), (&p.curve, p.range), self.r, &|t| Some(self.foot(f, p.curve.point(t)))));
+                out.extend(crossed(near, (f, u), (&p.curve, p.range), self.r, &|t| {
+                    let (q, x) = (p.curve.point(t), self.foot(f, p.curve.point(t)));
+                    Some(x).filter(|x| x.dist(q) >= self.r - merge)
+                }));
             }
         }
         out.sort_by(|a, b| a.total_cmp(b));
@@ -195,7 +198,16 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let mut out = Vec::new();
         for &[a, b] in pairs {
             let to = [a, b].map(|o| (o, self.toward(o, q)));
-            let links: Vec<(usize, V3)> = links.iter().copied().filter(|&l| self.amid(q, to, l)).collect();
+            let clear = |i: usize| {
+                let (e, x) = (links[i].0, links[i].1 - q);
+                let n = to[0].1.cross(to[1].1);
+                [(to[0], n), (to[1], -n)].into_iter().all(|((o, s), n)| {
+                    let of = |e: usize| near.users[e].iter().any(|u| o == Origin::Face(u.0));
+                    let between = |y: V3| s.cross(y).dot(n) >= 0.0 && y.cross(x).dot(n) > near.tol.merge * x.norm() * n.norm();
+                    !of(e) || !links[..i].iter().any(|l| creases.chosen[l.0] && of(l.0) && between(l.1 - q))
+                })
+            };
+            let links: Vec<(usize, V3)> = (0..links.len()).filter(|&i| self.amid(q, to, links[i]) && clear(i)).map(|i| links[i]).collect();
             if !w.free {
                 out.extend(links.into_iter().filter(|l| creases.chosen[l.0]));
                 continue;

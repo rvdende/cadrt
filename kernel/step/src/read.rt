@@ -63,18 +63,25 @@ fn prefix(p: Option<&str>) -> Real {
     Real::new(10f64.powi(e))
 }
 
-pub fn read(text: &str) -> Made<Body> {
+#[derive(Drop)]
+pub struct Found {
+    pub body: Body,
+    pub open: Vec<Parts>,
+}
+
+pub fn read(text: &str) -> Made<Found> {
     let mut r = Reader::new(text)?;
     let mut solids = Vec::new();
     for name in ["MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS", "FACETED_BREP", "TESSELLATED_SOLID"] {
         solids.extend(r.file.named(name));
     }
     solids.sort_unstable();
-    if solids.is_empty() {
+    let loose = r.loose(&solids);
+    if solids.is_empty() && loose.is_empty() {
         return broken("holds no solid");
     }
     let links = r.links()?;
-    let mut all = Parts::new();
+    let (mut all, mut open) = (Parts::new(), Vec::new());
     for s in solids {
         let rec = some(r.file.first(s), "has a solid that is not one entity")?.clone();
         if rec.name == "TESSELLATED_SOLID" {
@@ -88,25 +95,49 @@ pub fn read(text: &str) -> Made<Body> {
                 }
             }
         }
-        r.vertices.clear();
-        r.edges.clear();
-        let body = opened(engine::mend(std::mem::replace(&mut r.parts, Parts::new()), r.within)?)?;
-        let mut places = Vec::new();
-        for rep in r.holding(s) {
-            places.extend(placements(rep, &links, &mut Vec::new()));
+        let body = opened(engine::mend(r.taken(), r.within)?)?;
+        for a in r.laid(s, &links) {
+            all.add(&Parts::from(&body.moved(&a)));
         }
-        if places.is_empty() {
-            places.push(Affine::IDENTITY);
+    }
+    for s in loose {
+        r.shell(s, false)?;
+        let (closed, rest) = halves(&r.taken());
+        let places = r.laid(s, &links);
+        if !closed.faces.is_empty() {
+            let body = opened(Parts::from(&engine::stitch(closed, r.within)?))?;
+            for a in &places {
+                all.add(&Parts::from(&body.moved(a)));
+            }
         }
-        for a in &places {
-            all.add(&Parts::from(&body.moved(a)));
+        if !rest.faces.is_empty() {
+            open.extend(places.iter().map(|a| rest.moved(a)));
         }
     }
     let body = all.body()?;
     if crate::lumps(&body).is_none() {
         return broken("has a void that is in no solid");
     }
-    Ok(body)
+    Ok(Found { body, open })
+}
+
+fn halves(p: &Parts) -> (Parts, Parts) {
+    let mut uses: Vec<Vec<usize>> = vec![Vec::new(); p.edges.len()];
+    for (f, face) in p.faces.iter().enumerate() {
+        for u in face.loops.iter().flatten() {
+            uses[u.edge].push(f);
+        }
+    }
+    let mut open = vec![false; p.faces.len()];
+    let mut left: Vec<usize> = uses.iter().filter(|u| u.len() == 1).map(|u| u[0]).collect();
+    while let Some(f) = left.pop() {
+        if !open[f] {
+            open[f] = true;
+            left.extend(p.faces[f].loops.iter().flatten().flat_map(|u| uses[u.edge].iter().copied()));
+        }
+    }
+    let half = |of: bool| Parts { faces: p.faces.iter().zip(&open).filter(|x| *x.1 == of).map(|x| x.0.clone()).collect(), ..p.clone() };
+    (half(false), half(true))
 }
 
 fn opened(parts: Parts) -> Made<Body> {
@@ -309,6 +340,36 @@ impl Reader {
         out
     }
 
+    fn loose(&self, solids: &[usize]) -> Vec<usize> {
+        let all = ["CLOSED_SHELL", "OPEN_SHELL", "ORIENTED_CLOSED_SHELL", "ORIENTED_OPEN_SHELL"].map(|name| self.file.named(name)).concat();
+        let mut named = Vec::new();
+        for r in solids.iter().chain(&all).filter_map(|id| self.file.all.get(id)).flatten() {
+            r.args.iter().for_each(|a| a.refs(&mut named));
+        }
+        let mut out: Vec<usize> = all.into_iter().filter(|s| !named.contains(s)).collect();
+        out.sort_unstable();
+        out
+    }
+
+    fn taken(&mut self) -> Parts {
+        self.vertices.clear();
+        self.edges.clear();
+        std::mem::replace(&mut self.parts, Parts::new())
+    }
+
+    fn laid(&self, id: usize, links: &[Link]) -> Vec<Affine> {
+        let mut held = self.holding(id);
+        for m in self.file.named("SHELL_BASED_SURFACE_MODEL") {
+            let mut named = Vec::new();
+            self.file.all[&m].iter().flat_map(|r| &r.args).for_each(|a| a.refs(&mut named));
+            if named.contains(&id) {
+                held.extend(self.holding(m));
+            }
+        }
+        let out: Vec<Affine> = held.into_iter().flat_map(|rep| placements(rep, links, &mut Vec::new())).collect();
+        if out.is_empty() { vec![Affine::IDENTITY] } else { out }
+    }
+
     fn links(&self) -> Made<Vec<Link>> {
         let mut ids: Vec<usize> = self.file.all.keys().copied().collect();
         ids.sort_unstable();
@@ -327,6 +388,9 @@ impl Reader {
             if self.file.get(id, "MAPPED_ITEM").is_some() {
                 let m = some(self.file.get(id, "MAPPED_ITEM"), "has a mapped item that is not one")?.clone();
                 let source = self.record(self.reference(&m, 1)?)?.clone();
+                if self.record(self.reference(&source, 0)?)?.name.starts_with("CAMERA_MODEL") {
+                    continue;
+                }
                 let (origin, child) = (self.frame(self.reference(&source, 0)?)?, self.reference(&source, 1)?);
                 let target = self.frame(self.reference(&m, 2)?)?;
                 let map = Affine::onto(&target).after(&Affine::from(&origin));

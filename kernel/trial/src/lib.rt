@@ -13,6 +13,8 @@ mod files;
 #[cfg(test)]
 mod flats;
 #[cfg(test)]
+mod further;
+#[cfg(test)]
 mod hairs;
 #[cfg(test)]
 mod make;
@@ -23,9 +25,15 @@ mod path;
 #[cfg(test)]
 mod pushes;
 #[cfg(test)]
+mod rebuilt;
+#[cfg(test)]
+mod reported;
+#[cfg(test)]
 mod shape;
 #[cfg(test)]
 mod sheet;
+#[cfg(test)]
+mod sized;
 #[cfg(test)]
 mod skins;
 #[cfg(test)]

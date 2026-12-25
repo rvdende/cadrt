@@ -70,11 +70,17 @@ impl Width {
     }
 }
 
-pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Manner {
+    pub flat: bool,
+    pub runs_on: bool,
+}
+
+pub fn bevel(body: &Body, bevels: &[Bevel], manner: Manner) -> Made<Body> {
     let same = |w: &[Width; 2]| matches!(w, [Width::Both(..), Width::Both(..)] | [Width::Angle(..), Width::Angle(..)] | [Width::Radius(_), Width::Radius(_)]);
-    let wide = |b: &Bevel| (0..2).all(|k| b.width.iter().all(|w| w.sizes()[k] >= 0.0) && b.width.iter().any(|w| w.sizes()[k] > 0.0));
+    let wide = |b: &Bevel| (0..2).all(|k| b.width.iter().all(|w| w.sizes()[k] >= 0.0 && w.sizes()[k].is_finite()) && b.width.iter().any(|w| w.sizes()[k] > 0.0));
     if bevels.iter().any(|b| !same(&b.width) || !wide(b)) {
-        return Err(Refusal::Invalid("a bevel that is nowhere wider than nought".to_string()));
+        return Err(Refusal::Invalid("a bevel whose width is no length above nought".to_string()));
     }
     let shaped = |b: &Bevel| !matches!(b.section, Section::Conic(r) if !(r > 0.0 && r < 1.0)) && b.span[0] >= 0.0 && b.span[0] < b.span[1] && b.span[1] <= 1.0;
     if !bevels.iter().all(shaped) {
@@ -113,7 +119,7 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
         faces[u.0].surface = parts.faces[u.0].surface.past(reach * 2.0);
     }
     let last = faces.iter().map(|_| Cell::new(None)).collect();
-    let mut work = Work { creases: &creases, near: &near, last, faces, reach, all: Vec::new(), search: Search::new(near.tol), limits: BTreeSet::new() };
+    let mut work = Work { creases: &creases, near: &near, last, faces, reach, runs_on: manner.runs_on, all: Vec::new(), search: Search::new(near.tol), limits: BTreeSet::new() };
     let mut spans = Vec::new();
     for b in all {
         spans.extend(work.parted(b)?);
@@ -131,7 +137,7 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
             }
         }
     }
-    let corners = if flat { work.corners(&strips, &mut out)? } else { Vec::new() };
+    let corners = if manner.flat { work.corners(&strips, &mut out)? } else { Vec::new() };
     creases.covered(&work.limits, &mut out);
     let merge = near.tol.merge;
     let at = |p: V3, n: V3| {
@@ -167,6 +173,7 @@ struct Work<'a, 'b, 'c> {
     faces: Vec<Face>,
     last: Vec<Cell<Option<V2>>>,
     reach: Real,
+    runs_on: bool,
     all: Vec<Bevel>,
     search: Search,
     limits: BTreeSet<[usize; 2]>,
@@ -332,12 +339,13 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
             let past = if t < lo { -(curve.length(t, lo)) } else if t > hi { curve.length(hi, t) } else { ZERO };
             b.width[0].toward(b.width[1], (gone + past) / long)
         };
-        let lost = Cell::new(false);
+        let (lost, steep) = (Cell::new(false), Cell::new(false));
         let feet = kept(|t: Real| {
             let here = curve.point(t);
             let place = if t < lo || t > hi { settled(near, &self.faces, sides.map(|s| s.0), &curve, t) } else { (here, curve.tangent(t)) };
             self.feet(sides, on, up, place, width(t)).unwrap_or_else(|| {
                 lost.set(true);
+                steep.set(steep.get() || matches!(width(t), Width::Angle(x, _) if self.feet(sides, on, up, place, Width::Both(x, ZERO)).is_some()));
                 [here; 2]
             })
         });
@@ -357,11 +365,14 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
             rail(near, &curve, range, ring, &knots, &|t| foot(k, t) - curve.point(t)).map(|c| c.map_or_else(|| Rail::At(foot(k, range[0])), Rail::Along))
         });
         let rails = [one?, other?];
+        if steep.get() {
+            return Err(Refusal::Invalid("an angle too wide for the faces at the edge".to_string()));
+        }
         if lost.get() {
             return Err(Refusal::Unsupported("a chamfer that is wider than a face it would meet".to_string()));
         }
         let bars = |u: &Use| self.creases.bend[u.edge] * up > 0.0 && !self.all.iter().any(|o| o.edge == u.edge);
-        if (0..2).any(|k| misses(near, on[k], (&e.curve, [lo, hi]), self.reach, &|t| Some(foot(k, t)), &bars)) {
+        if !self.runs_on && (0..2).any(|k| misses(near, on[k], (&e.curve, [lo, hi]), self.reach, &|t| Some(foot(k, t)), &bars)) {
             return Err(Refusal::Invalid("a chamfer wider than the faces it cuts".to_string()));
         }
         drop(feet);
@@ -452,6 +463,7 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
             Width::Angle(x, angle) => {
                 let a = self.chord(on[0], p, ways[0], x)?;
                 let out = self.out(on[0], a);
+                let out = (out - d * (out.dot(d) / d.norm2())).unit();
                 let way = out.cross(d).unit();
                 let way = if way.dot(p - a) < 0.0 { -way } else { way };
                 let (s, c) = angle.sin_cos();

@@ -55,6 +55,9 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
             fine.push([a, b]);
         }
     }
+    if fine.is_empty() {
+        return Hits::default();
+    }
     let height = Height::of(c, range, to);
     let told = match &height {
         Some(h) => {

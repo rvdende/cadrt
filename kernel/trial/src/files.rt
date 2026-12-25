@@ -6,7 +6,7 @@ use crate::engine::{holds, made, skew};
 use brep::{Body, Made, Parts, Refusal, Use};
 use engine::cut;
 use geom::{v3, Frame};
-use make::cylinder;
+use make::{block, cylinder};
 use measure::mass;
 use numeric::{real, Real, HALF, ONE, PI, ZERO};
 use nurbs::{lift, BCurve, BSurface};
@@ -78,7 +78,7 @@ fn frame(f: &Frame) -> Parts {
 
 fn through(p: Parts) -> Made<Body> {
     let text = step::write(&p.body().ok().unwrap(), "part").ok().unwrap();
-    step::read(&text)
+    step::read(&text).map(|x| x.body)
 }
 
 fn all(volume: Real, faces: usize, p: Parts) -> Body {
@@ -125,4 +125,23 @@ fn an_outline_that_does_not_close_is_refused() {
     let Surface::Spline(side) = &whole.faces[2].surface else { panic!() };
     p.faces[2].surface = Surface::spline(side.s.between([ZERO, Real::new(0.75)], [ZERO, ONE]));
     assert!(matches!(through(p), Err(Refusal::Invalid(_))));
+}
+
+#[test]
+fn issue_289_a_saved_view_of_a_part_places_nothing() {
+    let f = skew();
+    let part = made(block(&f, [1.0, 2.0, 3.0].map(Real::new)));
+    let text = step::write(&part, "part").ok().unwrap();
+    let shape = text.lines().find(|l| l.contains("SHAPE_REPRESENTATION(") && l.contains("BREP")).unwrap();
+    let id = &shape[..shape.find('=').unwrap()];
+    let (data, end) = text.split_at(text.rfind("ENDSEC;").unwrap());
+    let view = format!(
+        "#900001=CARTESIAN_POINT('',(50.,60.,70.));\n#900002=AXIS2_PLACEMENT_3D('',#900001,$,$);\n#900003=PLANAR_BOX('',1.,1.,#900002);\n\
+         #900004=VIEW_VOLUME(.PARALLEL.,#900001,1.,1.,.F.,2.,.F.,.F.,#900003);\n#900005=CAMERA_MODEL_D3('front',#900002,#900004);\n\
+         #900006=REPRESENTATION_MAP(#900005,{id});\n#900007=CARTESIAN_POINT('',(0.,0.,0.));\n#900008=AXIS2_PLACEMENT_3D('',#900007,$,$);\n\
+         #900009=MAPPED_ITEM('',#900006,#900008);\n#900010=DRAUGHTING_MODEL('views',(#900005,#900009),$);\n"
+    );
+    let b = made(step::read(&format!("{data}{view}{end}")).map(|x| x.body));
+    assert_eq!((b.faces().len(), b.bounds().middle().dist(part.bounds().middle()) < 1e-9), (6, true));
+    assert!((mass(&b).volume - 6.0).abs() < 1e-11);
 }

@@ -210,6 +210,19 @@ impl Curve {
         }
     }
 
+    pub fn beyond(&self, range: [Real; 2], k: usize, far: Real, parts: usize) -> Real {
+        let by = far / self.jet(range[k], 1)[1].norm();
+        match self {
+            Curve::Spline(c) => {
+                let breaks = c.breaks();
+                let n = breaks.len();
+                by.min(if k == 0 { breaks[1] - breaks[0] } else { breaks[n - 1] - breaks[n - 2] })
+            }
+            c if c.period().is_some() => by.min((TURN - (range[1] - range[0])) / real(parts)),
+            _ => by,
+        }
+    }
+
     pub fn longer(&self, [a, b]: [Real; 2], than: Real) -> bool {
         if matches!(self, Curve::Line { .. } | Curve::Circle { .. }) || !(a < b) {
             return self.length(a, b) > than;

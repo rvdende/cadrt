@@ -166,6 +166,11 @@ impl BCurve {
     }
 
     pub fn past(&self, a: Real, b: Real) -> BCurve {
+        let weighed = |c: &BCurve| c.points.iter().all(|h| h[3] > 0.0);
+        (0..self.degree + 1).map(|held| self.run_on([a, b], held)).find(weighed).unwrap_or_else(|| self.run_on([a, b], 0))
+    }
+
+    pub(crate) fn run_on(&self, [a, b]: [Real; 2], held: usize) -> BCurve {
         let [start, end] = self.range();
         let (a, b) = (a.min(start), b.max(end));
         let mut c = self.clamp();
@@ -188,6 +193,8 @@ impl BCurve {
         for k in &mut c.knots[..p + 1] {
             *k = a;
         }
+        c.insert(start, held.min(p));
+        c.insert(end, held.min(p));
         c
     }
 
@@ -312,6 +319,23 @@ mod tests {
         };
         let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.5, 4.0, 4.5, 6.0, 6.0, 6.0, 6.0].map(Real::new);
         BCurve::new(3, knots.to_vec(), (0..9).map(point).collect()).unwrap()
+    }
+
+    #[test]
+    fn an_arc_runs_on_past_where_one_span_has_no_weights() {
+        let half = Real::new(0.74);
+        let sine = (ONE - half * half).sqrt();
+        let arc = BCurve::bezier(vec![lift(v3(ONE, 0.0, 0.0), 1.0), lift(v3(ONE, sine / half, 0.0), half), lift(v3(half * half * 2.0 - 1.0, half * sine * 2.0, 0.0), 1.0)]);
+        let long = arc.past(-1.0, 2.0);
+        assert!(long.points.iter().all(|h| h[3] > 0.0));
+        for i in 0..31 {
+            let t = real(i) / 10.0 - 1.0;
+            assert!((long.point(t).norm() - 1.0).abs() < 1e-14, "{t}");
+        }
+        assert!(long.point(0.3).dist(arc.point(0.3)) < 1e-15);
+        let both = arc.points.iter().flat_map(|&h| [h, [h[0], h[1], h[3], h[3]]]).collect();
+        let sheet = crate::BSurface::new([2, 1], [arc.knots.clone(), clamped(&[ZERO, ONE], 1, 0)], both).unwrap();
+        assert!(sheet.past([Real::new(-1.0), Real::new(2.0)], [Real::new(-1.0), Real::new(2.0)]).is_some());
     }
 
     #[test]

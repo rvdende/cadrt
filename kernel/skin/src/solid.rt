@@ -2,13 +2,14 @@
 
 #![dialect(Rust)]
 
-use numeric::{Real, ZERO};
+use numeric::{Elementary, INFINITY, ONE, Real, ZERO};
 use crate::draw::{draw, Drawing};
 use crate::Near;
-use brep::{Body, Look, Made, Parts, Refusal};
+use brep::{Body, Edge, Look, Made, Parts, Refusal, Region, Use};
 use edit::delete;
 use engine::{common, cut, Solid};
 use shape::Surface;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 fn above(t: Real) -> Made<()> {
@@ -30,18 +31,20 @@ fn made(body: &Body, near: &Near, behind: bool, d: Drawing, rule: &impl Fn(bool,
     })
 }
 
-pub fn grow(body: &Body, t: Real, sharp: bool) -> Made<Body> {
+fn moved(body: &Body, t: Real, sharp: bool, behind: bool, rule: &impl Fn(bool, bool) -> bool) -> Made<Body> {
     above(t)?;
-    let p = Parts::from(body);
-    let near = Near::new(&p, body.regions().to_vec(), vec![true; p.faces.len()], [t, t], sharp, false);
-    made(body, &near, false, Drawing::new(Parts::new()), &|near, own| near || own)
+    let own = Parts::from(body);
+    let near = |p, regions| Near::new(p, regions, vec![true; own.faces.len()], [t, t], sharp, false);
+    let (p, regions) = near(&own, body.regions().to_vec()).continued(&[if behind { -t } else { t }]);
+    made(body, &near(&p, regions), behind, Drawing::new(Parts::new()), rule)
+}
+
+pub fn grow(body: &Body, t: Real, sharp: bool) -> Made<Body> {
+    moved(body, t, sharp, false, &|near, own| near || own)
 }
 
 pub fn shrink(body: &Body, t: Real, sharp: bool) -> Made<Body> {
-    above(t)?;
-    let p = Parts::from(body);
-    let near = Near::new(&p, body.regions().to_vec(), vec![true; p.faces.len()], [t, t], sharp, false);
-    made(body, &near, true, Drawing::new(Parts::new()), &|near, own| own && !near)
+    moved(body, t, sharp, true, &|near, own| own && !near)
 }
 
 pub fn shell(body: &Body, open: &[usize], t: Real, outward: bool, sharp: bool) -> Made<Body> {
@@ -57,18 +60,62 @@ pub fn shell(body: &Body, open: &[usize], t: Real, outward: bool, sharp: bool) -
         let shell = shell(&whole, &open.iter().filter_map(there).collect::<Vec<usize>>(), t, outward, sharp)?;
         return if outward { cut(&shell, &[body]) } else { common(&[body, &shell]) };
     }
-    let (mut p, mut regions) = (own.clone(), body.regions().to_vec());
-    for f in 0..p.faces.len() {
-        if first.kept[f] && matches!(p.faces[f].surface, Surface::Spline(_)) && p.faces[f].loops.iter().flatten().any(|u| first.leans(f, u, by)) {
-            p.faces[f].surface = p.faces[f].surface.past(first.bounds.diagonal());
-            regions[f] = Rc::new(p.region(f));
-        }
-    }
+    let (mut p, regions) = first.continued(&[by]);
+    let mut d = Drawing::new(p.clone());
+    let onward = if sharp { BTreeMap::new() } else { onward(&first, &mut p, by) };
     let mut near = Near::new(&p, regions, first.kept, [t, t], sharp, false);
     near.flush = first.flush;
-    let mut d = Drawing::new(p.clone());
+    near.onward = onward;
     d.openings(&near, outward);
     made(body, &near, !outward, d, &|near, own| near && own != outward)
+}
+
+impl<'a> Near<'a> {
+    fn continued(&self, by: &[Real]) -> (Parts, Vec<Rc<Region>>) {
+        let (mut p, mut regions) = (self.parts.clone(), self.regions.clone());
+        let size = self.bounds.diagonal();
+        for f in (0..p.faces.len()).filter(|&f| self.kept[f] && matches!(self.parts.faces[f].surface, Surface::Spline(_))) {
+            let past = |u: &Use, by: Real| if self.leans(f, u, by) { size } else { self.mitre(u.edge, by) };
+            let far = p.faces[f].loops.iter().flatten().flat_map(|u| by.iter().map(move |&b| (*u, b))).map(|(u, b)| past(&u, b)).fold(ZERO, Real::max);
+            if far > self.tol.merge {
+                p.faces[f].surface = p.faces[f].surface.past(far);
+                regions[f] = Rc::new(p.region(f));
+            }
+        }
+        (p, regions)
+    }
+}
+
+fn onward(near: &Near, p: &mut Parts, by: Real) -> BTreeMap<usize, usize> {
+    let (merge, size) = (near.tol.merge, near.bounds.diagonal());
+    let mut out = BTreeMap::new();
+    for (v, on) in near.meeting.iter().enumerate() {
+        let (rims, inner): (Vec<usize>, Vec<usize>) = on.iter().copied().partition(|&e| near.ends(e));
+        let &[e] = &inner[..] else { continue };
+        let edge = p.edges[e].clone();
+        let Some(k) = (0..2).find(|&k| edge.ends[k] == v).filter(|_| edge.ends[0] != edge.ends[1]) else { continue };
+        let ahead = edge.curve.tangent(edge.range[k]) * if k == 0 { -ONE } else { ONE };
+        let past = |&o: &usize| {
+            let &(f, along) = near.users[o].iter().find(|u| near.kept[u.0])?;
+            let g = near.other(o, f).filter(|_| near.leans(f, &Use { edge: o, along }, by))?;
+            Some(near.out(g, p.vertices[v]).dot(ahead)).filter(|&rise| rise * size > merge)
+        };
+        let Some(rise) = rims.iter().filter_map(past).min_by(|a, b| a.total_cmp(b)) else { continue };
+        let far = by.abs() / (rise * edge.curve.jet(edge.range[k], 1)[1].norm());
+        let mut range = edge.range;
+        range[k] += if k == 0 { -far } else { far };
+        let curve = edge.curve.past(range);
+        let more = [edge.range[k].min(range[k]), edge.range[k].max(range[k])];
+        let on = |f: usize| near.within(more, [-INFINITY, merge], &|t| p.faces[f].surface.off(curve.point(t), None));
+        if near.users[e].iter().all(|u| on(u.0)) {
+            let mut ends = edge.ends;
+            ends[k] = p.vertices.len();
+            p.vertices.push(curve.point(range[k]));
+            p.edges[e] = Edge { curve, range, ends };
+            out.insert(v, e);
+        }
+    }
+    out
 }
 
 pub fn hollows(body: &Body, shell: &Body) -> bool {
@@ -89,7 +136,9 @@ pub fn thicken(sheet: &Parts, front: Real, back: Real, sharp: bool) -> Made<Body
     if front.min(back) < 0.0 {
         return Err(Refusal::Invalid("a side thinner than nought".to_string()));
     }
-    let near = Near::new(sheet, sheet.regions(), vec![true; sheet.faces.len()], [front, back], sharp, true);
+    let near = |p, regions| Near::new(p, regions, vec![true; sheet.faces.len()], [front, back], sharp, true);
+    let (p, regions) = near(sheet, sheet.regions()).continued(&[front, -back]);
+    let near = near(&p, regions);
     let mut d = Drawing::new(if near.thin() { sheet.clone() } else { Parts::new() });
     for behind in [false, true] {
         if near.thick[behind as usize] > ZERO {

@@ -12,7 +12,7 @@ mod tight;
 mod vary;
 mod way;
 
-pub use bevel::{bevel, Bevel, Section, Width};
+pub use bevel::{bevel, Bevel, Manner, Section, Width};
 pub use round::{fillet, Crossing};
 pub use vary::vary;
 

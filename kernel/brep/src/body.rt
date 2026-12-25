@@ -42,6 +42,7 @@ pub enum Fault {
     Missing,
     Open { face: usize },
     Unpaired { edge: usize },
+    Nowhere,
 }
 
 impl Edge {
@@ -168,7 +169,7 @@ impl Body {
     }
 }
 
-fn back(l: &[Use]) -> Vec<Use>
+pub(crate) fn back(l: &[Use]) -> Vec<Use>
     ensures { result ≡ specs.back l.now }
 {
     let mut out = Vec::with_capacity(l.len());

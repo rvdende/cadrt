@@ -5,10 +5,12 @@
 mod change;
 mod draft;
 mod fence;
+mod place;
 mod rule;
 
 pub use change::{change, delete, move_faces, push, replace, Change};
 pub use draft::draft;
+pub use place::moved;
 
 #[cfg(test)]
 mod tests;

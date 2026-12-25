@@ -200,7 +200,7 @@ fn chamfers(body: &Body, edges: &[usize], widths: &[(Real, Real)], first: &[usiz
         let (a, b) = widths[i.min(widths.len() - 1)];
         bevels.push(Bevel { section, ..Bevel::flat(e, side, [Width::Both(a, b); 2]) });
     }
-    ours(blend::bevel(body, &bevels, false))
+    ours(blend::bevel(body, &bevels, blend::Manner::default()))
 }
 
 fn plane(origin: P3, normal: P3) -> Result<Frame, Refusal> {
@@ -468,7 +468,7 @@ impl call::Kernel for Cadrt {
             Edit::Draft { faces: points, origin, pull, angle } => {
                 ours(edit::draft(s, &faces(s, points)?, r(*angle), p3(*pull), p3(*origin)))
             }
-            Edit::Transform { matrix } | Edit::Affine { matrix } => Ok(s.moved(&motion(matrix))),
+            Edit::Transform { matrix } | Edit::Affine { matrix } => ours(edit::moved(s, &motion(matrix))),
             Edit::Thicken { faces: points, thickness } => {
                 let t = r(*thickness);
                 ours(skin::thicken(&s.parts(&faces(s, points)?), t.max(ZERO), (-t).max(ZERO), true))
@@ -492,7 +492,13 @@ impl call::Kernel for Cadrt {
 
     fn read(&mut self, read: &Read) -> Result<Body, Refusal> {
         match read {
-            Read::Step { text } => ours(step::read(text)),
+            Read::Step { text } => {
+                let found = ours(step::read(text))?;
+                if found.body.is_empty() {
+                    return unsupported("a STEP file of open surfaces only");
+                }
+                Ok(found.body)
+            }
             Read::Sew { text, tolerance } => {
                 if !(*tolerance >= 0.0) {
                     return Err(refusal(Kind::Invalid, "a sewing tolerance that is not a length"));

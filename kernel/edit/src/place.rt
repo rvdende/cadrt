@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use brep::{Body, Made, Refusal};
+use geom::{Affine, V3};
+use numeric::Tol;
+
+pub fn moved(b: &Body, m: &Affine) -> Made<Body> {
+    if ![m.x, m.y, m.z, m.t].iter().all(|v| v.is_finite()) {
+        return Err(Refusal::Invalid("a transform that is not finite".to_string()));
+    }
+    if b.is_empty() {
+        return Ok(b.clone());
+    }
+    let (size, room) = (b.bounds().size(), b.bounds().moved(m));
+    let [x, y, z] = [m.x * size.x, m.y * size.y, m.z * size.z];
+    let merge = Tol::of(room.diagonal(), room.reach()).merge;
+    let stands = |a: V3, b: V3, c: V3| a.cross(b).dot(c).abs() > a.cross(b).norm() * merge;
+    if !(stands(x, y, z) && stands(y, z, x) && stands(z, x, y)) {
+        return Err(Refusal::Invalid("a transform that flattens the body".to_string()));
+    }
+    Ok(b.moved(m))
+}

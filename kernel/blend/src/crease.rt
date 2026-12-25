@@ -4,7 +4,7 @@
 
 use numeric::{lerp, real, Elementary, CHAIN, HALF, INFINITY, ONE, Real, ZERO};
 use brep::{Edge, Face, Made, Refusal, Use};
-use crate::patch::{contact, Wall};
+use crate::patch::{contact, Gate, Wall};
 use geom::V3;
 use shape::{Curve, Surface, TURN};
 use meet::{hits, Field, Search};
@@ -29,7 +29,10 @@ pub struct End {
 impl<'a, 'b> Creases<'a, 'b> {
     pub fn new(near: &'b Near<'a>, edges: &[usize], follow: bool) -> Made<Creases<'a, 'b>> {
         let n = near.parts.edges.len();
-        let bend: Vec<Real> = (0..n).map(|e| bend(near, e)).collect::<Made<Vec<Real>>>()?;
+        if edges.iter().any(|&e| e >= n) {
+            return Err(Refusal::Invalid("no such edge".to_string()));
+        }
+        let bend: Vec<Real> = (0..n).map(|e| bend(near, e)).collect();
         let mut chosen = vec![false; n];
         let mut left: Vec<usize> = edges.to_vec();
         while let Some(e) = left.pop() {
@@ -40,6 +43,12 @@ impl<'a, 'b> Creases<'a, 'b> {
             for k in if follow { 0..2 } else { 0..0 } {
                 left.extend(chained(near, &bend, e, k).map(|x| x.0));
             }
+        }
+        if (0..n).any(|e| chosen[e] && bend[e].is_nan()) {
+            return Err(Refusal::Unsupported("an edge that stands out on one stretch and is an inside corner on another".to_string()));
+        }
+        if !chosen.contains(&true) {
+            return Err(Refusal::Invalid(if edges.is_empty() { "no edge" } else { "an edge where its faces run on into each other" }.to_string()));
         }
         if (0..n).any(|e| chosen[e] && near.touched(e)) {
             return Err(Refusal::Invalid("a blend of an edge along which the solid touches itself".to_string()));
@@ -72,15 +81,33 @@ impl<'a, 'b> Creases<'a, 'b> {
         !near.meeting[edge.ends[k]].iter().any(|&o| onto(o)) && !chained(near, &self.bend, e, k).is_some_and(|x| self.chosen[x.0])
     }
 
-    pub fn limits(&self, e: usize, k: usize, (up, reach): (Real, Real), heeded: &impl Fn(usize, V3) -> bool) -> Vec<(Wall, usize, bool)> {
+    pub fn falls_at(&self, e: usize, k: usize, up: Real) -> Vec<[usize; 2]> {
         let near = self.near;
         let v = near.parts.edges[e].ends[k];
-        let p = near.parts.vertices[v];
-        let mut out = Vec::new();
-        for c in self.faces_at(v) {
-            if near.users[e].iter().any(|u| u.0 == c) || heeded(c, p) {
-                continue;
+        let free = |f: usize| !near.parts.faces[f].loops.iter().flatten().any(|u| self.chosen[u.edge]);
+        let mut out: Vec<[usize; 2]> = Vec::new();
+        for f in near.users[e].iter().map(|u| u.0) {
+            let across = |o: usize| near.other(o, f).filter(|&g| self.bend[o] * up < 0.0 && free(g));
+            for &first in &near.meeting[v] {
+                for j in (0..2).filter(|&j| near.parts.edges[first].ends[j] == v) {
+                    let mut at = Some((first, j));
+                    while let Some((o, j)) = at {
+                        let Some(g) = across(o).filter(|&g| !out.contains(&[o, g])) else { break };
+                        out.push([o, g]);
+                        at = chained(near, &self.bend, o, 1 - j);
+                    }
+                }
             }
+        }
+        out
+    }
+
+    pub fn limits(&self, e: usize, k: usize, (up, reach): (Real, Real), heeded: &impl Fn(usize, V3) -> bool) -> Vec<(Wall, [usize; 2], bool)> {
+        let near = self.near;
+        let v = near.parts.edges[e].ends[k];
+        let mut out = Vec::new();
+        for [c, v] in self.roof(e, v, (up, reach), heeded) {
+            let p = near.parts.vertices[v];
             let face = &near.parts.faces[c];
             let edge = &near.parts.edges[e];
             let over = |t: Real| {
@@ -103,11 +130,39 @@ impl<'a, 'b> Creases<'a, 'b> {
             };
             let wrong = over(edge.mid()) * side < -near.tol.merge;
             let at = last.map(|t| HALF * (t + edge.range[k])).or(if wrong { Some(edge.range[k]) } else { None });
-            let past = at.map(|t| (edge.curve.point(t), edge.curve.tangent(t).unit() * if k == 0 { -ONE } else { ONE }));
+            let past = at.map(|at| Gate { along: edge.curve.clone(), range: edge.range, at, back: k == 0 });
             let wall = Wall { surface: face.surface.clone(), up: side, past };
             let ends = |u: &Use| !near.parts.edges[u.edge].ends.contains(&v) && far(near, u.edge, p) <= reach;
             let opens = near.users[e].iter().any(|u| self.between(u.0, c, -up, p).is_some()) || face.loops.iter().flatten().any(ends);
-            out.push((wall, c, opens));
+            out.push((wall, [c, v], opens));
+        }
+        out
+    }
+
+    fn roof(&self, e: usize, v: usize, (up, reach): (Real, Real), heeded: &impl Fn(usize, V3) -> bool) -> Vec<[usize; 2]> {
+        let near = self.near;
+        let at = |v: usize| near.parts.vertices[v];
+        let beside = |c: usize| near.users[e].iter().any(|u| u.0 == c);
+        let flush = |c: usize| near.users[e].iter().any(|u| (near.out(c, at(v)) - near.out(u.0, at(v))).norm() * near.bounds.diagonal() <= near.tol.merge);
+        let here: Vec<usize> = self.faces_at(v).into_iter().filter(|&c| !beside(c) && !heeded(c, at(v))).collect();
+        let cuts = here.iter().any(|&c| !flush(c));
+        let mut out: Vec<[usize; 2]> = here.into_iter().filter(|&c| !cuts || !flush(c)).map(|c| [c, v]).collect();
+        let mut i = 0;
+        while i < out.len() {
+            let [c, _] = out[i];
+            i += 1;
+            for f in near.users[e].iter().map(|u| u.0) {
+                let falls = |o: usize, a: usize, b: usize| self.bend[o] * up < 0.0 && near.other(o, a) == Some(b);
+                let ends = near.parts.faces[f].loops.iter().flatten().filter(|u| falls(u.edge, f, c)).flat_map(|u| near.parts.edges[u.edge].ends);
+                for w in ends.filter(|&w| near.parts.edges[e].ends.iter().all(|&o| at(w).dist(at(v)) <= reach.min(at(w).dist(at(o))))).collect::<Vec<usize>>() {
+                    for d in self.faces_at(w) {
+                        let meets = |a: usize| near.meeting[w].iter().any(|&o| falls(o, a, d));
+                        if !beside(d) && meets(f) && meets(c) && !heeded(d, at(w)) && !out.iter().any(|x| x[0] == d) {
+                            out.push([d, w]);
+                        }
+                    }
+                }
+            }
         }
         out
     }
@@ -120,7 +175,7 @@ impl<'a, 'b> Creases<'a, 'b> {
                 for &s in near.meeting[v].iter().filter(|&&s| self.bend[s] == 0.0 && near.users[s].iter().any(|u| u.0 == c)) {
                     let (Some(g), edge) = (near.other(s, c), &near.parts.edges[s]) else { continue };
                     for k in (0..2).filter(|&k| edge.ends[k] == v) {
-                        let by = beyond(&edge.curve, edge.range, k, near.room.diagonal(), 3);
+                        let by = edge.curve.beyond(edge.range, k, near.room.diagonal(), 3);
                         let range = if k == 0 { [edge.range[0] - by, edge.range[0]] } else { [edge.range[1], edge.range[1] + by] };
                         let curve = edge.curve.past(range);
                         let far = contact(near, curve.point(range[k]), out);
@@ -135,10 +190,10 @@ impl<'a, 'b> Creases<'a, 'b> {
     pub fn ended(&self, e: usize, open: [bool; 2], (up, reach): (Real, Real), (c, mut range): (&Curve, [Real; 2]), past: &impl Fn(Real, &Wall) -> bool, covers: &mut BTreeSet<[usize; 2]>) -> Made<([Real; 2], [Vec<Wall>; 2])> {
         let mut limits = [Vec::new(), Vec::new()];
         for k in (0..2).filter(|&k| open[k]) {
-            for (wall, face, opens) in self.limits(e, k, (up, reach), &|_, _| false) {
+            for (wall, at, opens) in self.limits(e, k, (up, reach), &|_, _| false) {
                 limits[k].push(wall);
                 if opens {
-                    covers.insert([face, self.near.parts.edges[e].ends[k]]);
+                    covers.insert(at);
                 }
             }
             range[k] = leaves(self.near, c, [self.near.parts.edges[e].range[k], range[k]], reach, &limits[k], past).unwrap_or(range[k]);
@@ -369,14 +424,20 @@ pub fn far(near: &Near, e: usize, p: V3) -> Real {
     edge.curve.point(edge.curve.nearest(p, edge.range[0], edge.range[1])).dist(p)
 }
 
+pub fn nearing(near: &Near, c: &Curve, wall: &Wall, t: Real) -> Real {
+    wall.over(c.point(t)).1.dot(c.tangent(t)) * near.bounds.diagonal()
+}
+
 pub fn leaves(near: &Near, c: &Curve, [from, to]: [Real; 2], reach: Real, walls: &[Wall], past: &impl Fn(Real, &Wall) -> bool) -> Option<Real> {
     let range = [from.min(to), from.max(to)];
     let gone = |t: Real| (t - from).abs();
     let first = |found: Vec<Real>| found.into_iter().min_by(|a, b| gone(*a).total_cmp(&gone(*b)));
     let left = |w: &Wall| {
         let away = first(near.noughts(range, &|t| w.over(c.point(t)).0 + reach));
-        let back = first(near.noughts(range, &|t| w.over(c.point(t)).1.dot(c.tangent(t)) * near.bounds.diagonal()));
+        let back = first(near.noughts(range, &|t| nearing(near, c, w, t)));
+        let grazes = |t: Real| (w.over(c.point(t)).0 + reach).abs() <= near.tol.merge;
         match (away, back) {
+            (Some(_), Some(b)) if grazes(b) => Some(b),
             (Some(a), b) if b.is_none_or(|b| gone(a) <= gone(b)) => Some(a),
             (_, b) => b.filter(|&b| past(b, w)),
         }
@@ -384,28 +445,15 @@ pub fn leaves(near: &Near, c: &Curve, [from, to]: [Real; 2], reach: Real, walls:
     first(walls.iter().filter_map(left).collect())
 }
 
-fn beyond(c: &Curve, range: [Real; 2], k: usize, far: Real, parts: usize) -> Real {
-    let by = far / c.jet(range[k], 1)[1].norm();
-    match c {
-        Curve::Spline(c) => {
-            let breaks = c.breaks();
-            let n = breaks.len();
-            by.min(if k == 0 { breaks[1] - breaks[0] } else { breaks[n - 1] - breaks[n - 2] })
-        }
-        c if c.period().is_some() => by.min((TURN - (range[1] - range[0])) / real(parts)),
-        _ => by,
-    }
-}
-
 pub fn away(near: &Near, e: usize, k: usize) -> V3 {
     let edge = &near.parts.edges[e];
     edge.curve.tangent(edge.range[k]) * if k == 0 { ONE } else { -ONE }
 }
 
-fn bend(near: &Near, e: usize) -> Made<Real> {
+fn bend(near: &Near, e: usize) -> Real {
     let u = &near.users[e];
     if u.len() != 2 {
-        return Ok(ZERO);
+        return ZERO;
     }
     let edge = &near.parts.edges[e];
     let merge = near.tol.merge;
@@ -421,14 +469,14 @@ fn bend(near: &Near, e: usize) -> Made<Real> {
     let above = near.within(edge.range, [-merge, INFINITY], &turn);
     let below = near.within(edge.range, [-INFINITY, merge], &turn);
     match (above, below) {
-        (true, false) => Ok(ONE),
-        (false, true) => Ok(-ONE),
-        (false, false) => Err(Refusal::Unsupported("an edge that stands out on one stretch and is an inside corner on another".to_string())),
+        (true, false) => ONE,
+        (false, true) => -ONE,
+        (false, false) => Real::new(f64::NAN),
         (true, true) => {
             let t = HALF * (edge.range[0] + edge.range[1]);
             let p = edge.curve.point(t);
             if near.out(u[0].0, p).dot(near.out(u[1].0, p)) > 0.0 {
-                return Ok(ZERO);
+                return ZERO;
             }
             let way = near.into(u[0].0, e, u[0].1, t);
             let [a, b] = [0, 1].map(|k| {
@@ -436,7 +484,7 @@ fn bend(near: &Near, e: usize) -> Made<Real> {
                 let q = s.invert(p, None);
                 s.normal(q) * -s.bend(q, way)
             });
-            Ok(if (a - b).dot(near.out(u[1].0, p)) < 0.0 { ONE } else { -ONE })
+            if (a - b).dot(near.out(u[1].0, p)) < 0.0 { ONE } else { -ONE }
         }
     }
 }
@@ -488,7 +536,7 @@ pub fn grown(near: &Near, faces: &[Face], e: usize, [lo, hi]: [Real; 2], open: [
     let free = near.users[e].iter().any(|u| matches!(faces[u.0].surface, Surface::Spline(_)));
     let far = if free { reach } else { near.bounds.diagonal() + reach };
     let by = [0, 1].map(|k| {
-        if open[k] { beyond(&edge.curve, [lo, hi], k, far, 1 + open[0] as usize + open[1] as usize).min(most[k]) } else { ZERO }
+        if open[k] { edge.curve.beyond([lo, hi], k, far, 1 + open[0] as usize + open[1] as usize).min(most[k]) } else { ZERO }
     });
     let range = [lo - by[0], hi + by[1]];
     let curve = edge.curve.past(range);

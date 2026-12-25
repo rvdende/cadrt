@@ -6,6 +6,7 @@ use numeric::{Elementary, HALF, INFINITY, ONE, Real, Tol, ZERO};
 use crate::region::{Path, Region, Side};
 use crate::{Body, Edge, Face, Parts, Use};
 use geom::{Affine, Bounds, V3};
+use shape::{Curve, Surface};
 use std::cell::OnceCell;
 use std::rc::Rc;
 
@@ -19,7 +20,28 @@ pub fn tol<'a>(within: &Bounds, faces: impl Iterator<Item = &'a Face>) -> Tol {
     Tol::of(within.diagonal(), faces.map(|f| f.surface.reach(within)).fold(within.reach(), Real::max))
 }
 
+impl Face {
+    pub(crate) fn moved(&self, m: &Affine, region: &dyn Fn() -> Rc<Region>) -> (Surface, bool) {
+        let alike = m.similarity().is_some();
+        if alike && m.det() >= 0.0 {
+            return (self.surface.moved(m, [ZERO, ONE], [ZERO, ONE]), self.flip);
+        }
+        let region = region();
+        let (u, v) = if alike || self.surface.is_plane() { ([ZERO, ONE], [ZERO, ONE]) } else { region.window() };
+        let surface = self.surface.moved(m, u, v);
+        let q = region.inner();
+        let after = surface.normal(surface.invert(m.point(self.surface.point(q)), None));
+        let turned = m.normal(self.surface.normal(q)).dot(after) < 0.0;
+        (surface, self.flip != turned)
+    }
+}
+
 impl Edge {
+    pub(crate) fn moved(&self, m: &Affine) -> (Curve, [Real; 2]) {
+        let (curve, [k, shift]) = self.curve.moved(m);
+        (curve, self.range.map(|t| t * k + shift))
+    }
+
     pub fn at(&self, t: Real) -> V3 {
         self.curve.point(t)
     }
@@ -125,25 +147,12 @@ impl Body {
     }
 
     pub fn moved(&self, m: &Affine) -> Body {
-        let edge = |e: &Edge| {
-            let (curve, [k, shift]) = e.curve.moved(m);
-            (curve, e.range.map(|t| t * k + shift))
-        };
-        let (mirrored, alike) = (m.det() < 0.0, m.similarity().is_some());
+        let mirrored = m.det() < 0.0;
         let face = |i: usize| {
-            let f = &self.faces()[i];
-            if alike && !mirrored {
-                return (f.surface.moved(m, [ZERO, ONE], [ZERO, ONE]), f.flip);
-            }
-            let region = self.region(i);
-            let (u, v) = if alike || f.surface.is_plane() { ([ZERO, ONE], [ZERO, ONE]) } else { region.window() };
-            let surface = f.surface.moved(m, u, v);
-            let q = region.inner();
-            let after = surface.normal(surface.invert(m.point(f.surface.point(q)), None));
-            let turned = m.normal(f.surface.normal(q)).dot(after) < 0.0;
-            (surface, (f.flip != turned) != mirrored)
+            let (surface, flip) = self.faces()[i].moved(m, &|| self.regions()[i].clone());
+            (surface, flip != mirrored)
         };
-        let b = self.reshaped(&|p| m.point(p), &edge, &face);
+        let b = self.reshaped(&|p| m.point(p), &|e| e.moved(m), &face);
         if mirrored { b.reversed() } else { b }
     }
 

@@ -3,7 +3,7 @@
 #![dialect(Rust)]
 
 use crate::engine::{half, holds, made, on, scattered, skew, tumbled};
-use ::blend::{bevel, fillet, vary, Bevel, Crossing, Width};
+use ::blend::{bevel, fillet, vary, Bevel, Crossing, Manner, Width};
 use brep::{Body, Look, Path, Refusal};
 use measure::mass;
 use engine::{common, cut, join, Place, Solid};
@@ -270,7 +270,7 @@ fn points_about_a_filled_crease() {
         let (hill, stone) = (made(cone(&f, r, ZERO, h)), made(ball(&f.at(o), sunk)));
         let both = made(join(&[&hill, &stone]));
         let crease = picked(&both, &|p| (p.dist(o) - sunk).abs() < 1e-6);
-        let filled = made(bevel(&both, &bevels(&both, &crease, &|_| true, Width::Both(wide, wide)), false));
+        let filled = made(bevel(&both, &bevels(&both, &crease, &|_| true, Width::Both(wide, wide)), Manner::default()));
         let (was, is) = (Solid::new(&both, both.tol()), Solid::new(&filled, filled.tol()));
         for k in 1..600 {
             let [a, b, c, t] = [2.0, 3.0, 5.0, 7.0].map(|n| scattered(k, n));
@@ -301,13 +301,13 @@ fn chamfers_of_one_edge() {
     let edge = picked(&bar, &|p| p.dist(f.point(ZERO, ZERO, c / 2.0)) < 1e-6);
     let floor = |p: V3| f.local(p).y.abs() < 1e-6;
     let (whole, n) = (a * b * c, Real::new(12.0));
-    holds(bevel(&bar, &bevels(&bar, &edge, &floor, Width::Both(x, y)), false), whole - x * y / 2.0 * c);
+    holds(bevel(&bar, &bevels(&bar, &edge, &floor, Width::Both(x, y)), Manner::default()), whole - x * y / 2.0 * c);
     let lean = Real::new(0.4);
-    holds(bevel(&bar, &bevels(&bar, &edge, &floor, Width::Angle(x, lean)), false), whole - x * x * lean.tan() / 2.0 * c);
+    holds(bevel(&bar, &bevels(&bar, &edge, &floor, Width::Angle(x, lean)), Manner::default()), whole - x * x * lean.tan() / 2.0 * c);
     let mut wide = bevels(&bar, &edge, &floor, Width::Both(x, y));
     let (u, v) = (Real::new(2.5), Real::new(0.75));
     wide[0].width[1] = Width::Both(u, v);
-    holds(bevel(&bar, &wide, false), whole - (x * y * 2.0 + x * v + u * y + u * v * 2.0) / n * c);
+    holds(bevel(&bar, &wide, Manner::default()), whole - (x * y * 2.0 + x * v + u * y + u * v * 2.0) / n * c);
     // Both ends aslant: what goes is a prism's, whose length is that at the middle of its section.
     let low = f.z - f.x * 0.3 - f.y * 0.2;
     let high = f.z + f.x * 0.25 - f.y * 0.4;
@@ -316,7 +316,7 @@ fn chamfers_of_one_edge() {
     let long = |x: Real, y: Real| Real::new(4.0) - x * 0.55 + y * 0.2;
     let edge = picked(&slant, &|p| f.local(p).x.hypot(f.local(p).y) < 1e-6);
     let left = long(a / 2.0, b / 2.0) * a * b - long(x / 3.0, y / 3.0) * x * y / 2.0;
-    holds(bevel(&slant, &bevels(&slant, &edge, &floor, Width::Both(x, y)), false), left);
+    holds(bevel(&slant, &bevels(&slant, &edge, &floor, Width::Both(x, y)), Manner::default()), left);
 }
 
 #[test]
@@ -328,8 +328,8 @@ fn chamfers_of_every_edge() {
     let bevels = bevels(&bar, &all, &|_| true, Width::Both(d, d));
     let edges = (a + b + c - d * 6.0) * 4.0 * d * d / 2.0;
     // At a corner the three cuts share out a cube: three quarters of it go, and a twelfth more where a plane closes it.
-    holds(bevel(&bar, &bevels, false), a * b * c - edges - d.powi(3) * 6.0);
-    holds(bevel(&bar, &bevels, true), a * b * c - edges - d.powi(3) * 20.0 / 3.0);
+    holds(bevel(&bar, &bevels, Manner::default()), a * b * c - edges - d.powi(3) * 6.0);
+    holds(bevel(&bar, &bevels, Manner { flat: true, runs_on: false }), a * b * c - edges - d.powi(3) * 20.0 / 3.0);
 }
 
 #[test]
@@ -339,7 +339,7 @@ fn chamfers_round_rims() {
     let post = made(cylinder(&f, r, h));
     let top = |p: V3| (f.local(p).z - h).abs() < 1e-6;
     let rim = picked(&post, &top);
-    holds(bevel(&post, &bevels(&post, &rim, &top, Width::Both(r, q)), false), PI * r * r * (h - q * 2.0 / 3.0));
+    holds(bevel(&post, &bevels(&post, &rim, &top, Width::Both(r, q)), Manner::default()), PI * r * r * (h - q * 2.0 / 3.0));
     // Curves beside an ellipse on its inside are each shorter than it by 2π times how far off they are, on its outside longer.
     for [a, b, d] in [[10.0, 6.0, 2.0], [5.0, 4.0, 0.5], [6.0, 3.0, 1.0]] {
         let [a, b, d] = [a, b, d].map(|x: f64| Real::new(x));
@@ -348,12 +348,12 @@ fn chamfers_round_rims() {
         let rim = picked(&post, &top);
         let long: Real = rim.iter().map(|&e| post.edges()[e].curve.length(post.edges()[e].range[0], post.edges()[e].range[1])).fold(ZERO, |a, b| a + b);
         let equal = Width::Both(d, d);
-        holds(bevel(&post, &bevels(&post, &rim, &top, equal), false), PI * a * b * h - long * d * d / 2.0 + PI * d.powi(3) / 3.0);
+        holds(bevel(&post, &bevels(&post, &rim, &top, equal), Manner::default()), PI * a * b * h - long * d * d / 2.0 + PI * d.powi(3) / 3.0);
         let plate = made(block(&f.at(f.point(-20.0, -20.0, ZERO)), [Real::new(40.0), Real::new(40.0), h]));
         let drill = made(extrude(&plan().moved(&geom::Affine::shift(-f.z)), f.z * (h + 2.0)));
         let plate = made(cut(&plate, &[&drill]));
         let rim = picked(&plate, &|p| top(p) && f.local(p).x.hypot(f.local(p).y) < 11.0);
-        holds(bevel(&plate, &bevels(&plate, &rim, &top, equal), false), (Real::new(1600.0) - PI * a * b) * h - long * d * d / 2.0 - PI * d.powi(3) / 3.0);
+        holds(bevel(&plate, &bevels(&plate, &rim, &top, equal), Manner::default()), (Real::new(1600.0) - PI * a * b) * h - long * d * d / 2.0 - PI * d.powi(3) / 3.0);
     }
 }
 
@@ -373,11 +373,11 @@ fn blends_that_miss_a_face_all_along() {
         let edges = rim(&disc, h);
         for d in [1.0, 2.9].map(Real::new) {
             holds(fillet(&disc, &edges, d, Crossing::RunOn), rounded(d));
-            holds(bevel(&disc, &bevels(&disc, &edges, &|_| true, Width::Both(d, d)), false), bevelled(d));
+            holds(bevel(&disc, &bevels(&disc, &edges, &|_| true, Width::Both(d, d)), Manner::default()), bevelled(d));
         }
         for d in [3.1, 4.0].map(Real::new) {
             assert!(matches!(fillet(&disc, &edges, d, Crossing::RunOn), Err(Refusal::Invalid(_))));
-            assert!(matches!(bevel(&disc, &bevels(&disc, &edges, &|_| true, Width::Both(d, d)), false), Err(Refusal::Invalid(_))));
+            assert!(matches!(bevel(&disc, &bevels(&disc, &edges, &|_| true, Width::Both(d, d)), Manner::default()), Err(Refusal::Invalid(_))));
         }
         let edges = rim(&band, TWO);
         slices.push(mass(&made(fillet(&band, &edges, 1.2, Crossing::RunOn))).volume);
@@ -409,7 +409,7 @@ fn blends_that_miss_a_face_in_part() {
         for z in [ZERO, Real::new(4.0)] {
             let edges = edge(&notched, z);
             holds(fillet(&notched, &edges, d, Crossing::RunOn), Real::new(332.0) - gone(&spandrel));
-            holds(bevel(&notched, &bevels(&notched, &edges, &|_| true, Width::Both(d, d)), false), Real::new(332.0) - gone(&corner));
+            holds(bevel(&notched, &bevels(&notched, &edges, &|_| true, Width::Both(d, d)), Manner::default()), Real::new(332.0) - gone(&corner));
         }
     }
     for d in [1.0, 2.5, 3.9].map(Real::new) {
@@ -420,13 +420,13 @@ fn blends_that_miss_a_face_in_part() {
         for z in [ZERO, Real::new(6.0)] {
             let edges = edge(&narrow, z);
             holds(fillet(&narrow, &edges, d, Crossing::RunOn), Real::new(150.0) - gone(&spandrel));
-            holds(bevel(&narrow, &bevels(&narrow, &edges, &|_| true, Width::Both(d, d)), false), Real::new(150.0) - gone(&corner));
+            holds(bevel(&narrow, &bevels(&narrow, &edges, &|_| true, Width::Both(d, d)), Manner::default()), Real::new(150.0) - gone(&corner));
         }
     }
     for z in [ZERO, Real::new(6.0)] {
         let edges = edge(&narrow, z);
         assert!(fillet(&narrow, &edges, 4.5, Crossing::RunOn).is_err());
-        assert!(bevel(&narrow, &bevels(&narrow, &edges, &|_| true, Width::Both(Real::new(4.5), Real::new(4.5))), false).is_err());
+        assert!(bevel(&narrow, &bevels(&narrow, &edges, &|_| true, Width::Both(Real::new(4.5), Real::new(4.5))), Manner::default()).is_err());
     }
 }
 
@@ -594,7 +594,7 @@ fn a_chamfer_round_an_elliptic_hole() {
             let q = f.local(p);
             (q.z - 4.0).abs() < 1e-9 && q.x > 1.0 && q.x < 29.0 && q.y > 1.0 && q.y < 19.0
         });
-        let b = made(bevel(&plate, &bevels(&plate, &rim, &|p| (f.local(p).z - 4.0).abs() < 1e-9, Width::Both(ONE, ONE)), false));
+        let b = made(bevel(&plate, &bevels(&plate, &rim, &|p| (f.local(p).z - 4.0).abs() < 1e-9, Width::Both(ONE, ONE)), Manner::default()));
         let m = mass(&b);
         assert!((m.volume - 2158.2254590595167).abs() < 1e-5, "{}", m.volume);
         assert!((m.area - 1587.439248694166).abs() < 1e-5, "{}", m.area);
@@ -616,5 +616,21 @@ fn rims_over_ellipses_in_four_conic_arcs() {
         let round = shape::Curve::Ellipse { f: Frame::WORLD, a, b }.length(ZERO, shape::TURN);
         let gone = round * r * r * (ONE - PI / 4.0) - PI * r.powi(3) * (Real::new(5.0) / 3.0 - PI / 2.0);
         topped(&post, &f, h, r, PI * a * b * h - gone);
+    }
+}
+
+#[test]
+fn rounds_up_to_the_whole_width_of_a_short_corner() {
+    let corner = [(0.0, 0.0), (10.0, 0.0), (10.0, 3.0), (3.0, 3.0), (3.0, 10.0), (0.0, 10.0)].map(|(x, y)| v2(Real::new(x), Real::new(y)));
+    for f in [Frame::WORLD, skew(), tumbled(5)] {
+        for long in [1.0, 4.0, 10.0, 40.0].map(Real::new) {
+            let b = made(extrude(&on(&f, make::polygon(&corner)), f.z * long));
+            let inside: Vec<usize> = (0..b.edges().len()).filter(|&e| (b.edges()[e].mid_point() - f.point(3.0, 3.0, HALF * long)).norm() < 1e-9).collect();
+            for r in [0.5, 3.0, 5.0, 5.5, 6.9, 7.0].map(Real::new) {
+                let got = made(fillet(&b, &inside, r, Crossing::RunOn));
+                let want = (Real::new(51.0) + (ONE - PI / 4.0) * r * r) * long;
+                assert!((mass(&got).volume - want).abs() <= want * 1e-11, "{long} {r}: {} not {want}", mass(&got).volume);
+            }
+        }
     }
 }

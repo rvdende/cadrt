@@ -4,14 +4,14 @@
 
 use numeric::cheb::{contacts, pieces, smooth, within};
 use numeric::tol::noise;
-use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, Tol, ZERO};
+use numeric::{nears, Elementary, HALF, INFINITY, ONE, PI, Real, Tol, ZERO};
 use brep::{known, Made, Parts, Region, Side, Use};
 use geom::{Bounds, V2, V3};
 use nurbs::basis::gathered;
 use nurbs::FITTED;
 use shape::{Curve, Surface};
-use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::cell::{Cell, OnceCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 #[derive(Drop)]
@@ -29,7 +29,11 @@ pub struct Near<'a> {
     pub room: Bounds,
     boxes: Vec<Bounds>,
     last: Vec<Cell<Option<V2>>>,
+    seams: Vec<Cell<Option<bool>>>,
+    rims: Vec<Vec<[usize; 3]>>,
+    mitres: [OnceCell<Vec<Vec<usize>>>; 2],
     pub flush: BTreeSet<usize>,
+    pub onward: BTreeMap<usize, usize>,
 }
 
 #[derive(Drop)]
@@ -38,6 +42,7 @@ struct Hit {
     from: V3,
     behind: bool,
     about: Vec<usize>,
+    ends: Vec<usize>,
     sides: [bool; 2],
 }
 
@@ -64,7 +69,28 @@ impl<'a> Near<'a> {
         let tol = brep::tol(&grown, parts.faces.iter());
         let room = make::room(&grown);
         let last = parts.faces.iter().map(|_| Cell::new(None)).collect();
-        Near { last, parts, kept, thick, sharp, sheet, tol, regions, users, meeting, bounds, room, boxes, flush: BTreeSet::new() }
+        let seams = parts.edges.iter().map(|_| Cell::new(None)).collect();
+        let ends = |e: usize| {
+            let u: &Vec<(usize, bool)> = &users[e];
+            match u[..] {
+                [a, b] if kept[a.0] != kept[b.0] => Some(if kept[a.0] { [a.0, b.0] } else { [b.0, a.0] }),
+                _ => None,
+            }
+        };
+        let rims = |f: usize| {
+            let mut out: Vec<[usize; 3]> = Vec::new();
+            for u in parts.faces[f].loops.iter().flatten() {
+                for &e in parts.edges[u.edge].ends.iter().flat_map(|&v| &meeting[v]) {
+                    let Some([h, g]) = ends(e).filter(|x| x[1] != f && !out.iter().any(|o| o[1] == e)) else { continue };
+                    if h == f || !parts.faces[f].loops.iter().flatten().any(|w| users[w.edge].iter().any(|x| x.0 == g)) {
+                        out.push([h, e, g]);
+                    }
+                }
+            }
+            out
+        };
+        let rims = (0..parts.faces.len()).map(|f| if kept[f] { rims(f) } else { Vec::new() }).collect();
+        Near { last, seams, rims, mitres: [OnceCell::new(), OnceCell::new()], parts, kept, thick, sharp, sheet, tol, regions, users, meeting, bounds, room, boxes, flush: BTreeSet::new(), onward: BTreeMap::new() }
     }
 
     pub fn within(&self, range: [Real; 2], bounds: [Real; 2], f: &impl Fn(Real) -> Real) -> bool {
@@ -104,8 +130,11 @@ impl<'a> Near<'a> {
     }
 
     pub fn other(&self, e: usize, f: usize) -> Option<usize> {
-        let u = &self.users[e];
-        if u.len() != 2 { None } else if u[0].0 == f { Some(u[1].0) } else { Some(u[0].0) }
+        match self.users[e][..] {
+            [a, b] if a.0 == f => Some(b.0),
+            [a, b] if b.0 == f => Some(a.0),
+            _ => None,
+        }
     }
 
     pub fn touched(&self, e: usize) -> bool {
@@ -136,6 +165,14 @@ impl<'a> Near<'a> {
                 let p = edge.curve.point(t);
                 [u[0], u[1]].map(|u| self.out(u.0, p) * far)
             })
+    }
+
+    fn seam(&self, e: usize) -> bool {
+        self.seams[e].get().unwrap_or_else(|| {
+            let is = self.smooth(e, self.thick[0].max(self.thick[1]));
+            self.seams[e].set(Some(is));
+            is
+        })
     }
 
     pub fn offset(&self, f: usize, by: Real) -> Made<Option<Surface>> {
@@ -171,11 +208,34 @@ impl<'a> Near<'a> {
         })
     }
 
+    pub fn mitre(&self, e: usize, by: Real) -> Real {
+        let size = self.bounds.diagonal();
+        let ([a, b], edge) = (&self.users[e][..], &self.parts.edges[e]) else { return ZERO };
+        if !(self.sharp && self.kept[a.0] && self.kept[b.0]) || self.smooth(e, by.abs()) {
+            return ZERO;
+        }
+        let long = |t: Real| {
+            let p = edge.curve.point(t);
+            let (m, n) = (self.out(a.0, p), self.out(b.0, p));
+            let parts = -n.dot(self.into(a.0, e, a.1, t)) * by * size > self.tol.merge * by.abs();
+            if parts { (by.abs() * m.cross(n).norm() / (ONE + m.dot(n))).min(size) } else { ZERO }
+        };
+        let most = numeric::cheb::extent(edge.range, by.abs(), &long)[1];
+        if most > ZERO { most + by.abs() } else { ZERO }
+    }
+
     pub fn open(&mut self, by: Real) -> Made<BTreeSet<usize>> {
         let mut off = BTreeSet::new();
         for o in (0..self.kept.len()).filter(|&f| !self.kept[f]) {
             for u in self.parts.faces[o].loops.iter().flatten() {
-                let Some(f) = self.beside(u, o, by).filter(|&f| !self.meets(f, o, by).unwrap_or(false)) else { continue };
+                let Some(f) = self.beside(u, o, by) else { continue };
+                if by > 0.0 && !self.sharp {
+                    self.flush.insert(u.edge);
+                    continue;
+                }
+                if self.meets(f, o, by).unwrap_or(false) {
+                    continue;
+                }
                 let mut run = vec![f];
                 let mut walled = false;
                 let mut k = 0;
@@ -210,13 +270,34 @@ impl<'a> Near<'a> {
     }
 
     fn meets(&self, f: usize, g: usize, by: Real) -> Made<bool> {
-        let Some(moved) = self.offset(f, by)? else { return Ok(false) };
+        let moved = self.offset(f, by)?.unwrap_or_else(|| self.parts.faces[f].surface.clone());
         let mut parts = Parts::new();
         for s in [&moved.past(self.bounds.diagonal()), &self.parts.faces[g].surface] {
             make::cover(&mut parts, s, &self.room);
         }
         let group: Vec<usize> = (0..parts.faces.len()).collect();
-        Ok(engine::regions(&engine::Candidates::new(&parts, parts.regions(), &group), self.tol)?.len() > group.len())
+        let wall = &self.parts.faces[g].surface;
+        let mut sides = [false, false];
+        for cell in engine::regions(&engine::Candidates::new(&parts, parts.regions(), &group), self.tol)?.iter().filter(|c| c.face == 0) {
+            let q = wall.invert(cell.at, None);
+            let off = (cell.at - wall.point(q)).dot(wall.normal(q));
+            sides = [sides[0] || off > self.tol.merge, sides[1] || off < -self.tol.merge];
+        }
+        Ok(sides == [true, true])
+    }
+
+    fn over(&self, f: usize, g: usize, x: V3, into: V3) -> Real {
+        let bend = |k: usize| {
+            let face = &self.parts.faces[k];
+            face.surface.bend(face.surface.invert(x, None), into) * if face.flip { -ONE } else { ONE }
+        };
+        (bend(g) - bend(f)) * self.bounds.diagonal().powi(2)
+    }
+
+    fn level(&self, f: usize, e: usize, t: Real) -> bool {
+        let along = self.users[e].iter().find(|u| u.0 == f).is_some_and(|u| u.1);
+        let up = |g: usize| self.out(g, self.parts.edges[e].curve.point(t)).dot(self.into(f, e, along, t));
+        !self.square(e) && self.other(e, f).is_some_and(|g| up(g).abs() * self.bounds.diagonal() <= self.tol.merge)
     }
 
     fn gate(&self, f: usize, e: usize, t: Real, p: V3, n: V3) -> [bool; 2] {
@@ -226,9 +307,13 @@ impl<'a> Near<'a> {
         let x = self.parts.edges[e].curve.point(t);
         let (gap, way) = match self.other(e, f) {
             Some(g) if !self.square(e) => {
-                let up = self.out(g, x).dot(into);
+                let mut up = self.out(g, x).dot(into);
                 if up.abs() * self.bounds.diagonal() <= merge {
-                    return [true, true];
+                    let over = self.over(f, g, x, into);
+                    if over.abs() <= merge || over > 0.0 && (p - x).dot(self.out(f, p)) > 0.0 {
+                        return [true, true];
+                    }
+                    up = -ONE;
                 }
                 let s = &self.parts.faces[g].surface;
                 let q = s.invert(p, None);
@@ -247,6 +332,138 @@ impl<'a> Near<'a> {
         }
     }
 
+    fn shut_off(&self, f: usize, asked: &[usize], q: V3, p: V3, n: V3) -> [bool; 2] {
+        let mut sides = [true, true];
+        for &[h, e, g] in self.rims[f].iter().filter(|x| !asked.contains(&x[1]) && !self.square(x[1])) {
+            let s = &self.parts.faces[g].surface;
+            let [low, high] = [q, p].map(|x| {
+                let foot = s.invert(x, None);
+                (x - s.point(foot)).dot(s.normal(foot))
+            });
+            let least = low.abs().min(high.abs());
+            if least > self.tol.merge && low * high > 0.0 || low.abs().max(high.abs()) <= self.tol.merge {
+                continue;
+            }
+            let c = s.point(s.invert(q.lerp(p, (low / (low - high)).max(ZERO).min(ONE)), None));
+            let foot = |k: usize| {
+                let e = &self.parts.edges[k];
+                let t = e.curve.nearest(c, e.range[0], e.range[1]);
+                (t, e.curve.point(t))
+            };
+            let past = |far: Real| {
+                let near = |w: &&Use| foot(w.edge).1.dist(c) <= far + self.tol.merge;
+                let falls = |w: &Use| self.other(w.edge, g).is_none_or(|k| {
+                    let (t, x) = foot(w.edge);
+                    self.out(g, x).dot(self.into(k, w.edge, !w.along, t)) * self.bounds.diagonal() <= self.tol.merge
+                });
+                let rims: Vec<Use> = self.parts.faces[g].loops.iter().flatten().filter(near).copied().collect();
+                rims.iter().any(|w| w.edge == e) && rims.iter().all(falls)
+            };
+            let r = &self.regions[g];
+            if r.has(c) == Side::In || r.nearest_edge(c).is_some_and(|x| past(x.0)) {
+                let own = self.gate(h, e, foot(e).0, p, n);
+                sides = [0, 1].map(|i| sides[i] && own[i]);
+            }
+        }
+        sides
+    }
+
+    fn about(&self, corner: Option<usize>, e: usize) -> Vec<usize> {
+        let edges = corner.map_or(vec![e], |v| self.meeting[v].clone());
+        let mut about: Vec<usize> = edges.iter().flat_map(|&k| self.users[k].iter().map(|u| u.0)).filter(|&g| self.kept[g]).collect();
+        about.sort_unstable();
+        about.dedup();
+        about
+    }
+
+    fn leads(&self, x: V3, corner: Option<usize>, e: usize, w: V3) -> bool {
+        let ahead = |way: V3| way.dot(w) > self.tol.merge;
+        match corner {
+            Some(v) => self.meeting[v].iter().filter(|&&k| self.users[k].iter().any(|u| self.kept[u.0])).any(|&k| {
+                let e = &self.parts.edges[k];
+                (0..2).any(|i| e.ends[i] == v && ahead(e.curve.tangent(e.range[i]) * if i == 0 { ONE } else { -ONE }))
+            }),
+            None => {
+                let t = self.parts.edges[e].curve.nearest(x, self.parts.edges[e].range[0], self.parts.edges[e].range[1]);
+                self.users[e].iter().any(|&(f, along)| self.kept[f] && ahead(self.into(f, e, along, t)))
+            }
+        }
+    }
+
+    fn stands_out(&self, v: usize, up: Real) -> bool {
+        self.meeting[v].iter().all(|&e| match self.users[e][..] {
+            [a, b] if self.kept[a.0] && self.kept[b.0] => {
+                let edge = &self.parts.edges[e];
+                let t = edge.range[(edge.ends[0] != v) as usize];
+                self.into(a.0, e, a.1, t).dot(self.out(b.0, edge.curve.point(t))) * up * self.bounds.diagonal() <= self.tol.merge
+            }
+            _ => true,
+        })
+    }
+
+    fn pushed(&self, at: V3, on: [usize; 3], by: Real) -> Option<V3> {
+        let mut p = at;
+        let mut last = INFINITY;
+        loop {
+            let [a, b, c] = on.map(|f| {
+                let s = &self.parts.faces[f].surface;
+                let n = self.out(f, p);
+                (n, by - (p - s.point(s.invert(p, None))).dot(n))
+            });
+            let step = (b.0.cross(c.0) * a.1 + c.0.cross(a.0) * b.1 + a.0.cross(b.0) * c.1) / a.0.dot(b.0.cross(c.0));
+            if !step.is_finite() {
+                return None;
+            }
+            p = p + step;
+            if step.norm() == 0.0 || !nears(step.norm(), last) {
+                return Some(p);
+            }
+            last = step.norm();
+        }
+    }
+
+    fn mitres(&self, behind: bool) -> Vec<Vec<usize>> {
+        let up = if behind { -ONE } else { ONE };
+        let by = self.thick[behind as usize] * up;
+        let mut own: Vec<usize> = (0..self.meeting.len()).collect();
+        let mut faces: Vec<Vec<usize>> = own.iter().map(|&v| if self.stands_out(v, up) { self.about(Some(v), 0) } else { Vec::new() }).collect();
+        loop {
+            let gone = (0..self.parts.edges.len()).find_map(|e| {
+                let [v, w] = self.parts.edges[e].ends;
+                let ([a, b], false) = (&self.users[e][..], own[v] == own[w]) else { return None };
+                let (a, b) = (a.0, b.0);
+                let [from, to] = [v, w].map(|v| self.parts.vertices[v]);
+                let far = |v: usize, at: V3, way: V3| {
+                    let third = faces[own[v]].iter().filter(|&&c| c != a && c != b);
+                    third.filter_map(|&c| Some((self.pushed(at, [a, b, c], by)? - from).dot(way))).fold(-INFINITY, Real::max)
+                };
+                let way = to - from;
+                let sharp = !faces[own[v]].is_empty() && !faces[own[w]].is_empty() && self.kept[a] && self.kept[b] && !self.seam(e);
+                if sharp && far(v, from, way) + far(w, to, -way) >= 0.0 { Some([own[v], own[w]]) } else { None }
+            });
+            let Some([into, from]) = gone else { break };
+            let more = std::mem::take(&mut faces[from]);
+            for f in more {
+                if !faces[into].contains(&f) {
+                    faces[into].push(f);
+                }
+            }
+            for o in own.iter_mut().filter(|o| **o == from) {
+                *o = into;
+            }
+        }
+        let ring = |v: usize| -> Vec<usize> {
+            if faces[own[v]].is_empty() {
+                return Vec::new();
+            }
+            let across = self.meeting[v].iter().filter(|&&e| !self.seam(e)).flat_map(|&e| self.parts.edges[e].ends);
+            let flat = across.flat_map(|w| faces[own[w]].iter().copied()).filter(|&f| self.parts.faces[f].surface.is_plane());
+            let all: BTreeSet<usize> = faces[own[v]].iter().copied().chain(flat).collect();
+            all.into_iter().collect()
+        };
+        (0..own.len()).map(ring).collect()
+    }
+
     fn hit(&self, f: usize, p: V3, n: V3) -> Option<Hit> {
         let merge = self.tol.merge;
         let r = &self.regions[f];
@@ -263,7 +480,7 @@ impl<'a> Near<'a> {
                 let x = e.curve.point(t);
                 let corner = e.ends.iter().copied().find(|&v| self.parts.vertices[v].dist(x) <= merge);
                 let here: Vec<usize> = match corner {
-                    Some(v) => self.meeting[v].iter().copied().filter(|&k| self.users[k].iter().any(|u| u.0 == f)).collect(),
+                    Some(v) => self.meeting[v].iter().chain(self.onward.get(&v)).copied().filter(|&k| self.users[k].iter().any(|u| u.0 == f)).collect(),
                     None => vec![u.edge],
                 };
                 let place = |k: usize| {
@@ -272,40 +489,54 @@ impl<'a> Near<'a> {
                 };
                 let mut past = false;
                 let mut round = false;
+                let mut turned = false;
                 let hollow = corner.is_some() && r.rim(x).is_some_and(|c| c.1 > PI);
                 if hollow {
                     sides = [false, false];
                 }
                 for &k in &here {
                     let ends = self.ends(k);
-                    let g = if ends { self.gate(f, k, place(k), p, n) } else { [true, true] };
+                    let g = if ends && !(inside && self.level(f, k, place(k))) { self.gate(f, k, place(k), p, n) } else { [true, true] };
                     sides = [0, 1].map(|i| if hollow { sides[i] || g[i] } else { sides[i] && g[i] });
                     past = past || ends;
                     if !ends && !inside {
                         let along = self.users[k].iter().find(|u| u.0 == f).is_some_and(|u| u.1);
-                        round = round || (q - x).dot(self.into(f, k, along, place(k))) < -merge;
+                        let over = (q - x).dot(self.into(f, k, along, place(k))) < -merge;
+                        round = round || over;
+                        turned = turned || over && !self.seam(k);
                     }
                 }
-                if sides == [false, false] {
+                let about = if inside { vec![f] } else { self.about(corner, u.edge) };
+                let asked: Vec<usize> = here.iter().copied().filter(|&k| !(inside && self.ends(k) && self.level(f, k, place(k)))).collect();
+                for g in about {
+                    let open = self.shut_off(g, &asked, if inside { q } else { x }, p, n);
+                    sides = [0, 1].map(|i| sides[i] && open[i]);
+                }
+                if sides == [false, false] || round && !turned {
                     return None;
                 }
-                if inside || (past && !round) { None } else { Some((x, corner, u.edge)) }
+                let onward = here.iter().copied().find(|k| self.onward.values().any(|o| o == k)).map(|k| {
+                    let e = &self.parts.edges[k];
+                    (e.curve.point(e.curve.nearest(p, e.range[0], e.range[1])), None, k)
+                });
+                if inside || (past && !round) { None } else { Some(onward.unwrap_or((x, corner, u.edge))) }
             }
         };
         match run {
             None => {
                 let w = p - q;
                 let behind = w.dot(self.out(f, q)) < 0.0;
-                Some(Hit { far: w.norm(), from: w, behind, about: vec![f], sides })
+                Some(Hit { far: w.norm(), from: w, behind, about: vec![f], ends: Vec::new(), sides })
             }
             Some((x, corner, e)) => {
                 let w = p - x;
-                let edges = corner.map_or(vec![e], |v| self.meeting[v].clone());
-                let mut about: Vec<usize> = edges.iter().flat_map(|&k| self.users[k].iter().map(|u| u.0)).filter(|&g| self.kept[g]).collect();
-                about.sort_unstable();
-                about.dedup();
+                if self.sharp && self.leads(x, corner, e, w) {
+                    return None;
+                }
+                let about = self.about(corner, e);
                 let m = about.iter().fold(V3::ZERO, |a, &g| a + self.out(g, x));
-                Some(Hit { far: w.norm(), from: w, behind: w.dot(m) < 0.0, about, sides })
+                let ends = corner.map_or_else(|| self.parts.edges[e].ends.to_vec(), |v| vec![v]);
+                Some(Hit { far: w.norm(), from: w, behind: w.dot(m) < 0.0, about, ends, sides })
             }
         }
     }
@@ -361,7 +592,10 @@ impl<'a> Near<'a> {
         if !self.sharp || h.about.len() < 2 {
             return by(h.far, h.from);
         }
-        h.about.iter().fold([true, true], |a, &f| {
+        let mitres = self.mitres[h.behind as usize].get_or_init(|| self.mitres(h.behind));
+        let ends = h.ends.iter().flat_map(|&v| &mitres[v]).filter(|&&f| h.ends.len() == 1 || self.parts.faces[f].surface.is_plane());
+        let more: BTreeSet<usize> = h.about.iter().chain(ends).copied().collect();
+        more.iter().fold([true, true], |a, &f| {
             let s = &self.parts.faces[f].surface;
             let w = p - s.point(s.invert(p, None));
             let m = if h.behind { -self.out(f, p) } else { self.out(f, p) };

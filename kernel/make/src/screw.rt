@@ -103,7 +103,7 @@ impl Screw {
             let [x, v, a] = [self.axis.local(j[0]), self.axis.along(j[1]), self.axis.along(j[2])];
             if self.rise == 0.0 {
                 let r = x.x.hypot(x.y);
-                let [dr, ddr] = if r == 0.0 {
+                let [dr, ddr] = if r <= fit {
                     let side = if t > HALF * (p.range[0] + p.range[1]) { -ONE } else { ONE };
                     let long = side * v.x.hypot(v.y);
                     [long, if long == 0.0 { ZERO } else { (v.x * a.x + v.y * a.y) / long }]

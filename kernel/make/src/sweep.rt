@@ -23,8 +23,8 @@ pub fn extrude_sheet(w: &Wire, by: V3) -> Made<Parts> {
 
 fn slide(w: &Wire, by: V3) -> Made<Tube> {
     let rise = by.dot(w.frame.z);
-    if rise.abs() <= w.tol().merge {
-        return invalid("the region does not leave its plane");
+    if !(rise.abs() > w.tol().merge && by.is_finite()) {
+        return invalid("the region does not leave its plane for another place");
     }
     let w = if rise < 0.0 { w.turned() } else { w.clone() };
     Ok(ruled(&w, &w.moved(&Affine::shift(by))))

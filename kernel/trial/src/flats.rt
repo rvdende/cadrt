@@ -105,7 +105,7 @@ fn grooves_that_are_read_back() {
         l.push(arc(v2(5.0, up + 8.0 - far), far, FRAC_PI_2 - half, half * 2.0));
         l.push(line(v2(0.0, 8.0), v2(0.0, 0.0)));
         let bar = made(extrude(&on(&f, l), f.z * 3.0));
-        let back = made(step::read(&step::write(&bar, "bar").ok().unwrap()));
+        let back = made(step::read(&step::write(&bar, "bar").ok().unwrap()).map(|x| x.body));
         assert_eq!((back.faces().len(), back.edges().len()), (bar.faces().len(), bar.edges().len()));
         near(Ok(back), (Real::new(250.0) / far / 3.0 + 80.0 - 0.0002) * 3.0, far);
     }
@@ -151,7 +151,7 @@ fn edges_that_pass_the_start_of_a_closed_curve() {
             points += &more;
             out += &format!("{id}{curve}\n");
         }
-        let back = made(step::read(&out));
+        let back = made(step::read(&out).map(|x| x.body));
         assert_eq!((back.faces().len(), back.edges().len(), back.vertices().len()), (4, 6, 4));
         near(Ok(back), HALF * PI * r * r * h, r);
     }

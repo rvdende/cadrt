@@ -17,16 +17,13 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 
 pub fn vary(body: &Body, edge: usize, from: V3, radii: [Real; 2]) -> Made<Body> {
-    if !radii.iter().all(|&r| r > 0.0) {
-        return Err(Refusal::Invalid("a radius that is not above nought".to_string()));
+    if !(radii.iter().all(|&r| r >= 0.0 && r.is_finite()) && radii[0].max(radii[1]) > 0.0) {
+        return Err(Refusal::Invalid("no two lengths, of which one is above nought, for the radii".to_string()));
     }
     let parts = Parts::from(body);
     let whole = Near::new(&parts, body.regions().to_vec(), vec![true; parts.faces.len()], [ZERO, ZERO], false, false);
     let merge = whole.tol.merge;
     let creases = Creases::new(&whole, &[edge], true)?;
-    if creases.bend[edge] == 0.0 {
-        return Err(Refusal::Invalid("an edge where its faces run on into each other".to_string()));
-    }
     if (radii[0] - radii[1]).abs() <= merge {
         return fillet(body, &[edge], radii[0], Crossing::RunOn);
     }

@@ -8,5 +8,5 @@ mod read;
 mod write;
 
 pub use lumps::{lumps, Lump};
-pub use read::{faces, read};
+pub use read::{faces, read, Found};
 pub use write::write;

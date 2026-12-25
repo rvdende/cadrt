@@ -26,6 +26,7 @@ pub struct Candidates<'a> {
     /// These pairs are on one surface, as far as they meet along more than curves that lie in both.
     pub same: &'a [[usize; 2]],
     pub lies: &'a [[usize; 2]],
+    pub seats: &'a [[usize; 2]],
     /// Edges that lie in faces to which the sheets that end there are tangent all along them.
     pub grazes: &'a [[usize; 2]],
     pub onward: &'a [([usize; 2], Vec<Tail>)],
@@ -36,7 +37,7 @@ pub struct Candidates<'a> {
 
 impl<'a> Candidates<'a> {
     pub fn new(parts: &'a Parts, regions: Vec<Rc<Region>>, group: &'a [usize]) -> Candidates<'a> {
-        Candidates { parts, regions, group, touch: &[], same: &[], lies: &[], grazes: &[], onward: &[], kin: &[], clear_of: &[], asked: 0..parts.faces.len() }
+        Candidates { parts, regions, group, touch: &[], same: &[], lies: &[], seats: &[], grazes: &[], onward: &[], kin: &[], clear_of: &[], asked: 0..parts.faces.len() }
     }
 }
 
@@ -143,6 +144,8 @@ struct Work<'a> {
     touch: BTreeSet<[usize; 2]>,
     same: BTreeSet<[usize; 2]>,
     lost: Vec<V3>,
+    given: Vec<Vec<usize>>,
+    known: Vec<OnceCell<Real>>,
 }
 
 impl<'a> Work<'a> {
@@ -188,6 +191,9 @@ impl<'a> Work<'a> {
                 on[f].extend(lines[e].ends);
             }
         }
+        for &[v, f] in c.seats {
+            on[f].insert(place[v]);
+        }
         for (pair, tails) in c.onward {
             for &(p, _) in tails {
                 let i = points.add(p);
@@ -207,7 +213,13 @@ impl<'a> Work<'a> {
             }
         }
         let drawn = lines.len();
-        Work { c, s, points, corners, held, lines, edges, drawn, regions, boxes, near, on, touch: both_ways(c.touch), same: both_ways(c.same), lost: Vec::new() }
+        let mut given = vec![Vec::new(); regions.len()];
+        for (i, l) in lines.iter().enumerate() {
+            for f in l.edge_of.iter().copied().chain(l.inside.iter().map(|x| x.0)) {
+                given[f].push(i);
+            }
+        }
+        Work { c, s, points, corners, held, lines, edges, drawn, regions, boxes, near, on, touch: both_ways(c.touch), same: both_ways(c.same), lost: Vec::new(), given, known: regions.iter().map(|_| OnceCell::new()).collect() }
     }
 
     fn put(&mut self, p: V3, faces: &[usize]) {
@@ -220,6 +232,13 @@ impl<'a> Work<'a> {
     fn loose(&self, p: V3) -> Real {
         let held = self.points.find(p).and_then(|v| self.held.get(v));
         held.into_iter().flatten().map(|&f| self.regions[f].surface.off(p, None)).fold(ZERO, Real::max)
+    }
+
+    fn known(&self, f: usize) -> Real {
+        *self.known[f].get_or_init(|| {
+            let stray = |&i: &usize| self.lines[i].stray(self.lines[i].range, vec![(f, self.lines[i].range)], self.regions, self.s);
+            self.given[f].iter().map(stray).fold(ZERO, Real::max)
+        })
     }
 
     fn apart(&self, f: usize, g: usize) -> bool {
@@ -270,7 +289,9 @@ impl<'a> Work<'a> {
                 pair.saddle(x).map(|c| (pair, c))
             })
         };
-        let on = Strike { l, to: &to, on: |x| r.touches(x, s.tol.merge), seat, slack: |over| l.strays(over, self.regions, s), loose: |p| self.loose(p), s };
+        let own = || l.edge_of.iter().copied().chain(l.inside.iter().map(|x| x.0)).chain([f]);
+        let loose = |p: V3| self.loose(p).max(own().map(|g| self.known(g)).fold(ZERO, Real::max));
+        let on = Strike { l, to: &to, on: |x| r.touches(x, s.tol.merge), seat, slack: |over| l.strays(over, self.regions, s), loose, s };
         (on.settled(&h, points.split_at(self.corners), ends), h.along)
     }
 
@@ -396,6 +417,7 @@ impl<'a> Work<'a> {
         for (f, g) in self.meeting() {
             let (a, b) = (&self.regions[f], &self.regions[g]);
             if a.surface.same(&b.surface, &|| a.surface.point(a.inner()), self.boxes[f].diagonal(), s.tol.merge).is_some() {
+                self.same.extend([[f, g], [g, f]]);
                 continue;
             }
             let mut number: Vec<usize> = self.on[f].intersection(&self.on[g]).copied().collect();
@@ -425,7 +447,7 @@ impl<'a> Work<'a> {
         for (e, f) in pairs(&boxes, &self.boxes) {
             let e = e + drawn;
             let mut faces: Vec<usize> = self.lines[e].inside.iter().map(|x| x.0).collect();
-            if faces.iter().any(|&g| g == f || self.apart(g, f)) {
+            if faces.iter().any(|&g| g == f || self.apart(g, f) || self.same.contains(&[g, f])) {
                 continue;
             }
             faces.push(f);
@@ -617,7 +639,10 @@ impl Line {
 
     fn strays(&self, over: [Real; 2], regions: &[Rc<Region>], s: &Search) -> Real {
         let whole = || self.edge_of.iter().map(|&f| (f, self.range)).collect();
-        let own = if self.edge_of.is_empty() { self.inside.clone() } else { whole() };
+        self.stray(over, if self.edge_of.is_empty() { self.inside.clone() } else { whole() }, regions, s)
+    }
+
+    fn stray(&self, over: [Real; 2], own: Vec<(usize, [Real; 2])>, regions: &[Rc<Region>], s: &Search) -> Real {
         let least = noise(own.iter().map(|x| regions[x.0].surface.reach(&self.bounds)).fold(self.bounds.reach(), Real::max));
         let rides = |on: &Surface| if let Surface::Spline(sheet) = on { sheet.rim(&self.curve, least).is_some() } else { false };
         let spans = Path { curve: self.curve.clone(), range: self.range, along: true }.breaks();

@@ -445,23 +445,50 @@ impl Surface {
 
     pub fn past(&self, by: Real) -> Surface {
         let Surface::Spline(sheet) = self else { return self.clone() };
-        let to = [0, 1].map(|way| {
+        let steps = [0, 1].map(|way| {
             let range = sheet.range(way);
             let breaks = sheet.s.breaks(way);
             let spans = [breaks[1] - breaks[0], breaks[breaks.len() - 1] - breaks[breaks.len() - 2]];
             [0, 1].map(|end| {
                 if sheet.wraps[way] || sheet.poles[way][end].is_some() {
-                    return range[end];
+                    return ZERO;
                 }
                 let speed = |t: Real| {
                     if way == 0 { sheet.patch(range[end], t, 1).u.norm() } else { sheet.patch(t, range[end], 1).v.norm() }
                 };
                 let least = numeric::cheb::extent(sheet.range(1 - way), sheet.close() / (range[1] - range[0]), &speed)[0];
-                let step = if least * spans[end] > by { by / least } else { spans[end] };
-                range[end] + if end == 0 { -step } else { step }
+                if least * spans[end] > by { by / least } else { spans[end] }
             })
         });
-        sheet.s.past(to[0], to[1]).map_or_else(|| self.clone(), Surface::spline)
+        let onward = |part: Real| {
+            let [u, v] = [0, 1].map(|way| {
+                let [a, b] = sheet.range(way);
+                [a - steps[way][0] * part, b + steps[way][1] * part]
+            });
+            sheet.s.past(u, v).map(Surface::spline).filter(|s| s.regular(sheet))
+        };
+        let mut part = ONE;
+        loop {
+            match onward(part) {
+                Some(s) => return s,
+                None if part <= numeric::tol::noise(1.0) => return self.clone(),
+                None => part *= HALF,
+            }
+        }
+    }
+
+    fn regular(&self, own: &Sheet) -> bool {
+        let Surface::Spline(on) = self else { return true };
+        let long = [0, 1].map(|way| on.range(way)[1] - on.range(way)[0]);
+        let wide = |way: usize, t: Real, x: Real| {
+            let p = if way == 0 { on.patch(x, t, 1) } else { on.patch(t, x, 1) };
+            p.u.cross(p.v).norm() * (long[0] / p.v.norm()).min(long[1] / p.u.norm())
+        };
+        [0, 1].into_iter().flat_map(|way| [(way, 0), (way, 1)]).all(|(way, end)| {
+            let [a, b] = [on, own].map(|s| s.range(way)[end]);
+            let least = |t: Real| numeric::cheb::extent([a.min(b), a.max(b)], own.close(), &|x| wide(way, t, x))[0];
+            a == b || numeric::cheb::within(on.range(1 - way), [own.close(), INFINITY], own.close(), &least)
+        })
     }
 
     pub fn reach(&self, within: &Bounds) -> Real {

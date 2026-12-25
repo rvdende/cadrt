@@ -258,8 +258,10 @@ impl BSurface {
     }
 
     pub fn past(&self, u: [Real; 2], v: [Real; 2]) -> Option<BSurface> {
-        let s = self.each(0, &|c| c.past(u[0], u[1])).each(1, &|c| c.past(v[0], v[1]));
-        BSurface::new(s.degree, s.knots, s.points)
+        (0..self.degree[0].max(self.degree[1]) + 1).find_map(|held| {
+            let s = self.each(0, &|c| c.run_on(u, held)).each(1, &|c| c.run_on(v, held));
+            BSurface::new(s.degree, s.knots, s.points)
+        })
     }
 
     pub fn stretches(&self, way: usize, fit: Real) -> Vec<Real> {

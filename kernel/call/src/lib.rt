@@ -124,6 +124,7 @@ fn must_refuse(request: &Request) -> bool
         },
         Request::Change(_, edit) => match edit {
             Edit::Fillet { radius, .. } => *radius < 0.0,
+            Edit::FilletVariable { r_from, r_to, .. } => !(positive(*r_from) && positive(*r_to)),
             Edit::Chamfer { distance, .. } => *distance < 0.0,
             Edit::Draft { angle, .. } => *angle > QUARTER_TURN,
             _ => false,

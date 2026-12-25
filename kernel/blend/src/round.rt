@@ -7,7 +7,7 @@ use numeric::{lerp, nears, real, Elementary, HALF, INFINITY, ONE, PI, Real, ZERO
 use numeric::cheb::{contacts, pieces, smooth};
 use crate::across::{knots, Across};
 use crate::course::too_big;
-use crate::crease::{far, leaves, Creases, End};
+use crate::crease::{far, leaves, nearing, Creases, End};
 use crate::patch::{blended, bounded, contact, edge, region, Patch, Wall};
 use crate::way::{ended, joined, taken, Way};
 use std::collections::BTreeSet;
@@ -32,8 +32,8 @@ pub enum Crossing {
 }
 
 fn rounded(body: &Body, edges: &[usize], r: Real, follow: bool, crossing: Crossing, cut: &[usize]) -> Made<Body> {
-    if !(r > 0.0) {
-        return Err(Refusal::Invalid("a radius that is not above nought".to_string()));
+    if !(r > 0.0 && r.is_finite()) {
+        return Err(Refusal::Invalid("a radius that is not a length above nought".to_string()));
     }
     let parts = Parts::from(body);
     let whole = Near::new(&parts, body.regions().to_vec(), vec![true; parts.faces.len()], [r, r], false, false);
@@ -61,7 +61,8 @@ fn rounded(body: &Body, edges: &[usize], r: Real, follow: bool, crossing: Crossi
             return rounded(&Body::new(halved.vertices, halved.edges, halved.faces)?, &all, r, false, crossing, &cut);
         }
     };
-    let square: Vec<End> = crossings.into_iter().map(|(edge, k)| End { edge, k, bare: creases.leans(edge, k) }).filter(|end| crossing == Crossing::ToEnd || !end.bare).collect();
+    let alone: Vec<bool> = crossings.iter().map(|&(e, k)| creases.stops_at(e, k)).collect();
+    let square: Vec<End> = crossings.into_iter().map(|(edge, k)| End { edge, k, bare: creases.leans(edge, k) }).zip(alone).filter(|(end, alone)| crossing == Crossing::ToEnd || !end.bare && !alone).map(|x| x.0).collect();
     creases.ends.extend(square);
     let mut out = Drawing::new(parts.clone());
     let (mut made, mut corners) = (Vec::new(), Vec::new());
@@ -211,7 +212,8 @@ fn across(near: &Near, up: Real, c: &Curve, r: Real, t: Real, touched: [Origin; 
         Curve::Spline(_) => {
             let [n, m] = ways(q);
             let off = |o: Origin, d: V3| (foot(near, o, q).unwrap_or(q + d * r) - q).dot(d) - r;
-            both(n, m, [off(touched[0], n), off(touched[1], m)])
+            let [g, h] = [off(touched[0], n), off(touched[1], m)];
+            if n.cross(m).norm() * r <= near.tol.merge { Some(n * g) } else { both(n, m, [g, h]) }
         }
         _ => None,
     };
@@ -230,10 +232,12 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing, corners: &mut
         let on = parts.faces[f].loops.iter().flatten().filter(|u| creases.bend[u.edge] == 0.0);
         on.filter_map(|u| Some((u, creases.near.other(u.edge, f)?))).filter(|&(u, g)| !creases.turns([f, g], u, &middles, up, r)).map(|x| x.1).collect()
     };
+    let stops: Vec<(usize, usize)> = chosen.iter().flat_map(|&e| [(e, 0), (e, 1)]).filter(|&(e, k)| creases.stops_at(e, k)).collect();
+    let falls: Vec<[usize; 2]> = stops.iter().flat_map(|&(e, k)| creases.falls_at(e, k, up)).collect();
     let mut heeded = vec![false; parts.faces.len()];
     let mut left: Vec<usize> = chosen.iter().flat_map(|&e| creases.near.users[e].iter().map(|u| u.0)).collect();
     while let Some(f) = left.pop() {
-        if !heeded[f] {
+        if !heeded[f] && !falls.iter().any(|x| x[1] == f) {
             heeded[f] = true;
             left.extend(smooth(f));
         }
@@ -248,8 +252,8 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing, corners: &mut
         r + r / numeric::cheb::extent(edge.range, creases.near.tol.fit / r, &mean)[0]
     };
     let far = chosen.iter().map(|&e| apart(e)).fold(ZERO, Real::max);
-    let last: Vec<usize> = chosen.iter().flat_map(|&e| [(e, 0), (e, 1)]).filter(|&(e, k)| creases.stops_at(e, k)).map(|(e, k)| parts.edges[e].ends[k]).collect();
-    let barred = |e: usize| parts.edges[e].ends.iter().any(|v| last.contains(v));
+    let last: Vec<usize> = stops.iter().map(|&(e, k)| parts.edges[e].ends[k]).collect();
+    let barred = |e: usize| parts.edges[e].ends.iter().any(|v| last.contains(v)) || falls.iter().any(|x| x[0] == e);
     loop {
         let mut on = parts.clone();
         for f in 0..kept.len() {
@@ -291,7 +295,8 @@ fn rolled(creases: &Creases, up: Real, r: Real, out: &mut Drawing, corners: &mut
             if chosen.iter().any(|&e| !roll.fits(e, r)) {
                 return Err(too_big());
             }
-            return match brep::lost("the ball touches two faces", &a.lost) {
+            let lost: Vec<V3> = a.lost.iter().copied().filter(|&x| roll.reachable(x)).collect();
+            return match brep::lost("the ball touches two faces", &lost) {
                 Some(why) => Err(why),
                 None => {
                     let made = roll.patches(points, &d, ways, &chosen, out)?;
@@ -374,6 +379,13 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
 
     pub(crate) fn touches(&self, f: usize, q: V3, on: &[Origin]) -> bool {
         self.touches_at(f, self.foot(f, q), q, on)
+    }
+
+    fn reachable(&self, q: V3) -> bool {
+        let on = |f: &usize| self.near.kept[*f] && (self.foot(*f, q).dist(q) - self.r).abs() <= self.near.tol.merge;
+        let on: Vec<Origin> = (0..self.near.kept.len()).filter(on).map(Origin::Face).collect();
+        let (touched, free) = self.stands(q, &on);
+        free || !touched.is_empty()
     }
 
     pub(crate) fn foot(&self, f: usize, q: V3) -> V3 {
@@ -532,6 +544,10 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
 
     pub(crate) fn tube(&mut self, c: &Curve, r: Real, range: [Real; 2], ends: [At; 2], touched: [Origin; 2], limits: (Vec<Wall>, Vec<Path>), out: &mut Drawing) -> Made<Patch> {
         let (near, up) = (self.near, self.up);
+        let apart = |t: Real| touched.into_iter().filter_map(|o| foot(near, o, c.point(t))).map(|x| x.dist(c.point(t)) - r).fold(INFINITY, Real::min);
+        if matches!(c, Curve::Spline(_)) && !knots(c, range, near.tol).windows(2).all(|s| near.within([s[0], s[1]], [-near.tol.merge, INFINITY], &apart)) {
+            return Err(too_big());
+        }
         let held = [0, 1].map(|e| self.held(c, r, range[e], (ends[e], e), touched, &out.parts));
         let foot = |e: usize, v: usize| {
             let (x, t) = (out.parts.vertices[v], range[e]);
@@ -693,18 +709,20 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
     fn stretches(&mut self, w: &Way, pair: [Origin; 2], range: [Real; 2], ends: [At; 2], chosen: &[usize], out: &mut Drawing) -> Made<Vec<([Real; 2], [At; 2], Vec<Wall>, Vec<Path>)>> {
         let near = self.near;
         let (c, edges) = (&w.piece.curve, &near.parts.edges);
-        let mut along: Vec<(usize, [(usize, Real); 2])> = chosen.iter().filter_map(|&e| Some((e, self.span(w, &[pair], e)?))).collect();
+        let mut along: Vec<(usize, [(usize, Real); 2])> = chosen.iter().flat_map(|&e| self.spans(w, &[pair], e).into_iter().map(move |at| (e, at))).collect();
         along.sort_by(|a, b| a.1[0].1.total_cmp(&b.1[0].1));
         if along.is_empty() {
             let beside = |e: usize| near.users[e].iter().filter(|u| w.touched.contains(&Origin::Face(u.0))).count();
             let most = chosen.iter().map(|&e| beside(e)).max().unwrap_or(0);
             let q = c.point(HALF * (range[0] + range[1]));
-            let nearest = chosen.iter().copied().filter(|&e| beside(e) == most).min_by(|&a, &b| far(near, a, q).total_cmp(&far(near, b, q)));
+            let off: Vec<(usize, Real)> = chosen.iter().filter(|&&e| beside(e) == most).map(|&e| (e, far(near, e, q))).collect();
+            let least = off.iter().fold(INFINITY, |d, x| d.min(x.1));
             let foot = |v: usize| abreast(c, range, near.parts.vertices[v]);
-            along.extend(nearest.map(|e| {
+            along.extend(off.into_iter().filter(|x| x.1 <= least + near.tol.merge).map(|(e, _)| {
                 let [a, b] = edges[e].ends.map(foot);
                 (e, if a <= b { [(0, a), (1, b)] } else { [(1, b), (0, a)] })
             }));
+            along.sort_by(|a, b| a.1[0].1.total_cmp(&b.1[0].1));
         }
         let goes_on = |e: usize, o: usize| (0..2).any(|k| !self.creases.stops_at(e, k) && edges[o].ends.contains(&edges[e].ends[k]));
         let mut runs: Vec<Vec<(usize, [(usize, Real); 2])>> = Vec::new();
@@ -730,6 +748,9 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             });
             let lines = own.iter().filter(|_| alone).map(|&e| Path { curve: edges[e].curve.clone(), range: edges[e].range, along: true }).collect();
             for (e, feet) in run {
+                let pass = [feet[0].1.max(range[0]).min(range[1]), feet[1].1.min(range[1]).max(range[0])];
+                let off = numeric::cheb::extent(pass, near.tol.fit, &|t| far(near, e, c.point(t)))[1];
+                let reach = off.max(ZERO) + self.r;
                 for (j, (k, from)) in feet.into_iter().enumerate() {
                     if let Some(end) = self.creases.ends.iter().find(|end| (end.edge, end.k) == (e, k) && !short(c, range, (j, from), near.tol.merge)) {
                         if end.bare {
@@ -741,17 +762,24 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                     }
                     let stops = self.creases.stops_at(e, k);
                     let heeded = |c: usize, p: V3| !stops && near.kept[c] && !near.users[e].iter().any(|u| self.creases.sharp(u.0, c, self.up, p));
-                    let mut mine: Vec<Wall> = Vec::new();
-                    for (wall, c, opens) in self.creases.limits(e, k, (self.up, self.reach), &heeded) {
+                    let (mut mine, mut at_end): (Vec<Wall>, Vec<usize>) = (Vec::new(), Vec::new());
+                    for (wall, at, opens) in self.creases.limits(e, k, (self.up, reach), &heeded) {
                         mine.push(wall);
+                        at_end.push(at[1]);
                         if opens {
-                            self.limits.insert([c, edges[e].ends[k]]);
+                            self.limits.insert(at);
                         }
                     }
                     if stops && (if j == 0 { from > range[0] } else { from < range[1] }) {
                         if let Some(t) = leaves(near, c, [from, range[j]], self.r, &mine, &|t, wall| self.past(w, t, wall)) {
                             range[j] = t;
                             ends[j] = At::Open;
+                        }
+                        let own = edges[e].ends[k];
+                        let backs = |wall: &Wall| near.noughts([from.min(range[j]), from.max(range[j])], &|t| nearing(near, c, wall, t));
+                        let back = |t: Real| (t - from).abs().min((t - range[j]).abs());
+                        if (0..mine.len()).any(|i| at_end[i] == own && backs(&mine[i]).into_iter().any(|t| c.longer([ZERO, back(t)], near.tol.merge) && !self.past(w, t, &mine[i]))) {
+                            return Err(Refusal::Invalid("a blend that finds no end where its edge does".to_string()));
                         }
                     }
                     walls.extend(mine);
@@ -767,15 +795,19 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         Ok(made)
     }
 
-    fn span(&self, w: &Way, pairs: &[[Origin; 2]], e: usize) -> Option<[(usize, Real); 2]> {
+    fn spans(&self, w: &Way, pairs: &[[Origin; 2]], e: usize) -> Vec<[(usize, Real); 2]> {
         let (near, c, [lo, hi]) = (self.near, &w.piece.curve, w.piece.range);
         if !near.users[e].iter().all(|u| w.touched.contains(&Origin::Face(u.0))) {
-            return None;
+            return Vec::new();
         }
         let at = self.feet(c, w.piece.range, e);
         let whole = c.period().is_some() && w.piece.ends[0] == w.piece.ends[1];
-        let [a, b] = if whole { [at[0].1, at[1].1] } else { [at[0].1.max(lo), at[1].1.min(hi)] };
-        if b > a && c.longer([a, b], near.tol.merge) && self.rounds(w, pairs, HALF * (a + b)).iter().any(|x| x.0 == e) { Some(at) } else { None }
+        let passes = |at: &[(usize, Real); 2]| {
+            let [a, b] = if whole { [at[0].1, at[1].1] } else { [at[0].1.max(lo), at[1].1.min(hi)] };
+            b > a && c.longer([a, b], near.tol.merge) && self.rounds(w, pairs, HALF * (a + b)).iter().any(|x| x.0 == e)
+        };
+        let turns = c.period().filter(|_| !whole).map_or(vec![ZERO], |turn| vec![ZERO, -turn, turn]);
+        turns.into_iter().map(|by| at.map(|(k, t)| (k, t + by))).filter(passes).collect()
     }
 
     pub(crate) fn feet(&self, c: &Curve, [lo, hi]: [Real; 2], e: usize) -> [(usize, Real); 2] {
@@ -822,7 +854,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let merge = self.near.tol.merge;
         for end in self.creases.ends.iter().filter(|end| self.creases.chosen[end.edge]) {
             for w in ways.iter_mut() {
-                let Some(span) = self.span(w, &w.pairs, end.edge) else { continue };
+                let Some(span) = self.spans(w, &w.pairs, end.edge).into_iter().next() else { continue };
                 let p = &mut w.piece;
                 for (j, (k, t)) in span.into_iter().enumerate() {
                     if k != end.k || short(&p.curve, p.range, (j, t), merge) {
@@ -966,12 +998,12 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
 
     fn ball(&mut self, at: usize, q: V3, touched: Vec<Origin>, arcs: Vec<Arc>, out: &mut Drawing) -> Option<Patch> {
         let here: Vec<Arc> = self.arcs.iter().copied().filter(|a| a.at == At::Place(at)).chain(arcs.iter().copied()).collect();
+        let mut left: Vec<Arc> = here.iter().copied().filter(|a| here.iter().filter(|b| b.edge == a.edge).count() == 1).collect();
         for (i, a) in here.iter().enumerate() {
-            for b in &here[..i] {
+            for b in here[..i].iter().filter(|b| !left.is_empty() || b.edge == a.edge) {
                 out.touch.push([a.face, b.face]);
             }
         }
-        let mut left: Vec<Arc> = here.iter().copied().filter(|a| here.iter().filter(|b| b.edge == a.edge).count() == 1).collect();
         let mut loops = Vec::new();
         let mut shelves = Vec::new();
         while let Some(first) = left.pop() {
@@ -1080,7 +1112,7 @@ pub(crate) fn passed(near: &Near, f: usize, x: V3) -> Vec<Use> {
 pub(crate) fn crossed(near: &Near, (f, u): (usize, &Use), (c, range): (&Curve, [Real; 2]), far: Real, foot: &impl Fn(Real) -> Option<V3>) -> Vec<Real> {
     let (e, merge) = (&near.parts.edges[u.edge], near.tol.merge);
     let wall = Field::wall(&e.curve, e.range, &near.parts.faces[f].surface, merge);
-    let skip = |a: Real, b: Real| wall.off(c.point(HALF * (a + b))) > far + c.bounds(a, b).diagonal() + merge;
+    let skip = |a: Real, b: Real| wall.off(c.point(HALF * (a + b))) > far + c.bounds(a, b).diagonal() + merge || foot(HALF * (a + b)).is_none();
     let seen = |t: Real| foot(t).map_or_else(|| smooth(ZERO / ZERO), |x| wall.seen(x));
     let found = pieces(&range, near.tol.fit, &skip, &seen);
     contacts(&found, merge).iter().map(|k| k.at).filter(|&t| foot(t).is_some_and(|x| wall.off(x) <= merge)).collect()

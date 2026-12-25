@@ -1,0 +1,1073 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::engine::{holds, made, meridian, on, tumbled};
+use crate::skins::{rounded, sum};
+use blend::{bevel, fillet, Bevel, Crossing, Manner, Width};
+use brep::{Body, Look, Made, Parts, Path, Use};
+use edit::draft;
+use engine::{common, cut, join};
+use geom::{v2, v3, Affine, Frame, V2, V3};
+use make::{arc, ball, block, circle, cone, cylinder, elliptic, extrude, line, loft, polygon, pyramid, rectangle, revolve, spline, torus, Wire};
+use measure::{area, mass};
+use numeric::{plain, real, Elementary, Real, HALF, ONE, PI, TWO, ZERO};
+use shape::{Curve, Surface, TURN};
+use skin::shell;
+
+pub fn frames() -> [Frame; 3] {
+    [Frame::WORLD, tumbled(1), tumbled(4)]
+}
+
+pub fn plan(at: &[(f64, f64)]) -> Vec<V2> {
+    at.iter().map(|&(x, y)| v2(Real::new(x), Real::new(y))).collect()
+}
+
+pub fn slab(f: &Frame, lo: [f64; 3], hi: [f64; 3]) -> Body {
+    let [a, b] = [lo, hi].map(|p| p.map(|x| Real::new(x)));
+    made(block(&f.at(f.point(a[0], a[1], a[2])), [b[0] - a[0], b[1] - a[1], b[2] - a[2]]))
+}
+
+pub fn prism(f: &Frame, l: Vec<Path>, z: [f64; 2]) -> Body {
+    let [a, b] = z.map(|x| Real::new(x));
+    made(extrude(&on(&f.at(f.point(ZERO, ZERO, a)), l), f.z * (b - a)))
+}
+
+pub fn post(f: &Frame, at: [f64; 2], r: f64, z: [f64; 2]) -> Body {
+    let [x, y] = at.map(|x| Real::new(x));
+    prism(f, circle(v2(x, y), Real::new(r)), z)
+}
+
+fn across(f: &Frame, l: &[(f64, f64)], x: [f64; 2]) -> Body {
+    let [a, b] = x.map(|x| Real::new(x));
+    let side = Frame { o: f.point(a, ZERO, ZERO), x: f.y, y: f.z, z: f.x };
+    made(extrude(&on(&side, polygon(&plan(l))), f.x * (b - a)))
+}
+
+pub fn is(b: Made<Body>, volume: f64, within: f64) -> Body {
+    let b = made(b);
+    let got = plain(mass(&b).volume);
+    assert!((got - volume).abs() <= within, "volume {got} not {volume}");
+    b
+}
+
+pub fn covered(b: &Body, area: f64, within: f64) {
+    let got = plain(mass(b).area);
+    assert!((got - area).abs() <= within, "area {got} not {area}");
+}
+
+fn spot(f: &Frame, p: [f64; 3]) -> V3 {
+    let [x, y, z] = p.map(|x| Real::new(x));
+    f.point(x, y, z)
+}
+
+pub fn edge(b: &Body, f: &Frame, p: [f64; 3]) -> usize {
+    let at = b.edge_at(spot(f, p)).unwrap();
+    let e = &b.edges()[at];
+    let near = plain(e.at(e.curve.nearest(spot(f, p), e.range[0], e.range[1])).dist(spot(f, p)));
+    assert!(near < 1e-3, "no edge at {p:?}: {near}");
+    at
+}
+
+pub fn face(b: &Body, f: &Frame, p: [f64; 3]) -> usize {
+    let (at, off) = Look::new(b).face_at(spot(f, p)).unwrap();
+    assert!(off.abs() < 1e-3, "no face at {p:?}: {}", plain(off));
+    at
+}
+
+pub fn picked(b: &Body, f: &Frame, good: &dyn Fn(V3) -> bool) -> Vec<usize> {
+    (0..b.edges().len()).filter(|&e| good(f.local(b.edges()[e].mid_point()))).collect()
+}
+
+pub fn round(b: &Body, edges: &[usize], r: f64) -> Made<Body> {
+    fillet(b, edges, Real::new(r), Crossing::RunOn)
+}
+
+pub fn even(b: &Body, edges: &[usize], d: f64) -> Made<Body> {
+    pair(b, &edges.iter().map(|&e| (e, b.sides()[e][0])).collect::<Vec<(usize, usize)>>(), [d, d], Manner::default())
+}
+
+fn pair(b: &Body, edges: &[(usize, usize)], [d, e]: [f64; 2], manner: Manner) -> Made<Body> {
+    let w = Width::Both(Real::new(d), Real::new(e));
+    bevel(b, &edges.iter().map(|&(i, first)| Bevel::flat(i, first, [w; 2])).collect::<Vec<Bevel>>(), manner)
+}
+
+pub fn lens(a: Real, b: Real, d: Real) -> Real {
+    if d >= a + b {
+        return ZERO;
+    }
+    if d <= (a - b).abs() {
+        return PI * a.min(b) * a.min(b);
+    }
+    let part = |a: Real, b: Real| {
+        let x = (d * d + a * a - b * b) / (d * 2.0);
+        a * a * (x / a).acos() - x * (a * a - x * x).sqrt()
+    };
+    part(a, b) + part(b, a)
+}
+
+pub fn shut(b: &Body, sag: f64) -> usize {
+    draw::draw(b, Real::new(sag)).unwrap().mesh().unwrap().triangles().len()
+}
+
+fn slivers(b: &Body, least: f64) {
+    for i in 0..b.faces().len() {
+        let a = plain(area(b.region(i)));
+        assert!(a > least, "face {i} has {a}");
+    }
+}
+
+#[test]
+fn issue_104_hole_patterns_that_overlap() {
+    for f in frames() {
+        let plate = slab(&f, [-50.0, -50.0, 0.0], [50.0, 50.0, 5.0]);
+        let grid = (0..25).map(|i| [15.0 * ((i % 5) as f64 - 2.0), 15.0 * ((i / 5) as f64 - 2.0)]);
+        let ring = (0..8).map(|i| {
+            let a = PI * real(i) / 4.0;
+            [plain(a.cos() * 25.0), plain(a.sin() * 25.0)]
+        });
+        let tools: Vec<Body> = grid.chain(ring).map(|p| post(&f, p, 5.0, [-1.0, 6.0])).collect();
+        let all: Vec<&Body> = tools.iter().collect();
+        let b = is(cut(&plate, &all), 38487.06, 0.01);
+        covered(&b, 21686.60, 0.01);
+        assert_eq!(b.faces().len(), 39);
+        let one = all.iter().fold(plate, |b, t| made(cut(&b, &[*t])));
+        is(Ok(one), 38487.06, 0.01);
+    }
+}
+
+#[test]
+fn issue_409_a_ring_with_a_gap_and_the_bridge_that_fills_it() {
+    for f in frames() {
+        let ring = made(torus(&f, Real::new(30.0), Real::new(10.0)));
+        for wide in [30.0, 38.0, 40.0, 46.0] {
+            let half = wide / 2.0;
+            let open = made(cut(&ring, &[&slab(&f, [0.0, -half, -25.0], [60.0, half, 25.0])]));
+            let end = open.faces().iter().position(|x| x.surface.is_plane() && x.surface.normal(v2(ZERO, ZERO)).cross(f.y).norm() < 1e-6 && f.local(x.surface.point(v2(ZERO, ZERO))).y < 0.0).unwrap();
+            let Surface::Plane(flat) = open.faces()[end].surface.clone() else { panic!("not flat") };
+            let flat_on = Affine::from(&flat);
+            let wire = Wire::on(&flat, open.paths(end).iter().map(|l| l.iter().map(|p| p.moved(&flat_on)).collect()).collect()).unwrap();
+            let bridge = made(extrude(&wire, f.y * Real::new(wide)));
+            let both = mass(&open).volume + mass(&bridge).volume;
+            holds(join(&[&open, &bridge]), both);
+            holds(join(&[&bridge, &open]), both);
+        }
+    }
+}
+
+#[test]
+fn issue_413_a_section_that_leaves_nothing_of_one_body() {
+    for f in frames() {
+        let boxes = [slab(&f, [-100.0, 0.0, 0.0], [-50.0, 20.0, 10.0]), slab(&f, [50.0, 0.0, 0.0], [100.0, 20.0, 10.0])];
+        let away = slab(&f, [-500.0, -500.0, -500.0], [0.0, 500.0, 500.0]);
+        let left = boxes.each_ref().map(|b| made(cut(b, &[&away])));
+        assert!(left[0].is_empty());
+        holds(Ok(left[1].clone()), Real::new(10000.0));
+        assert_eq!(left[1].faces().len(), 6);
+    }
+}
+
+fn bulge(f: &Frame) -> Body {
+    let way = [(0.0, 10.0), (1.5, 13.0), (1.5, 17.0), (0.0, 20.0)].map(|(x, z)| v3(Real::new(x), ZERO, Real::new(z)));
+    let rim = Curve::Circle { f: Frame::WORLD, r: Real::new(5.0) }.to_spline(ZERO, TURN);
+    let points = rim.points.iter().flat_map(|h| way.map(|w| {
+        let p = nurbs::drop(*h) + w;
+        nurbs::lift(f.point(p.x, p.y, p.z), h[3])
+    })).collect();
+    let ends = [ZERO, ZERO, ZERO, ZERO, ONE, ONE, ONE, ONE].to_vec();
+    let side = nurbs::BSurface { degree: [rim.degree, 3], size: [rim.points.len(), 4], knots: [rim.knots.clone(), ends.clone()], points };
+    let mut p = Parts::new();
+    let u = |edge: usize, along: bool| Use { edge, along };
+    let rims = [10.0, 20.0].map(|z: f64| {
+        let at = f.at(f.point(ZERO, ZERO, Real::new(z)));
+        let v = p.vertex(at.point(Real::new(5.0), ZERO, ZERO));
+        (p.edge(Curve::Circle { f: at, r: Real::new(5.0) }, [ZERO, TURN], [v, v]), v, at)
+    });
+    let seam = nurbs::BCurve { degree: 3, knots: ends, points: way.map(|w| nurbs::lift(f.point(w.x + 5.0, w.y, w.z), ONE)).to_vec() };
+    let up = p.edge(Curve::spline(seam), [ZERO, ONE], [rims[0].1, rims[1].1]);
+    p.face(Surface::Plane(rims[0].2), true, vec![vec![u(rims[0].0, false)]]);
+    p.face(Surface::Plane(rims[1].2), false, vec![vec![u(rims[1].0, true)]]);
+    p.face(Surface::spline(side), false, vec![vec![u(rims[0].0, true), u(up, true), u(rims[1].0, false), u(up, false)]]);
+    p.body().unwrap()
+}
+
+#[test]
+fn issue_574_cuts_round_a_bulge_that_starts_on_the_same_circle() {
+    let off = |t: Real| t * (ONE - t) * 4.5;
+    let rise = |t: Real| ((ONE - t) * (ONE - t) * 3.0 + (ONE - t) * t * 8.0 + t * t * 3.0) * 3.0;
+    let kept = |r: f64| {
+        let leaves = (ONE - (ONE - (Real::new(r) - 5.0).abs() * 4.0 / 4.5).sqrt()) * HALF;
+        let part = |a: Real, b: Real| sum([a, b], &|t| lens(Real::new(5.0), Real::new(r), off(t)) * rise(t)) * 2.0;
+        part(ZERO, leaves) + part(leaves, HALF)
+    };
+    for f in frames() {
+        let base = slab(&f, [-20.0, -20.0, 0.0], [20.0, 20.0, 10.0]);
+        let bump = bulge(&f);
+        let disc = PI * 250.0;
+        holds(Ok(bump.clone()), disc);
+        let body = made(join(&[&base, &bump]));
+        holds(Ok(body.clone()), disc + 16000.0);
+        for r in [4.9, 5.0, 5.1, 5.5] {
+            let gone = kept(r);
+            let core = post(&f, [0.0, 0.0], r, [10.0, 20.0]);
+            let left = is(cut(&body, &[&core]), plain(disc + 16000.0 - gone), 1e-4);
+            shut(&left, 0.05);
+            let ring = made(cut(&post(&f, [0.0, 0.0], 7.0, [10.0, 20.0]), &[&core]));
+            is(cut(&body, &[&ring]), plain(gone + 16000.0), 1e-4);
+        }
+        let deep = made(cut(&post(&f, [0.0, 0.0], 7.0, [4.0, 10.0]), &[&post(&f, [0.0, 0.0], 5.0, [4.0, 10.0])]));
+        holds(cut(&body, &[&deep]), disc + 16000.0 - PI * 24.0 * 6.0);
+        let through = made(cut(&post(&f, [0.0, 0.0], 7.0, [0.0, 10.0]), &[&post(&f, [0.0, 0.0], 5.0, [0.0, 10.0])]));
+        let two = made(cut(&body, &[&through]));
+        assert_eq!(two.shells().len(), 2);
+        holds(Ok(two), disc + 16000.0 - PI * 240.0);
+    }
+}
+
+const TEN: Real = Real::new(10.0);
+
+const LEAN: [(f64, f64); 5] = [(0.0, -5.0), (-32.139, 33.302), (-27.543, 37.159), (3.637, 0.0), (3.637, -5.0)];
+
+#[test]
+fn issue_629_a_round_wider_than_the_face_beside_its_edge() {
+    for f in frames() {
+        let base = slab(&f, [-50.0, 0.0, -30.0], [50.0, 40.0, 0.0]);
+        let body = made(join(&[&base, &across(&f, &LEAN, [-25.0, 25.0])]));
+        let big = made(round(&body, &[edge(&body, &f, [0.0, 0.0, -5.0])], 30.0));
+        for (b, low, sizes) in [(body, -2.5, &[3.0, 4.0][..]), (big, -8.0, &[3.0, 4.0, 4.9, 5.0, 6.0][..])] {
+            let before = plain(mass(&b).volume);
+            let mut last = before;
+            for &r in sizes {
+                let sides = [edge(&b, &f, [25.0, 0.0, low]), edge(&b, &f, [-25.0, 0.0, low])];
+                let done = made(round(&b, &sides, r));
+                let now = plain(mass(&done).volume);
+                assert!(now > last, "{r}: {now} after {last}");
+                let one = plain(mass(&made(round(&b, &sides[..1], r))).volume);
+                assert!((now - before - (one - before) * 2.0).abs() < 1e-5);
+                shut(&done, 0.05);
+                last = now;
+            }
+        }
+    }
+}
+
+fn notched(f: &Frame) -> Body {
+    let ring = Wire::on(f, vec![circle(v2(ZERO, ZERO), Real::new(40.0)), circle(v2(ZERO, ZERO), Real::new(34.0))]).unwrap();
+    let wall = made(extrude(&ring, f.z * 60.0));
+    let side = face(&wall, f, [40.0, 0.0, 30.0]);
+    let leaned = made(draft(&wall, &[side], Real::new(5.0) * PI / 180.0, f.z, f.point(ZERO, ZERO, Real::new(60.0))));
+    made(cut(&leaned, &[&slab(f, [28.0, -10.0, 54.0], [50.0, 10.0, 70.0])]))
+}
+
+fn there_and_back(b: &Body) {
+    let text = step::write(b, "part").unwrap();
+    let back = made(step::read(&text).map(|x| x.body));
+    let (m, w) = (mass(b), mass(&back));
+    assert!((m.volume - w.volume).abs() < m.volume * 1e-9, "{} read as {}", plain(m.volume), plain(w.volume));
+    assert_eq!(b.faces().len(), back.faces().len());
+    for e in b.edges() {
+        for k in 0..2 {
+            assert!(e.curve.point(e.range[k]).dist(b.vertices()[e.ends[k]]) < 1e-7);
+        }
+    }
+}
+
+#[test]
+fn issue_924_a_round_that_lengthens_the_edge_beside_it() {
+    for f in frames() {
+        let b = notched(&f);
+        let foot = 40.0 + 6.0 * plain((Real::new(5.0) * PI / 180.0).tan());
+        let done = is(round(&b, &[edge(&b, &f, [foot, 0.0, 54.0])], 1.5), 124233.4, 0.1);
+        there_and_back(&done);
+    }
+}
+
+#[test]
+fn issue_962_a_drafted_wall_with_six_rounds() {
+    for f in frames() {
+        let o = v2(ZERO, Real::new(-11.0));
+        let [far, near] = [42.0, 36.5].map(|x: f64| Real::new(x));
+        let turn = Real::new(40.0) * PI / 180.0;
+        let at = |r: Real| o + v2(r * turn.cos(), -r * turn.sin());
+        let l = vec![
+            arc(o, far, -turn, turn),
+            line(v2(far, o.y), v2(far, Real::new(10.0))),
+            line(v2(far, Real::new(10.0)), v2(near, Real::new(10.0))),
+            line(v2(near, Real::new(10.0)), v2(near, o.y)),
+            arc(o, near, ZERO, -turn),
+            line(at(near), at(far)),
+        ];
+        let wall = prism(&f, l, [0.0, 125.0]);
+        let c = plain((turn * HALF).cos()) * 42.0;
+        let s = plain((turn * HALF).sin()) * 42.0;
+        let sides = [face(&wall, &f, [42.0, 0.0, 60.0]), face(&wall, &f, [c, -11.0 - s, 60.0])];
+        let leaned = made(draft(&wall, &sides, Real::new(5.0) * PI / 180.0, f.z, f.point(ZERO, ZERO, Real::new(125.0))));
+        let b = made(cut(&leaned, &[&slab(&f, [33.5, -25.2, 118.8], [45.0, 3.2, 130.0])]));
+        let bevels = picked(&b, &f, &|p| {
+            let r = if p.y > -11.0 { p.x } else { (p.x * p.x + (p.y + 11.0) * (p.y + 11.0)).sqrt() };
+            let low = (p.z - 118.8).abs() < 1e-6;
+            let high = (p.z - 125.0).abs() < 1e-6;
+            let rim = (r - 36.5).abs() < 1e-3 || r > 41.99;
+            rim && (low || high) && (p.y - 10.0).abs() > 1e-3
+        });
+        let done = is(round(&b, &bevels, 1.5), 68340.439, 0.01);
+        there_and_back(&done);
+    }
+}
+
+fn prong(f: &Frame, outline: &[(f64, f64)], z: [f64; 2]) -> Body {
+    prism(f, polygon(&plan(outline)), z)
+}
+
+fn rib(f: &Frame) -> Body {
+    let o = [[42.5, 10.0], [42.5, 95.0], [-42.5, 95.0], [-42.5, 10.0]].map(|[x, y]: [f64; 2]| v2(Real::new(x), Real::new(y)));
+    let out = [v2(ZERO, -TEN), v2(TEN, ZERO), v2(ZERO, TEN), v2(-TEN, ZERO)];
+    let side = |k: usize| vec![line(o[(k + 3) % 4] + out[k], o[k] + out[k]), arc(o[k], TEN, HALF * PI * (real(k) - 1.0), HALF * PI)];
+    let plate = prism(f, (0..4).flat_map(side).collect(), [-15.0, 0.0]);
+    let b = made(join(&[&plate, &across(f, &[(0.0, 0.0), (8.0, 0.0), (-49.8509, 68.944), (-57.8509, 68.944)], [-20.0, 20.0])]));
+    let sides = [20.0, -20.0].map(|x| face(&b, f, [x, -25.0, 34.0]));
+    made(draft(&b, &sides, Real::new(4.0) * PI / 180.0, f.z, f.point(ZERO, ZERO, Real::new(68.944))))
+}
+
+#[test]
+fn issue_934_two_rounds_that_meet_beside_a_leaning_rib() {
+    for f in frames() {
+        let b = rib(&f);
+        let b = made(round(&b, &[edge(&b, &f, [0.0, 8.0, 0.0])], 15.0));
+        let b = made(round(&b, &[edge(&b, &f, [0.0, 0.0, 0.0])], 30.0));
+        let four = [1.0, -1.0].map(|k| [edge(&b, &f, [24.8211 * k, 5.0, 0.0]), edge(&b, &f, [25.1008 * k, 0.0, -4.0])]).concat();
+        let done = made(round(&b, &four, 5.0));
+        shut(&done, 0.05);
+    }
+}
+
+fn slotted(f: &Frame, deep: f64) -> Body {
+    let wall = slab(f, [-27.5, -deep, 0.0], [27.5, deep, 40.0]);
+    let side = Frame { o: f.o, x: f.x, y: f.z, z: -f.y };
+    let low = post(&side, [0.0, 42.0], 20.0, [-20.0, 20.0]);
+    made(cut(&wall, &[&low]))
+}
+
+#[test]
+fn issue_963_two_full_rounds_that_meet_at_a_corner() {
+    for f in frames() {
+        for (deep, r) in [(4.0, 4.0), (4.0, 3.0), (5.0, 4.0)] {
+            let b = slotted(&f, deep);
+            let rims = picked(&b, &f, &|p| (p.y.abs() - Real::new(deep)).abs() < 1e-6 && p.z > 1e-6 && p.x.abs() < 27.4);
+            assert_eq!(rims.len(), 6);
+            let done = made(round(&b, &rims, r));
+            slivers(&done, 1.0);
+            assert!(done.edges().iter().all(|e| e.length() > 1e-3));
+            shut(&done, 0.05);
+            assert_eq!(done.faces().iter().filter(|x| matches!(x.surface, Surface::Torus { .. })).count(), if r == deep { 1 } else { 2 });
+        }
+    }
+}
+
+#[test]
+fn issue_986_rounds_about_the_sharp_inner_corners_of_a_noisy_cross() {
+    let cross = [
+        (5.000000000000004, -90.00000000000009),
+        (5.000000000000004, -22.00000000000004),
+        (39.99999999999986, -21.99999999999996),
+        (39.99999999999993, -12.0),
+        (4.999999999999996, -12.000000000000021),
+        (4.999999999999982, 89.99999999999991),
+        (-5.000000000000004, 90.00000000000031),
+        (-4.999999999999996, -12.000000000000021),
+        (-40.00000000000014, -11.999999999999957),
+        (-40.00000000000007, -21.999999999999922),
+        (-5.0, -22.000000000000018),
+        (-5.000000000000004, -89.99999999999984),
+    ];
+    for f in frames() {
+        let b = prong(&f, &cross, [0.0, 10.0]);
+        let done = made(round(&b, &picked(&b, &f, &|p| (p.z - 5.0).abs() > 1.0), 2.0));
+        let back = made(step::read(&step::write(&done, "cross").unwrap()).map(|x| x.body));
+        for b in [&done, &back] {
+            let horns: Vec<[Real; 2]> = b.faces().iter().filter_map(|x| if let Surface::Torus { major, minor, .. } = x.surface { Some([major, minor]) } else { None }).collect();
+            assert_eq!(horns.len(), 8);
+            assert!(horns.iter().all(|h| h[0] == h[1]));
+        }
+        holds(Ok(back), mass(&done).volume);
+    }
+}
+
+#[test]
+fn issue_988_a_recess_wider_than_the_flat_it_is_cut_in() {
+    for f in frames() {
+        let b = post(&f, [0.0, 0.0], 15.0, [0.0, 10.0]);
+        let b = made(round(&b, &[edge(&b, &f, [15.0, 0.0, 10.0])], 2.0));
+        for (d, left) in [(20.0, 6361.77), (25.9, 5936.38), (26.1, 5920.05), (27.0, 5845.86)] {
+            is(cut(&b, &[&post(&f, [0.0, 0.0], d / 2.0, [8.0, 12.0])]), left, 0.01);
+        }
+    }
+}
+
+fn tray(f: &Frame) -> Body {
+    let b = slab(f, [0.0; 3], [10.0; 3]);
+    made(shell(&b, &[face(&b, f, [5.0, 5.0, 10.0]), face(&b, f, [5.0, 0.0, 5.0])], ONE, false, true))
+}
+
+#[test]
+fn issue_156_chamfers_as_wide_as_the_wall_and_wider() {
+    for f in frames() {
+        let b = tray(&f);
+        let back = picked(&b, &f, &|p| (p.y - 10.0).abs() < 1e-6);
+        assert_eq!(back.len(), 4);
+        let exact = made(even(&b, &back, 1.0));
+        holds(Ok(exact.clone()), Real::new(1000.0) / 3.0);
+        shut(&exact, 0.05);
+        let top = face(&exact, &f, [0.5, 5.0, 10.0]);
+        assert!((area(exact.region(top)) - 18.0).abs() < 1e-6 || (area(exact.region(top)) - 9.0).abs() < 1e-6);
+        let wide = made(even(&b, &back, 1.1));
+        shut(&wide, 0.05);
+        let done = is(round(&wide, &[edge(&wide, &f, [1.0, 9.0, 5.0]), edge(&wide, &f, [9.0, 9.0, 5.0])], 2.4), 351.844, 0.001);
+        covered(&done, 715.096, 0.001);
+        assert_eq!(done.faces().len(), 17);
+    }
+}
+
+#[test]
+fn issue_237_a_shell_open_beside_a_wall_that_rises() {
+    for f in frames() {
+        let b = prong(&f, &[(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (15.0, 20.0), (15.0, 5.0), (0.0, 5.0)], [0.0, 20.0]);
+        let open = [face(&b, &f, [7.0, 5.0, 10.0])];
+        let inward = made(shell(&b, &open, ONE, false, true));
+        covered(&inward, 2970.0, 1e-5);
+        holds(Ok(inward), Real::new(1448.0));
+        let outward = made(shell(&b, &open, ONE, true, true));
+        covered(&outward, 3814.0, 1e-5);
+        holds(Ok(outward), Real::new(1868.0));
+    }
+}
+
+#[test]
+fn pull_288_nonsense_is_refused() {
+    let f = tumbled(2);
+    let w = on(&f, rectangle(v2(ZERO, ZERO), v2(ONE, TWO)));
+    for far in [numeric::INFINITY, Real::new(f64::NAN), ZERO] {
+        assert!(extrude(&w, f.z * far).is_err());
+    }
+    let b = made(extrude(&w, f.z));
+    assert!(round(&b, &[], 0.1).is_err());
+    assert!(even(&b, &[], 0.1).is_err());
+    for d in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(round(&b, &[0], d).is_err());
+        assert!(even(&b, &[0], d).is_err());
+        assert!(Wire::on(&f, vec![circle(v2(ZERO, ZERO), Real::new(d))]).is_err());
+    }
+    assert!(round(&b, &[b.edges().len()], 0.1).is_err());
+    let risen = circle(v2(ZERO, ZERO), ONE).into_iter().map(|p| p.moved(&Affine::shift(V3::Z * 0.1))).collect();
+    assert!(Wire::on(&f, vec![risen]).is_err());
+}
+
+#[test]
+fn pull_436_a_countersink_that_breaks_through_the_side() {
+    for f in frames() {
+        let b = made(cut(&post(&f, [0.0, 0.0], 11.0, [0.0, 8.0]), &[&post(&f, [9.0, 0.0], 1.1, [-1.0, 9.0])]));
+        for d in [0.5, 0.89, 1.0, 1.15] {
+            let across = |s: Real| lens(Real::new(1.1 + d) - s, Real::new(11.0), Real::new(9.0)) - PI * 1.1 * 1.1;
+            let out = Real::new(d - 0.9).max(ZERO);
+            let gone = sum([ZERO, out], &across) + sum([out, Real::new(d)], &across);
+            let done = is(even(&b, &[edge(&b, &f, [10.1, 0.0, 8.0])], d), plain(mass(&b).volume - gone), 1e-6);
+            shut(&done, 0.02);
+            let half = made(cut(&done, &[&slab(&f, [-20.0, -20.0, -1.0], [20.0, 0.0, 9.0])]));
+            holds(Ok(half), mass(&done).volume * HALF);
+        }
+    }
+}
+
+#[test]
+fn pull_457_a_rim_chamfer_that_runs_on_into_a_fillet() {
+    for f in frames() {
+        let half = plan(&[(15.0, 0.0), (35.0, 0.0), (35.0, 10.0), (25.0, 10.0), (25.0, 20.0), (15.0, 20.0)]);
+        let sharp = made(revolve(&on(&meridian(&f), polygon(&half)), &f, TURN));
+        for (r, d, left) in [(5.0, 5.0, 42244.6909), (5.0, 3.0, 43901.3574)] {
+            let b = made(round(&sharp, &[edge(&sharp, &f, [25.0, 0.0, 10.0])], r));
+            slivers(&is(even(&b, &[edge(&b, &f, [35.0, 0.0, 10.0])], d), left, 1e-3), 1.0);
+        }
+        for (r, d) in [(5.0, 6.0), (5.0, 7.0), (4.0, 6.5)] {
+            let b = made(round(&sharp, &[edge(&sharp, &f, [25.0, 0.0, 10.0])], r));
+            let [r, d] = [r, d].map(|x: f64| Real::new(x));
+            let o = v2(r + 25.0, r + 10.0);
+            let rim = v2(Real::new(35.0), TEN);
+            let far = (o - rim).norm();
+            let x = (far * far + d * d - r * r) / (far * 2.0);
+            let ahead = (o - rim) / far;
+            let [one, other] = [ONE, -ONE].map(|k| rim + ahead * x + ahead.left() * (d * d - x * x).sqrt() * k);
+            let meet = if one.y < other.y { one } else { other };
+            let low = v2(o.x, TEN);
+            let corners = [v2(rim.x, TEN - d), rim, low, meet];
+            let turned = |l: &[V2]| (1..l.len() - 1).fold(ZERO, |a, i| a + (l[i] - l[0]).cross(l[i + 1] - l[0]) * (l[0].x + l[i].x + l[i + 1].x) / 6.0) * TURN;
+            let sweep = Real::new(2.0) * (low.dist(meet) / (r * 2.0)).asin();
+            let fan = turned(&[o, low, meet]).abs();
+            let bite = sum([ZERO, sweep], &|a| sum([ZERO, r], &|t| (o.x - a.sin() * t) * t)) * TURN - fan;
+            let left = mass(&b).volume - (turned(&corners).abs() - bite);
+            let done = is(even(&b, &[edge(&b, &f, [35.0, 0.0, 10.0])], plain(d)), plain(left), 1e-5);
+            slivers(&done, 1.0);
+        }
+        let disc = post(&f, [0.0, 0.0], 35.0, [0.0, 10.0]);
+        let top = made(even(&disc, &[edge(&disc, &f, [35.0, 0.0, 10.0])], 1.0));
+        let low = edge(&top, &f, [35.0, 0.0, 0.0]);
+        assert!(even(&top, &[low], 10.0).is_err());
+        let done = is(pair(&top, &[(low, top.sides()[low][0])], [10.0; 2], Manner { runs_on: true, ..Manner::default() }), 28481.9408, 1e-3);
+        assert_eq!(done.faces().len(), 4);
+    }
+}
+
+pub fn posts(f: &Frame) -> Body {
+    let [a, b, d] = [30.0, 15.0, 80.0].map(|x: f64| Real::new(x));
+    let lean = ((a - b) / d).acos();
+    let at = |x: Real, r: Real, up: Real| v2(x + r * lean.cos(), r * lean.sin() * up);
+    let l = vec![
+        arc(v2(ZERO, ZERO), a, lean, TURN - lean * 2.0),
+        line(at(ZERO, a, -ONE), at(d, b, -ONE)),
+        arc(v2(d, ZERO), b, -lean, lean * 2.0),
+        line(at(d, b, ONE), at(ZERO, a, ONE)),
+    ];
+    prism(f, l, [0.0, 14.1])
+}
+
+#[test]
+fn issue_515_a_foot_that_ends_at_walls_that_touch_the_post() {
+    for f in frames() {
+        let plate = posts(&f);
+        for (at, r, sizes) in [([0.0, 0.0], 30.0, &[(5.0, 379.90), (0.5, 4.214)][..]), ([80.0, 0.0], 15.0, &[(5.0, 244.96)][..])] {
+            let b = made(join(&[&plate, &post(&f, at, r, [0.0, 48.58])]));
+            let foot = edge(&b, &f, if at[0] == 0.0 { [30.0, 0.0, 14.1] } else { [65.0, 0.0, 14.1] });
+            for &(size, more) in sizes {
+                is(round(&b, &[foot], size), plain(mass(&b).volume) + more, if size < 1.0 { 0.001 } else { 0.01 });
+            }
+        }
+    }
+}
+
+#[test]
+fn pull_584_a_shell_of_a_web_that_touches_two_bosses() {
+    for f in frames() {
+        for k in [0.1, 1.0, 10.0] {
+            let b = made(join(&[&posts(&Frame::WORLD), &post(&Frame::WORLD, [0.0, 0.0], 30.0, [0.0, 48.58]), &post(&Frame::WORLD, [80.0, 0.0], 15.0, [0.0, 48.58])]));
+            let b = b.moved(&Affine::onto(&f).after(&Affine::scale(V3::ZERO, Real::new(k))));
+            let g = f;
+            let feet = picked(&b, &g, &|p| (plain(p.z) / k - 14.1).abs() < 1e-6 && plain(p.y).abs() < 0.1);
+            let b = is(round(&b, &feet, 3.5 * k), 198746.6 * k * k * k, 0.1 * k * k * k);
+            let low = face(&b, &g, [10.0 * k, 0.0, 0.0]);
+            for sharp in [true, false] {
+                let done = made(shell(&b, &[low], Real::new(3.0 * k), false, sharp));
+                let v = plain(mass(&done).volume) / (k * k * k);
+                assert!(v > 52700.0 && v < 52960.0, "{v}");
+                for r in [30.0, 15.0] {
+                    let outer = done.faces().iter().filter(|x| matches!(x.surface, Surface::Cylinder { r: s, .. } if (plain(s) / k - r).abs() < 1e-6));
+                    assert_eq!(outer.count(), 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pull_525_an_outward_shell_of_a_round_to_a_rectangle() {
+    for f in frames() {
+        let [a, b] = [60.52, 54.67].map(|x: f64| Real::new(x) * HALF);
+        let turn = b.atan2(a);
+        let round = |from: Real, sweep: Real| arc(v2(ZERO, ZERO), Real::new(26.664), from, sweep);
+        let low = on(&f, vec![round(PI + turn, PI - turn * 2.0), round(-turn, turn * 2.0), round(turn, PI - turn * 2.0), round(PI - turn, turn * 2.0)]);
+        let high = on(&f.at(f.point(ZERO, ZERO, Real::new(60.0))), rectangle(v2(-a, -b), v2(a, b)));
+        let body = made(loft(&low, &high));
+        let top = face(&body, &f, [0.0, 0.0, 60.0]);
+        let wall = mass(&body).area - a * b * 4.0;
+        for t in [2.0] {
+            let done = made(shell(&body, &[top], Real::new(t), true, true));
+            let share = plain(mass(&done).volume / wall) / t;
+            assert!(share >= 1.0 && share < 1.1, "{share}");
+        }
+    }
+}
+
+#[test]
+fn pull_526_a_slanted_cut_whose_wall_holds_a_rim() {
+    let shared = sum([ZERO, TEN], &|z| lens(Real::new(5.0), Real::new(5.0), z * HALF));
+    for f in frames() {
+        let block = slab(&f, [-20.0, -20.0, 0.0], [20.0, 20.0, 10.0]);
+        let bored = made(cut(&block, &[&post(&f, [0.0, 0.0], 5.0, [-1.0, 11.0])]));
+        let way = f.x * HALF + f.z;
+        let w = on(&f.at(f.point(ZERO, ZERO, TEN) - way * 15.0), circle(v2(ZERO, ZERO), Real::new(5.0)));
+        let slant = made(extrude(&w, way * 30.0));
+        let left = Real::new(16000.0) - PI * 500.0 + shared;
+        assert!((left - 14969.950).abs() < 1e-3);
+        holds(cut(&bored, &[&slant]), left);
+    }
+}
+
+#[test]
+fn pull_526_a_cylinder_that_dips_a_hair_into_an_elliptic_wall() {
+    let (a, b, by) = (TEN, Real::new(6.0), Real::new(0.004));
+    let in_wall = |y: Real| a * (ONE - y * y / (b * b)).sqrt();
+    let over = |y: Real| in_wall(y) - (a * a - y * y).sqrt() + by;
+    let (mut lo, mut hi) = (ZERO, ONE);
+    for _ in 0..60 {
+        let y = HALF * (lo + hi);
+        if over(y) > 0.0 { lo = y } else { hi = y }
+    }
+    assert!((lo - 0.21).abs() < 0.01);
+    let sliver = sum([-lo, lo], &over);
+    for f in frames() {
+        for wall in [elliptic(v2(ZERO, ZERO), a, b, ZERO, TURN), spline(&Curve::Ellipse { f: Frame::WORLD, a, b }.to_spline(ZERO, TURN)).remove(0)] {
+            let bar = prism(&f, vec![wall], [0.0, 5.0]);
+            let rod = post(&f, [0.004, 0.0], 10.0, [0.0, 5.0]);
+            let done = made(cut(&bar, &[&rod]));
+            assert!((mass(&done).volume - sliver * 5.0).abs() < 1e-9);
+            assert_eq!(done.edges().iter().filter(|e| e.curve.is_line()).count(), 2);
+            holds(join(&[&bar, &rod]), PI * 500.0 + sliver * 5.0);
+        }
+    }
+}
+
+#[test]
+fn pull_525_outward_shells_of_boxes_with_leaning_walls() {
+    for f in frames() {
+        for (low, high, sharp, soft) in [(14.0, 10.0, 2955.670707, 2898.82), (10.0, 14.0, 2518.205296, 2489.96)] {
+            let at = |z: f64, a: f64| on(&f.at(spot(&f, [0.0, 0.0, z])), rectangle(v2(Real::new(-a), Real::new(-a)), v2(Real::new(a), Real::new(a))));
+            let body = made(loft(&at(0.0, low), &at(20.0, high)));
+            let top = face(&body, &f, [0.0, 0.0, 20.0]);
+            is(shell(&body, &[top], ONE, true, true), sharp, 1e-5);
+            is(shell(&body, &[top], ONE, true, false), soft, 0.02);
+        }
+    }
+}
+
+fn clip(rounded: Option<f64>) -> Body {
+    let f = Frame::WORLD;
+    let post = post(&f, [0.0, 0.0], 3.5, [0.0, 25.0]);
+    let above = [(-15.32088886, 2.14424781), (15.32088886, 27.85575219), (15.32088886, 40.0), (-15.32088886, 40.0)];
+    let stub = made(cut(&post, &[&across(&f, &above, [-10.0, 10.0])]));
+    let (s, c) = (PI * 2.0 / 9.0).sin_cos();
+    let out = Frame { o: v3(0.0, 0.0, 15.0), x: V3::X, y: v3(0.0, c, s), z: v3(0.0, -s, c) };
+    let r = Real::new(3.5);
+    let leaning = made(extrude(&on(&out, vec![elliptic(v2(0.0, 0.0), r, r / c, ZERO, TURN)]), out.z * 8.0));
+    let leaning = match rounded {
+        Some(by) => made(round(&leaning, &[leaning.edge_at(out.point(-r, ZERO, Real::new(8.0))).unwrap()], by)),
+        None => leaning,
+    };
+    let plane = Frame { o: v3(0.0, 0.0, 15.0), x: V3::X, y: v3(0.0, s, -c), z: v3(0.0, c, s) };
+    let deep = 9.13785102532595;
+    let mid = plane.at(plane.o - plane.z.unit() * (Real::new(deep) * HALF));
+    let ring = prism(&mid, circle(v2(3.92, -4.17), Real::new(5.0)), [0.0, deep]);
+    let bore = prism(&mid, circle(v2(3.92, -4.17), Real::new(3.5)), [-50.0, 50.0]);
+    let rib = prism(&mid, rectangle(v2(0.0, -3.0), v2(3.5, 0.0)), [0.0, deep]);
+    let whole = made(join(&[&stub, &leaning, &ring]));
+    made(join(&[&made(cut(&whole, &[&bore])), &rib]))
+}
+
+#[test]
+fn issue_987_a_rim_that_a_ring_crosses() {
+    let b = clip(None);
+    let rim = b.edge_at(v3(-3.5, -5.1423009, 21.1283555)).unwrap();
+    for r in [1.2, 1.3, 1.33, 1.4, 1.45, 1.48, 1.55, 2.0, 2.5, 2.67] {
+        is(round(&b, &[rim], r), plain(mass(&clip(Some(r))).volume), 1e-6);
+    }
+    for r in [2.7, 3.0] {
+        assert!(round(&b, &[rim], r).is_err(), "{r}");
+    }
+}
+
+#[test]
+fn an_oval_rim_and_a_ball_too_big_for_its_tips() {
+    for f in frames() {
+        let (a, b) = (Real::new(3.5), Real::new(4.57));
+        let post = made(extrude(&on(&f, vec![elliptic(v2(0.0, 0.0), a, b, ZERO, TURN)]), f.z * 8.0));
+        let rim = post.edge_at(f.point(a, ZERO, Real::new(8.0))).unwrap();
+        let long = sum([ZERO, PI * HALF], &|t| (a * a * t.sin() * t.sin() + b * b * t.cos() * t.cos()).sqrt()) * 4.0;
+        for r in [0.5, 1.0, 2.0, 2.5, 2.68] {
+            let x = Real::new(r);
+            let less = long * x * x * (ONE - PI / 4.0) - TURN * x * x * x * (Real::new(5.0) / 6.0 - PI / 4.0);
+            is(round(&post, &[rim], r), plain(PI * a * b * 8.0 - less), 1e-6);
+        }
+        for r in [2.7, 3.0, 3.3] {
+            assert!(round(&post, &[rim], r).is_err(), "{r}");
+        }
+    }
+}
+
+fn bent(f: &Frame, bend: f64, angle: f64) -> Body {
+    let [r, w, h] = [bend, 23.5, 19.5].map(|x| Real::new(x));
+    let ring = Wire::on(f, vec![circle(v2(ZERO, ZERO), w), circle(v2(ZERO, ZERO), h)]).unwrap();
+    let axis = Frame { o: f.point(r, ZERO, ZERO), x: -f.x, y: f.z * -ONE, z: -f.y };
+    made(join(&[&made(revolve(&ring, &axis, Real::new(angle) * PI / 180.0)), &made(extrude(&ring, f.z * 60.0))]))
+}
+
+fn crescent(bend: f64, deep: f64) -> Real {
+    let (big, r) = (Real::new(bend), Real::new(19.5));
+    let long = |s: Real, h: Real| (s + big - ((big + s) * (big + s) - h * h).sqrt()).min(s * 2.0).max(ZERO);
+    sum([ZERO, Real::new(deep)], &|h| sum([ZERO, PI * HALF], &|t| long(r * t.cos(), h) * r * t.cos()) * 2.0)
+}
+
+#[test]
+fn pull_586_a_cylinder_run_back_into_the_bend_of_a_pipe() {
+    let one = |f: &Frame, bend: f64, angle: f64, deep: f64| {
+        let pipe = bent(f, bend, angle);
+        let rod = post(f, [0.0, 0.0], 19.5, [-deep, 60.0]);
+        let (a, b, c) = (mass(&pipe).volume, mass(&rod).volume, crescent(bend, deep));
+        for (what, got, want) in [
+            ("cut", cut(&pipe, &[&rod]), a - c),
+            ("common", common(&[&pipe, &rod]), c),
+            ("join", join(&[&rod, &pipe]), a + b - c),
+            ("filled", cut(&rod, &[&pipe]), b - c),
+        ] {
+            let off = (mass(&made(got)).volume - want).abs();
+            assert!(off <= c * 0.02 + (a + b) * 1e-10, "{bend} {angle} {deep} {what}: {} of {}", plain(off), plain(c));
+        }
+    };
+    for f in frames() {
+        for deep in [0.1, 0.2, 0.25, 0.5, 1.0, 4.0, 9.0] {
+            one(&f, 60.0, 90.0, deep);
+        }
+        for angle in [15.0, 45.0, 150.0, 179.0] {
+            one(&f, 60.0, angle, 4.0);
+        }
+        one(&f, 25.0, 90.0, 17.0);
+    }
+}
+
+fn dish(f: &Frame, turn: f64) -> Body {
+    let (s, c) = (Real::new(turn) * PI / 180.0).sin_cos();
+    let g = Frame { o: f.o, x: f.x * c + f.y * s, y: f.y * c - f.x * s, z: f.z };
+    let whole = made(cut(&made(ball(&g, TEN)), &[&made(ball(&g, Real::new(7.0)))]));
+    let flat = made(cut(&whole, &[&slab(f, [-20.0, -20.0, 6.0], [20.0, 20.0, 20.0])]));
+    made(cut(&flat, &[&slab(f, [-20.0, -20.0, 2.0], [20.0, 0.0, 20.0])]))
+}
+
+#[test]
+fn pull_590_rounds_beside_a_seam_of_a_ball() {
+    for f in frames() {
+        for turn in [0.0, 90.0, 180.0] {
+            let b = dish(&f, turn);
+            let (whole, n) = (plain(mass(&b).volume), b.faces().len());
+            for side in [1.0, -1.0] {
+                let rim = edge(&b, &f, [side * 9.16515139, 0.0, 4.0]);
+                let top = edge(&b, &f, [side * 6.0, 0.0, 6.0]);
+                for (e, r, taken) in [(rim, 1.0, 1.1293), (rim, 2.0, 5.5705), (top, 1.0, 0.9068), (top, 3.0, 7.7827)] {
+                    let done = is(round(&b, &[e], r), whole - taken, 1e-4);
+                    assert_eq!(done.faces().len(), n + 1, "{turn} {side} {r}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pull_591_reasons_of_its_own_for_what_no_blend_can_do() {
+    let f = tumbled(1);
+    let slot = vec![
+        line(v2(-5.0, -3.0), v2(5.0, -3.0)),
+        arc(v2(5.0, 0.0), Real::new(3.0), -PI * HALF, PI),
+        line(v2(5.0, 3.0), v2(-5.0, 3.0)),
+        arc(v2(-5.0, 0.0), Real::new(3.0), PI * HALF, PI),
+    ];
+    let b = prism(&f, slot, [0.0, 4.0]);
+    let e = edge(&b, &f, [5.0, 3.0, 2.0]);
+    for got in [round(&b, &[e], 1.0), even(&b, &[e], 1.0)] {
+        let why = got.err().unwrap().to_string();
+        assert!(why.contains("run on into each other"), "{why}");
+    }
+    let box_ = slab(&f, [0.0, 0.0, 0.0], [10.0, 8.0, 6.0]);
+    let e = edge(&box_, &f, [0.0, 0.0, 3.0]);
+    let aslant = |angle: Real| bevel(&box_, &[Bevel::flat(e, box_.sides()[e][0], [Width::Angle(ONE, angle); 2])], Manner::default());
+    is(aslant(PI / 4.0), 477.0, 1e-6);
+    for angle in [PI * HALF, TWO] {
+        let why = aslant(angle).err().unwrap().to_string();
+        assert!(why.contains("angle"), "{why}");
+    }
+}
+
+#[test]
+fn pull_592_a_pad_against_the_side_an_arc_leaves() {
+    let want = Real::new(250.0) - (PI * TWO / 3.0 - (PI * TWO / 3.0).sin()) * 100.0 + 550.0;
+    assert!((want - 677.16303014).abs() < 1e-7);
+    for f in frames() {
+        for by in [1.0, 0.1, 10.0] {
+            for past in [4e-5, 0.0, -4e-5] {
+                for split in [false, true] {
+                    let k = Real::new(by);
+                    let p = |x: f64, y: f64| v2(Real::new(x) * k, Real::new(y) * k);
+                    let from = Real::new(past / 20.0) - PI * HALF;
+                    let (r, o) = (k * 20.0, p(25.0, 20.0));
+                    let start = o + v2(from.cos(), from.sin()) * r;
+                    let top = -PI * 5.0 / 6.0;
+                    let end = o + v2(top.cos(), top.sin()) * r;
+                    let first = vec![line(p(0.0, 0.0), start), arc(o, r, from, top - from), line(end, p(0.0, 10.0)), line(p(0.0, 10.0), p(0.0, 0.0))];
+                    let mut under = vec![p(0.0, -10.0), p(55.0, -10.0), p(55.0, 0.0)];
+                    if split {
+                        under.push(v2(start.x, ZERO));
+                    }
+                    under.push(p(0.0, 0.0));
+                    let [a, b] = [first, polygon(&under)].map(|l| made(extrude(&on(&f, l), f.z * k)));
+                    let done = made(join(&[&a, &b]));
+                    let got = plain(mass(&done).volume / (k * k * k));
+                    assert!((got - plain(want)).abs() < 1e-4 && done.faces().len() == 8, "{by} {past} {split}: {got} {}", done.faces().len());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pull_599_a_cylinder_that_fills_a_hole_touching_the_rim() {
+    for f in frames() {
+        for gap in [0.0, 1e-9, 1e-7, 1e-6] {
+            for turn in 0..4 {
+                let (s, c) = (PI * HALF * real(turn)).sin_cos();
+                let at = [c, s].map(|x| plain(x) * (6.0 - gap));
+                let [disc, hole, pin] = [([0.0, 0.0], 10.0, [0.0, 3.0]), (at, 4.0, [-1.0, 4.0]), (at, 4.0, [0.0, 3.0])].map(|(at, r, z)| post(&f, at, r, z));
+                let holed = made(cut(&disc, &[&hole]));
+                for both in [[&holed, &pin], [&pin, &holed]] {
+                    let got = plain(mass(&made(join(&both))).volume);
+                    assert!((got - plain(PI * 300.0)).abs() < 1e-6, "{gap} {turn}: {got}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pull_600_a_block_a_millionth_of_its_size() {
+    let side = Real::new(1000.0);
+    let b = made(block(&tumbled(1), [side; 3]));
+    let k = Real::new(1e-6);
+    let small = made(edit::moved(&b, &Affine { x: V3::X * k, y: V3::Y * k, z: V3::Z * k, t: V3::ZERO }));
+    let got = plain(mass(&small).volume);
+    assert!((got - 1e-9).abs() < 1e-17, "{got}");
+}
+
+#[test]
+fn pull_600_a_block_squashed_flat() {
+    for f in frames() {
+        for size in [[10.0; 3], [200.0, 30.0, 5.0]] {
+            let b = slab(&f, [0.0; 3], size);
+            let squash = |k: Real| {
+                let along = |d: V3| d + f.z * (f.z.dot(d) * (k - ONE));
+                Affine { x: along(V3::X), y: along(V3::Y), z: along(V3::Z), t: V3::ZERO }
+            };
+            assert!(edit::moved(&b, &squash(Real::new(1e-9))).is_err());
+            assert!(edit::moved(&b, &squash(ZERO)).is_err());
+            let k = 1e-3;
+            is(edit::moved(&b, &squash(Real::new(k))), size[0] * size[1] * size[2] * k, 1e-9);
+        }
+    }
+}
+
+#[test]
+fn pull_601_the_foot_of_a_boss_at_the_rim_of_its_base() {
+    let added = [
+        (0.0, [1.5451448, 6.0304288, 23.5642259, 52.5100203]),
+        (1e-7, [1.5451448, 6.0304290, 23.5642263, 52.5100210]),
+        (0.5, [1.7231271, 6.7795345, 25.8425195, 56.6900248]),
+        (0.99, [1.7231271, 7.0430810, 27.8089178, 60.7948776]),
+    ];
+    for f in frames() {
+        for turn in 0..3 {
+            let (s, c) = (PI * HALF * real(turn)).sin_cos();
+            for (gap, added) in added {
+                let at = [c, s].map(|x| plain(x) * (15.0 - gap));
+                let [base, boss, all] = [([0.0, 0.0], 20.0, [0.0, 4.0]), (at, 5.0, [4.0, 12.0]), ([0.0, 0.0], 20.0, [0.0, 12.0])].map(|(at, r, z)| post(&f, at, r, z));
+                let b = made(join(&[&base, &boss]));
+                let low = |p: V3| (p.z - 4.0).abs() < 1e-9;
+                let foot: Vec<usize> = picked(&b, &f, &low).into_iter().filter(|&e| matches!(&b.edges()[e].curve, Curve::Circle { r, .. } if *r < 6.0)).collect();
+                for (r, more) in [0.5, 1.0, 2.0, 3.0].into_iter().zip(added) {
+                    let done = is(round(&b, &foot, r), plain(mass(&b).volume) + more, 1e-6);
+                    let inside = plain(mass(&made(common(&[&done, &all]))).volume);
+                    assert!((inside - plain(mass(&done).volume)).abs() < 1e-6, "{gap} {turn} {r}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pull_604_an_outward_shell_of_a_block_with_a_round_rim() {
+    for f in frames() {
+        let b = slab(&f, [0.0, 0.0, 0.0], [30.0, 20.0, 30.0]);
+        let rim = picked(&b, &f, &|p| p.z > 29.0);
+        let b = made(round(&b, &rim, 2.0));
+        let top = face(&b, &f, [15.0, 10.0, 30.0]);
+        is(shell(&b, &[top], Real::new(1.5), true, true), 5946.82, 0.005);
+    }
+}
+
+fn bare(b: &Body, turned: usize, open: usize) -> String {
+    let text = step::write(b, "loose").ok().unwrap();
+    let shells: Vec<(&str, Vec<&str>)> = text.lines().filter_map(|l| l.split_once("=CLOSED_SHELL('',(")).map(|(id, l)| (id, l.trim_end_matches("));").split(',').collect())).collect();
+    let mut faces: Vec<String> = shells[0].1.iter().map(|f| f.to_string()).collect();
+    let mut more = String::new();
+    for (k, f) in shells[1].1.iter().enumerate().take(turned) {
+        more.push_str(&format!("#{}=ORIENTED_FACE('',*,{f},.F.);\n", 90000 + k));
+        faces.push(format!("#{}", 90000 + k));
+    }
+    faces.extend(shells[1].1.iter().skip(turned).chain(shells[2].1.iter().take(open)).map(|f| f.to_string()));
+    let line = |l: &str| {
+        let (id, what) = l.split_once('=').unwrap_or((l, ""));
+        if id == shells[0].0 {
+            format!("{id}=OPEN_SHELL('',({}));\n{more}", faces.join(","))
+        } else if what.starts_with("CLOSED_SHELL") {
+            String::new()
+        } else if what.starts_with("MANIFOLD_SOLID_BREP") {
+            format!("{id}=SHELL_BASED_SURFACE_MODEL('',({}));\n", shells[0].0)
+        } else {
+            format!("{l}\n")
+        }
+    };
+    text.lines().map(line).collect()
+}
+
+#[test]
+fn pull_614_shells_that_belong_to_no_solid() {
+    for f in frames() {
+        let blocks = [slab(&f, [0.0; 3], [100.0, 60.0, 40.0]), slab(&f, [200.0, 0.0, 0.0], [250.0, 30.0, 20.0]), slab(&f, [0.0, 200.0, 0.0], [10.0, 210.0, 10.0])];
+        let all = made(join(&[&blocks[0], &blocks[1], &blocks[2]]));
+        for turned in [0, 6] {
+            for open in [0, 5] {
+                let found = step::read(&bare(&all, turned, open)).ok().unwrap();
+                let mut solids: Vec<f64> = found.body.shells().iter().map(|s| plain(mass(&found.body.parts(s).body().ok().unwrap()).volume)).collect();
+                solids.sort_by(|a, b| a.total_cmp(b));
+                assert_eq!(solids.len(), 2, "{turned} {open}");
+                assert!((solids[0] - 30000.0).abs() < 1e-6 && (solids[1] - 240000.0).abs() < 1e-6, "{solids:?}");
+                assert_eq!(found.open.iter().map(|p| p.faces.len()).collect::<Vec<usize>>(), if open == 0 { vec![] } else { vec![open] });
+            }
+        }
+    }
+}
+
+#[test]
+fn pull_622_the_mesh_of_a_long_thin_rod() {
+    for f in frames() {
+        let n = shut(&post(&f, [0.0, 0.0], 0.2, [0.0, 290.0]), 0.29);
+        assert!(n < 3000, "{n}");
+    }
+}
+
+#[test]
+fn pull_651_a_rod_under_a_disc_at_its_rim() {
+    for f in frames() {
+        let b = made(join(&[&post(&f, [0.0, 0.0], 35.0, [0.0, 5.0]), &post(&f, [23.0, 0.0], 12.0, [-20.0, 0.0])]));
+        is(Ok(b.clone()), plain(PI * 9005.0), 1e-5);
+        for e in b.edges() {
+            let long = plain(e.curve.length(e.range[0], e.range[1]));
+            assert!(long > 1e-3, "{long}");
+        }
+    }
+}
+
+fn drilled(f: &Frame, big: f64, r: f64) -> Body {
+    let rod = Frame { o: f.point(Real::new(-big * 3.0), ZERO, ZERO), x: f.y, y: f.z, z: f.x };
+    let [a, b, long] = [big, r, big * 6.0].map(|x| Real::new(x));
+    let rod = made(cylinder(&rod, a, long));
+    made(cut(&rod, &[&made(cylinder(&f.at(f.point(ZERO, ZERO, -a * 2.0)), b, a * 4.0))]))
+}
+
+fn mouth(b: &Body, f: &Frame, r: f64) -> Vec<(usize, usize)> {
+    let on = picked(b, f, &|p| p.z > 0.0 && (p.x.hypot(p.y) - Real::new(r)).abs() < 1e-6);
+    let bored = |g: &usize| matches!(&b.faces()[*g].surface, Surface::Cylinder { r: x, .. } if (*x - Real::new(r)).abs() < 1e-9);
+    on.into_iter().map(|e| (e, b.sides()[e].iter().copied().find(|g| !bored(g)).unwrap())).collect()
+}
+
+#[test]
+fn pull_945_a_chamfer_round_the_mouth_of_a_hole_in_a_rod() {
+    for f in frames() {
+        for (big, r, d, taken) in [(10.0, 5.0, 1.0, 16.14), (10.0, 5.0, 2.0, 68.22), (10.0, 7.0, 2.0, 87.97), (20.0, 14.0, 4.0, 703.7427), (20.0, 4.0, 2.0, 58.55)] {
+            let b = drilled(&f, big, r);
+            let done = is(pair(&b, &mouth(&b, &f, r), [d, d], Manner::default()), plain(mass(&b).volume) - taken, 0.006);
+            assert_eq!(done.faces().len(), b.faces().len() + 1);
+        }
+    }
+}
+
+#[test]
+fn pull_948_chamfers_of_two_widths_on_round_faces() {
+    for f in frames() {
+        let b = drilled(&f, 10.0, 5.0);
+        for (both, taken) in [([2.0, 1.5], 51.55), ([1.5, 2.0], 49.55)] {
+            is(pair(&b, &mouth(&b, &f, 5.0), both, Manner::default()), plain(mass(&b).volume) - taken, 0.006);
+        }
+        let half = made(common(&[&made(ball(&f, TEN)), &slab(&f, [-20.0, -20.0, 0.0], [20.0, 20.0, 20.0])]));
+        let flat = face(&half, &f, [0.0, 0.0, 0.0]);
+        let rim: Vec<(usize, usize)> = picked(&half, &f, &|p| p.z.abs() < 1e-9).into_iter().map(|e| (e, flat)).collect();
+        is(pair(&half, &rim, [3.0, 6.0], Manner::default()), plain(PI * 2000.0 / 3.0) - 561.02, 0.006);
+    }
+}
+
+#[test]
+fn pull_946_a_pin_a_hair_too_thick_for_its_hole() {
+    for f in frames() {
+        let plate = made(cut(&slab(&f, [-10.0, -10.0, 0.0], [10.0, 10.0, 8.0]), &[&post(&f, [0.0, 0.0], 2.0, [-1.0, 9.0])]));
+        for over in [1e-3, 1e-4, 1e-5] {
+            let r = Real::new(2.0 + over);
+            let (s, c) = Real::new(0.03).sin_cos();
+            let g = Frame { o: f.point(ZERO, ZERO, -TWO), x: f.x * c + f.y * s, y: f.y * c - f.x * s, z: f.z };
+            let pin = made(cylinder(&g, r, Real::new(12.0)));
+            let (a, b, ring) = (mass(&plate).volume, mass(&pin).volume, PI * (r * r - 4.0) * 8.0);
+            let held = is(common(&[&plate, &pin]), plain(ring), 1e-7);
+            is(cut(&plate, &[&pin]), plain(a - ring), 1e-6);
+            is(join(&[&plate, &pin]), plain(a + b - ring), 1e-6);
+            shut(&held, 0.01);
+        }
+    }
+}
+
+#[test]
+fn pull_946_every_edge_of_a_pyramid_rounded() {
+    let (a, b, h) = (Real::new(10.0), Real::new(6.0), Real::new(12.0));
+    let [p, q] = [a, b].map(|x| h.hypot(x));
+    let x = |z: Real| (h * a - p - a * z) / h;
+    let y = |z: Real| (h * b - q - b * z) / h;
+    let top = (h * b - q) / b;
+    let ridge = x(top);
+    let core = sum([ONE, top], &|z| x(z) * y(z) * 4.0);
+    let (x0, y0, high) = (x(ONE), y(ONE), top - 1.0);
+    let sides = (x0 * TWO + ridge * TWO) * high.hypot(y0) + y0 * TWO * high.hypot(x0 - ridge);
+    let skin = x0 * y0 * 4.0 + sides;
+    let slant = (x0 - ridge).hypot(y0).hypot(high);
+    let turn = |n: V3, m: V3| n.unit().dot(m.unit()).acos();
+    let [n, m, down] = [v3(h, 0.0, a), v3(0.0, h, b), v3(0.0, 0.0, -1.0)];
+    let bend = x0 * 4.0 * turn(m, down) + y0 * 4.0 * turn(n, down) + slant * 4.0 * turn(n, m) + ridge * 2.0 * turn(m, v3(0.0, -h, b));
+    let volume = core + skin + bend * HALF + PI * 4.0 / 3.0;
+    for f in frames() {
+        let body = made(pyramid(&on(&f, rectangle(v2(-a, -b), v2(a, b))), f.point(ZERO, ZERO, h)));
+        let all: Vec<usize> = (0..body.edges().len()).collect();
+        let done = is(round(&body, &all, 1.0), plain(volume), 1e-6);
+        covered(&done, plain(skin + bend + PI * 4.0), 1e-6);
+        assert_eq!(done.faces().len(), 20);
+    }
+}
+
+#[test]
+fn pull_946_a_loft_to_a_smaller_circle_aside() {
+    for f in frames() {
+        let low = on(&f, circle(v2(0.0, 0.0), TWO));
+        let high = on(&f.at(spot(&f, [6.4, 6.4, 4.0])), circle(v2(0.0, 0.0), Real::new(0.4)));
+        is(loft(&low, &high), plain(PI * 4.0 / 3.0 * 4.96), 1e-6);
+    }
+}
+
+#[test]
+fn pull_952_two_rounds_that_overlap_on_a_short_side() {
+    for f in frames() {
+        for (wide, r) in [(2.5, 2.0), (3.0, 2.0), (2.1, 2.0), (5.0, 3.0)] {
+            let b = slab(&f, [0.0, 0.0, 0.0], [20.0, wide, 5.0]);
+            let (w, q) = (Real::new(wide), Real::new(r));
+            let taken = sum([ZERO, ONE], &|t| {
+                let from = (q - w * HALF) / q;
+                let a = from.asin() + (PI * HALF - from.asin()) * t;
+                (q - q * a.cos()) * q * a.cos() * (PI * HALF - from.asin())
+            });
+            let want = plain((w * 20.0 - taken * 2.0) * 5.0);
+            for (first, last) in [(0.0, wide), (wide, 0.0)] {
+                let one = made(round(&b, &[edge(&b, &f, [20.0, first, 2.5])], r));
+                let e = edge(&one, &f, [20.0, last, 2.5]);
+                let two = is(round(&one, &[e], r), want, 1e-6);
+                assert_eq!(two.faces().len(), 7);
+            }
+        }
+    }
+}
+
