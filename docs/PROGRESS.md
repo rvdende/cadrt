@@ -6,7 +6,7 @@ State on 2026-12-25. [DESIGN.md](DESIGN.md) says what the parts are for.
 
 | Suite | Passed | Note |
 |---|---|---|
-| brep-bench (624 cases) | 592 | By the bench's own harness: none is wrong, 19 are refused, 9 run out of time, 2 are missing, and 2 are built without a settled number to hold them against. 8 of those refused ask for what cadrt does not offer yet, gears cut by hobs and mills carried along splines. The nine are tori that tumble, and bodies carried along a spline |
+| brep-bench (624 cases) | 592 | By the bench's own harness on commit 6c7a100: none is wrong, 19 are refused, 9 run out of time, 2 are missing, and 2 are built without a settled number to hold them against. 8 of those refused ask for what cadrt does not offer yet, gears cut by hobs and mills carried along splines. The nine are tori that tumble, and bodies carried along a spline. On this state each of the 592 has the same faces, and volume and area to 5e-10, and one of the refused, `swept/tumbling-torus-near-orthogonal`, is built |
 | brep-conformance 3.0.2 (5136 cases, without NIST's files) | 4957 | cadrt offers what 4969 of the cases call, and passes 99.8% of those. 1 fails, 2 run out of time, 9 are refused, none crash. [The run](results/conformance.txt) |
 
 ## Parts
@@ -37,7 +37,8 @@ the least of three first runs, with the STEP file written: 2.26 times as slow by
 2026-12-24 over 589 cases, had it 7.1 times as slow. What is left is mostly swept bodies (19 times), where concrete has a route of
 its own for each kind of tool and motion and cadrt has one for all, and free-form solids (10 times). For this race the adapter was
 built with `whole_program = True`, which is worth 3% and which the build files do not set yet. cadrt uses one thread. The race was
-run on commit 0c1ed40; 300 of its cases, timed again on this state, take 1.005 times as long.
+run on commit 0c1ed40. Timed the same way shortly before this commit, cadrt took 1.61 times concrete's time by the geometric mean:
+7.5 times for swept bodies, 5.6 for free-form solids and 4.4 for milled ones. The race itself has not been run again.
 
 ## The language
 
@@ -108,7 +109,7 @@ has been fixed and what is open.
 
 ## Checked
 
-Beside the two suites and each crate's own tests, on this state:
+Beside the two suites and each crate's own tests. The last is of this state, the others are of commit 6c7a100 and were not run again:
 
 - 7500 random pairs of boxes a hair apart, every boolean against its exact volume in rational arithmetic: none wrong, 7 refused.
 - 2400 random pairs of round, turned and free-form bodies a hair apart, against what the volumes of their booleans must add up to
@@ -118,6 +119,8 @@ Beside the two suites and each crate's own tests, on this state:
 
 ## Known faults
 
+- The least distance between two bodies that nearly coincide over a whole face is slow: 10 to 55 s for a shaft a hair off the axis of its
+  bore. Every pair of triangles is settled by itself before the bodies are asked whether they cross.
 - **Commit 2e94de1 gives wrong solids without a word** for many edits of faces beside rounded edges, and earlier commits, which were
   not tried again, probably do too. Neither suite has such a case. Eight families of parts (posts, slots, bent pipes, bosses, holes,
   capsules, blocks rounded all over) were pushed, moved and deleted in 424 ways whose results can be built another way: 46 came
