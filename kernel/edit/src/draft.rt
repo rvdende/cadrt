@@ -8,7 +8,7 @@ use crate::change::{change, Change};
 use brep::{known, Body, Made, Refusal};
 use geom::{Frame, V3};
 use make::room;
-use nurbs::{basis::{clamped, following}, fit_rows, QUINTIC};
+use nurbs::{basis::{clamped, gathered}, fit_rows, FITTED};
 use shape::Surface;
 
 pub fn draft(body: &Body, faces: &[usize], angle: Real, pull: V3, neutral: V3) -> Made<Body> {
@@ -115,6 +115,6 @@ fn wall(body: &Body, face: usize, side: Real, pull: V3, neutral: V3, tan: Real) 
         let lean = pull - out(d) * tan;
         over.iter().map(|&h| nurbs::lift(p + lean * (h * same), 1.0)).collect()
     };
-    let knots = following(&s.knots[1 - way], s.degree[1 - way], QUINTIC);
-    known(fit_rows(QUINTIC, knots, (1, &clamped(&over, 1, 1)), s.wraps(1 - way, tol.merge), tol, &|_| ZERO, &at)).map(Surface::spline)
+    let knots = gathered(s.range(1 - way), s.joints(1 - way, FITTED, tol.fit), &|a, b| a < b, FITTED);
+    known(fit_rows(FITTED, knots, (1, &clamped(&over, 1, 1)), s.wraps(1 - way, tol.merge), tol, &|_| ZERO, &at)).map(Surface::spline)
 }

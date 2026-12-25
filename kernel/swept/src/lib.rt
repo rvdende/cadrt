@@ -29,12 +29,10 @@ pub fn swept(body: &Body, way: &[Screw]) -> Made<Body> {
     let tol = brep::tol(&bounds, legs.iter().flat_map(|(x, _)| x.faces().iter()));
     let mut out = Walls::new(Parts::new(), tol);
     let search = meet::Search::new(tol);
+    out.legs(&legs, &body.moved(&place))?;
     let mut passes = Vec::new();
-    let mut last = None;
     for (b, m) in legs {
-        let (solid, start) = out.leg(&b, &m, last)?;
-        last = start;
-        passes.push(Pass { solid, way: Course::Screw(m) });
+        passes.push(Pass { solid: engine::Solid::new(&b, tol), way: Course::Screw(m) });
     }
     out.build(&|p, n, _| pass::sides(&passes, p, n, &search))
 }

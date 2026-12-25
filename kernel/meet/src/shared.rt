@@ -77,6 +77,10 @@ impl<'a> Shared<'a> {
         out
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
     pub fn amid(&self, x: V3, s: &Search) -> bool {
         let Some(sheet) = self.sheet() else { return false };
         let poles = sheet.poles_at(x, s.tol.merge);

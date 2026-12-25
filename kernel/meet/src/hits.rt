@@ -73,7 +73,7 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
             breaks.extend(b.breaks().into_iter().filter(|&x| x >= k.range[0] && x <= k.range[1]));
         }
         breaks.sort_by(|a, b| a.total_cmp(b));
-        if c.length(k.range[0], k.range[1]) > TWO * s.tol.merge {
+        if c.longer(k.range, TWO * s.tol.merge) {
             if let Field::Surface(on @ Surface::Spline(sheet), _) = to {
                 let [from, till] = k.range;
                 let inner = breaks.iter().copied().filter(|&t| t > from && t < till);
@@ -89,7 +89,7 @@ pub fn hits(c: &Curve, range: [Real; 2], to: &Field, within: &Bounds, s: &Search
             breaks.iter().rev().copied().find(|&x| x <= k.range[1])
         };
         match (lo, hi) {
-            (Some(a), Some(b)) if a < b && c.length(a, b) > TWO * s.tol.merge && !passes(c, to, &k, [a, b], (s.tol.merge, unsure)) => {
+            (Some(a), Some(b)) if a < b && c.longer([a, b], TWO * s.tol.merge) && !passes(c, to, &k, [a, b], (s.tol.merge, unsure)) => {
                 out.along.push([a, b]);
                 for (sign, t) in k.signs.into_iter().zip([a, b]) {
                     if sign != 0.0 {

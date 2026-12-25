@@ -83,6 +83,11 @@ is chosen so that the numbers it works with are no larger than the drawing needs
 and for centres a million diameters off. A shortcut is taken only if its curve lies on both surfaces to within what
 rounding explains.
 
+So are two more families. A plane that cuts a sheet made by a slide or a turn aslant, or through its axis, meets it in the sheet's own
+profile, slid or turned as it stands there (`conic.rt`, `moved`). And where one motion carries two surfaces along
+themselves, they meet in trails of that motion: lines or circles, through the places where their profiles in one plane cross
+(`section.rt`, `carried`). If the profiles touch or run together there, the pair goes the general way.
+
 **Everything else is traced**, from known places to known places. Known are the places where an edge of one face meets the
 other face, where edges meet, where surfaces touch, and the saddles at which lines cross. A line that closes inside both
 faces meets no edge. It turns back in each parameter of a surface, and is found there.
@@ -95,6 +100,8 @@ faces meets no edge. It turns back in each parameter of a surface, and is found 
   both surfaces, turns by less than a quarter, and passes no known place that is not also on it.
 - Where the surfaces lean by a small angle `θ`, a place on the line is known sideways only to rounding over `θ`. A line that
   comes abreast of a known place within that ends there.
+- Before any of this the distance from one surface over each cell of the other is written in Chebyshev polynomials, with a bound on what
+  they miss. Cells over which it keeps its sign hold no line, and a pair without other cells needs no search.
 - Lines drawn for one pair of faces are crossed with each other, and a point that cuts a line lies on every face that has the line
   there.
 
@@ -155,6 +162,10 @@ Most of a large solid is far from what an operation does to it. These are left o
 - **A known line is divided out.** Where two faces share a curve, their distance over one of them is nought along it. As a
   polynomial it is divided by that line, once where they cross and twice where they touch, and what is left tells whether they
   meet anywhere else.
+- **A face that a motion carries along itself sweeps nothing.** It is no wall of what the body passes through, and only its edges
+  count, for the faces beside it.
+- **A curve is fitted over knots foretold from what it is made of.** Where the curves and surfaces it follows are smooth to rounding,
+  a joint of theirs gets one knot, and elsewhere as many as their break there asks for (`nurbs/src/joints.rt`).
 - **What is found out about a shape is kept only if it depends on nothing but the shape.** The same question has the same answer
   to the last bit, whatever was asked before it.
 

@@ -2,11 +2,12 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, Real};
+use numeric::{plain, Elementary, Real, Tol};
 use geom::V3;
-use nurbs::basis::clamped;
-use nurbs::{H, QUINTIC};
+use nurbs::{basis::gathered, H, FITTED};
 use shape::Curve;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
 pub struct Across {
@@ -49,19 +50,12 @@ impl Across {
     }
 }
 
-pub fn knots(c: &Curve, range: [Real; 2], merge: Real) -> Vec<Real> {
-    let mut breaks = vec![range[0]];
-    let apart = |a: Real, b: Real| a < b && c.point(a).dist(c.point(b)) > merge;
-    if let Curve::Spline(s) = c {
-        for t in s.breaks().into_iter().filter(|&t| t < range[1]) {
-            if apart(breaks[breaks.len() - 1], t) {
-                breaks.push(t);
-            }
-        }
-    }
-    while breaks.len() > 1 && !apart(breaks[breaks.len() - 1], range[1]) {
-        breaks.pop();
-    }
-    breaks.push(range[1]);
-    clamped(&breaks, QUINTIC, 1)
+pub fn kept<T: Copy + Drop>(f: impl Fn(Real) -> T) -> impl Fn(Real) -> T {
+    let known: RefCell<BTreeMap<u64, T>> = RefCell::new(BTreeMap::new());
+    move |t: Real| *known.borrow_mut().entry(plain(t).to_bits()).or_insert_with(|| f(t))
+}
+
+pub fn knots(c: &Curve, range: [Real; 2], tol: Tol) -> Vec<Real> {
+    let inner = if let Curve::Spline(s) = c { s.joints(FITTED, tol.fit) } else { Vec::new() };
+    gathered(range, inner, &|a, b| c.point(a).dist(c.point(b)) > tol.merge, FITTED)
 }

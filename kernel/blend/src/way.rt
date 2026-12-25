@@ -116,7 +116,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         out.sort_by(|a, b| a.total_cmp(b));
         let mut last = p.range[0];
         out.retain(|&t| {
-            let apart = p.curve.length(last, t) > merge && p.curve.length(t, p.range[1]) > merge;
+            let apart = p.curve.longer([last, t], merge) && p.curve.longer([t, p.range[1]], merge);
             if apart {
                 last = t;
             }

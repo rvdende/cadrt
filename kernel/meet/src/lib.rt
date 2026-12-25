@@ -18,7 +18,7 @@ pub use field::Field;
 pub use hits::{hits, through, Hits};
 pub use graze::{contours, grazed, laid};
 pub use net::Tail;
-pub use section::{leaning, parted, sections, slips, Arc, Sections};
+pub use section::{leaning, parted, sections, slips, stays, Arc, Sections};
 pub use trace::{Contact, Pair};
 
 use geom::V3;

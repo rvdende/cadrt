@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::{ONE, Real, ZERO, real};
+use numeric::{Elementary, ONE, Real, ZERO, real};
 
 /// The highest degree that can be evaluated, the highest that exchange files are known to hold (25) and some more.
 pub const DEGREE: usize = 31;
@@ -117,12 +117,20 @@ pub fn greville(knots: &[Real], degree: usize) -> Vec<Real> {
     (0..n).map(mean).collect()
 }
 
-pub fn following(knots: &[Real], own: usize, degree: usize) -> Vec<Real> {
-    let all = breaks(knots, own);
-    let copies = |i: usize| {
-        if i == 0 || i + 1 == all.len() { degree + 1 } else { (degree + 1 + multiplicity(knots, all[i])).saturating_sub(own).max(1).min(degree) }
-    };
-    (0..all.len()).flat_map(|i| vec![all[i]; copies(i)]).collect()
+pub fn gathered([a, b]: [Real; 2], mut inner: Vec<(Real, usize)>, apart: &impl Fn(Real, Real) -> bool, degree: usize) -> Vec<Real> {
+    inner.retain(|x| x.0 > a && x.0 < b && apart(x.0, b));
+    inner.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut all = vec![(a, degree + 1)];
+    for (t, n) in inner {
+        let last = all.len() - 1;
+        if apart(all[last].0, t) {
+            all.push((t, n));
+        } else {
+            all[last].1 = all[last].1.max(n);
+        }
+    }
+    all.push((b, degree + 1));
+    all.into_iter().flat_map(|(t, n)| vec![t; n]).collect()
 }
 
 pub fn clamped(breaks: &[Real], degree: usize, inner: usize) -> Vec<Real> {

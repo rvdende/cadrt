@@ -7,7 +7,7 @@ use crate::net::{Net, Tail};
 use crate::trace::Pair;
 use crate::{flat, hits, levels, planes, Field, Search};
 use brep::{Path, Region, Side};
-use geom::{Bounds, Frame, Twist, V3};
+use geom::{Bounds, Frame, Twist, V2, V3};
 use numeric::tol::noise;
 use shape::{Curve, Surface, TURN};
 
@@ -25,21 +25,22 @@ pub struct Sections {
     pub lost: Vec<V3>,
 }
 
-fn on_rim(r: &Region, both: &[Path], merge: Real) -> Option<usize> {
-    let Surface::Spline(sheet) = &r.surface else { return None };
-    let rim = |p: &&Path| {
-        let q = sheet.invert(p.middle(), None);
-        let j = sheet.jet(q, 1);
-        let ends = |way: usize| sheet.range(way).map(|end| ([q.x, q.y][way] - end).abs() * [j.u, j.v][way].norm());
-        (0..2).any(|way| !sheet.wraps[way] && ends(way).iter().any(|&off| off <= merge))
-    };
-    Some(both.iter().filter(rim).count())
+pub fn grid_line(on: &Surface, p: &Path, merge: Real) -> Option<(usize, Real, Real)> {
+    let at = |k: Real| p.curve.point(lerp(p.range[0], p.range[1], k));
+    let middle = on.invert(at(HALF), None);
+    let others = [ZERO, HALF * HALF, ONE - HALF * HALF, ONE].map(|k| {
+        let q = on.invert(at(k), Some(middle));
+        (q, on.patch(q.x, q.y, 1))
+    });
+    let of = |q: V2, way: usize| if way == 0 { q.x } else { q.y };
+    (0..2).find_map(|way| {
+        let rates = others.map(|(_, j)| [j.u, j.v][way].norm());
+        let on = others.iter().zip(rates).all(|(o, rate)| (of(o.0, way) - of(middle, way)).abs() * rate <= merge);
+        Some((way, of(middle, way), merge / rates.into_iter().fold(ZERO, Real::max))).filter(|_| on)
+    })
 }
 
 pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, both: &[Path], s: &Search) -> Sections {
-    if on_rim(b, both, s.tol.merge) > on_rim(a, both, s.tol.merge) {
-        return sections(b, a, points, both, s);
-    }
     let within = overlap(&a.bounds().grow(s.tol.merge), &b.bounds().grow(s.tol.merge));
     let mut out = Sections::default();
     if within.is_empty() {
@@ -64,6 +65,11 @@ pub fn sections(a: &Region, b: &Region, points: &mut Vec<V3>, both: &[Path], s: 
         }
         return out;
     }
+    let rank = |r: &Region| {
+        let lines = both.iter().filter(|p| grid_line(&r.surface, p, s.tol.merge).is_some()).count();
+        lines + if matches!(r.surface, Surface::Spline(_)) { both.len() + 1 } else { 0 }
+    };
+    let (a, b) = if rank(b) > rank(a) { (b, a) } else { (a, b) };
     Net { a, b: Some(b), to: Field::of(&b.surface), within, both, onward: None }.traced(points, s)
 }
 
@@ -100,6 +106,22 @@ pub fn slips(a: &Region, way: &Twist, rate: Real, s: &Search) -> (Sections, Vec<
         return (out, cuts);
     }
     (Net { a, b: None, to: slip, within, both: &both, onward: None }.traced(points, s), cuts)
+}
+
+pub fn stays(on: &Surface, way: &Twist, room: &Bounds, least: Real) -> bool {
+    let nought = |w: V3| w.norm() <= least;
+    let square = |z: V3| nought(z.cross(way.spin) * room.diagonal());
+    let on_axis = |f: &Frame| f.o + f.z * (room.middle() - f.o).dot(f.z);
+    match on {
+        Surface::Plane(f) => square(f.z) && f.z.dot(way.at(room.middle())).abs() <= least,
+        Surface::Sphere { f, .. } => nought(way.at(f.o)),
+        Surface::Cylinder { f, .. } => square(f.z) && nought(way.at(on_axis(f)).cross(f.z)),
+        Surface::Cone { f, .. } | Surface::Torus { f, .. } => square(f.z) && nought(way.at(on_axis(f))),
+        Surface::Spline(s) => s.orbit().is_some_and(|o| {
+            let z = o.frame.z;
+            if o.slides() { nought(way.spin * room.diagonal()) && nought(way.at(room.middle()).cross(z)) } else { square(z) && nought(way.at(on_axis(&o.frame))) }
+        }),
+    }
 }
 
 fn silhouette(on: &Surface, way: &Twist, rate: Real, within: &Bounds, s: &Search) -> Option<Vec<Curve>> {
@@ -167,8 +189,61 @@ pub fn leaning(a: &Region, b: &Region, s: &Search) -> Option<(Curve, [Real; 2])>
     Some((line, [near - size, near + size]))
 }
 
+fn carried(a: &Surface, b: &Surface, within: &Bounds, s: &Search) -> Option<Vec<Curve>> {
+    let (o, b) = a.orbit().map(|o| (o, b)).or_else(|| b.orbit().map(|o| (o, a)))?;
+    let (slides, z) = (o.slides(), o.frame.z);
+    let f = if slides { Frame::on(within.middle(), z) } else { o.frame };
+    let (way, far) = if slides { (Twist { spin: V3::ZERO, go: z }, within.diagonal()) } else { (Twist { spin: z, go: f.o.cross(z) }, TURN) };
+    if !stays(b, &way, within, s.tol.fit / far) {
+        return None;
+    }
+    let mut profile = o.trace(&f, s.tol.fit)?;
+    let mut other = None;
+    if let Some(p) = b.orbit() {
+        let wall = p.trace(&f, s.tol.fit)?;
+        let (few, many) = if wall.breaks().len() < profile.breaks().len() { (wall, profile) } else { (profile, wall) };
+        (profile, other) = (few, Some((many.range(), Curve::spline(many))));
+    }
+    let flat = Surface::Plane(if slides { f } else { Frame::on(f.o, f.y) });
+    let to = other.as_ref().map_or_else(|| Field::of(b), |(range, c)| Field::wall(c, *range, &flat, s.tol.merge));
+    let (range, profile) = (profile.range(), Curve::spline(profile));
+    let look = |r: [Real; 2]| hits(&profile, r, &to, &profile.bounds(r[0], r[1]), s);
+    let mut found = vec![look(range)];
+    let mut ends: Vec<Real> = Vec::new();
+    if let (true, Some((r, c))) = (found[0].once.contains(&false), &other) {
+        for x in r.map(|t| c.point(t)) {
+            let t = profile.nearest(x, range[0], range[1]);
+            if profile.point(t).dist(x) <= s.tol.merge {
+                ends.push(t);
+            }
+        }
+        let mut cuts: Vec<Real> = range.into_iter().chain(ends.iter().copied()).collect();
+        cuts.sort_by(|a, b| a.total_cmp(b));
+        found = cuts.windows(2).filter(|w| w[0] < w[1]).map(|w| look([w[0], w[1]])).collect();
+    }
+    let here = |t: Real, u: Real| s.same(profile.point(t), profile.point(u));
+    let stops = |t: Real| ends.iter().any(|&u| here(t, u)) && found.iter().flat_map(|h| h.along.iter().flatten()).any(|&u| here(t, u));
+    let met: Vec<(Real, bool)> = found.iter().flat_map(|h| h.at.iter().copied().zip(h.once.iter().copied())).filter(|x| !stops(x.0)).collect();
+    if met.iter().any(|x| !x.1) {
+        return None;
+    }
+    let trail = |t: Real| {
+        let p = profile.point(t);
+        let x = f.local(p);
+        if slides {
+            Some(Curve::Line { o: p, d: z })
+        } else {
+            Some(Curve::Circle { f: f.at(f.o + z * x.z), r: x.x.hypot(x.y) }).filter(|_| x.x.hypot(x.y) > s.tol.merge)
+        }
+    };
+    Some(met.into_iter().filter_map(|x| trail(x.0)).collect())
+}
+
 fn flat_pair(a: &Region, b: &Region, within: &Bounds, points: &[V3], s: &Search) -> Option<Vec<Curve>> {
     let (at, size) = (within.middle(), within.diagonal());
+    if let Some(curves) = carried(&a.surface, &b.surface, within, s) {
+        return Some(curves);
+    }
     let held = |f: &Frame, o: &Surface| {
         let fine = noise(o.reach(within).max(within.far(f.o)));
         let on = points.iter().filter(|p| (**p - f.o).dot(f.z).abs() <= fine && o.off(**p, None) <= fine);
@@ -272,7 +347,7 @@ pub fn cut(c: &Curve, a: &Region, b: Option<&Region>, points: &mut Vec<V3>, s: &
             points.push(x);
         }
     }
-    let round = c.period().is_some();
+    let turn = c.turn(s.tol.merge);
     for (i, &p) in points.iter().enumerate() {
         let t = c.nearest_whole(p);
         if c.point(t).dist(p) <= s.tol.merge {
@@ -280,14 +355,15 @@ pub fn cut(c: &Curve, a: &Region, b: Option<&Region>, points: &mut Vec<V3>, s: &
         }
     }
     on.sort_by(|a, b| a.0.total_cmp(&b.0));
-    if round {
+    if let Some(turn) = turn {
         match on.first() {
-            Some(&(t, i)) => on.push((t + TURN, i)),
+            Some(&(t, i)) => on.push((t + turn, i)),
             None => {
-                let x = c.point(0.0);
-                if spans(a, b, [x, x], c, [ZERO, TURN], s) {
+                let start = c.range().map_or(ZERO, |r| r[0]);
+                let (x, range) = (c.point(start), [start, start + turn]);
+                if spans(a, b, [x, x], c, range, s) {
                     points.push(x);
-                    out.push(Arc { line, curve: c.clone(), range: [ZERO, TURN], ends: [points.len() - 1; 2] });
+                    out.push(Arc { line, curve: c.clone(), range, ends: [points.len() - 1; 2] });
                 }
                 return;
             }
@@ -295,11 +371,9 @@ pub fn cut(c: &Curve, a: &Region, b: Option<&Region>, points: &mut Vec<V3>, s: &
     }
     for w in on.windows(2) {
         let ([t, u], [i, j]) = ([w[0].0, w[1].0], [w[0].1, w[1].1]);
-        if c.length(t, u) <= s.tol.merge {
-            continue;
-        }
-        if spans(a, b, [points[i], points[j]], c, [t, u], s) {
-            out.push(Arc { line, curve: c.clone(), range: [t, u], ends: [i, j] });
+        let curve = c.around([t, u]);
+        if curve.longer([t, u], s.tol.merge) && spans(a, b, [points[i], points[j]], &curve, [t, u], s) {
+            out.push(Arc { line, curve, range: [t, u], ends: [i, j] });
         }
     }
 }

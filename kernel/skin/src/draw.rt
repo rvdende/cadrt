@@ -2,15 +2,14 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, ZERO, real};
+use numeric::{negligible, Elementary, HALF, INFINITY, ONE, PI, Real, ZERO, real};
 use crate::Near;
 use brep::{known, Made, Parts, Use};
 use engine::Candidates;
 use geom::{v3, Affine, Frame, V3};
 use make::cover;
 use meet::{hits, Field, Search};
-use nurbs::basis::{clamped, multiplicity};
-use nurbs::{H, QUINTIC};
+use nurbs::{basis::{clamped, gathered}, BCurve, H, FITTED};
 use shape::{Curve, Surface, TURN};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -186,7 +185,7 @@ pub fn rail(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &impl F
             return Ok(Some(Curve::Circle { f: f.at(f.point(0.0, 0.0, ring.z)), r: ring.x }));
         }
     }
-    known(nurbs::fit_values(QUINTIC, knots(), ring, near.tol, &|t| near.loose(c, t), &|t| nurbs::lift(at(t), 1.0))).map(|c| Some(Curve::spline(c)))
+    known(nurbs::fit_values(FITTED, knots(), ring, near.tol, &|t| near.loose(c, t), &|t| nurbs::lift(at(t), 1.0))).map(|c| Some(Curve::spline(c)))
 }
 
 pub fn arc(o: V3, [x, y]: [V3; 2], sweep: Real) -> Vec<H> {
@@ -204,17 +203,21 @@ pub fn arc_knots() -> Vec<Real> {
 }
 
 pub fn between(near: &Near, curves: [&Curve; 2], range: [Real; 2]) -> Made<Surface> {
-    let paced = |c: &Curve, other: &Curve| -> Made<Curve> { Ok(match (c, other) {
-        (Curve::Circle { .. } | Curve::Ellipse { .. }, Curve::Spline(o)) => {
-            let o = o.between(range[0], range[1]);
-            let ring = c.point(range[0]).dist(c.point(range[1])) <= near.tol.merge;
-            Curve::spline(known(nurbs::fit_values(o.degree, o.knots, ring, near.tol, &|t| near.loose(c, t), &|t| nurbs::lift(c.point(t), 1.0)))?)
+    let both = curves.map(|c| c.to_spline(range[0], range[1]));
+    let [x, y] = both.each_ref().map(|c| c.points.iter().map(|h| h[3] / c.points[0][3]).chain(c.knots.iter().map(|k| (k - range[0]) / (range[1] - range[0]))).collect::<Vec<Real>>());
+    let even = both.iter().all(|c| c.is_polynomial());
+    let alike = both[0].degree == both[1].degree && x.len() == y.len() && x.iter().zip(&y).all(|(a, b)| negligible(a - b, 1.0));
+    let inner = || both.iter().filter(|c| c.is_polynomial()).flat_map(|c| c.joints(FITTED, near.tol.fit)).collect::<Vec<(Real, usize)>>();
+    let paced = |c: &Curve, own: &BCurve| -> Made<Curve> {
+        if even || alike || own.is_polynomial() {
+            return Ok(c.clone());
         }
-        _ => c.clone(),
-    }) };
+        let ring = c.point(range[0]).dist(c.point(range[1])) <= near.tol.merge;
+        let knots = gathered(range, inner(), &|a, b| a < b, FITTED);
+        known(nurbs::fit_values(FITTED, knots, ring, near.tol, &|t| near.loose(c, t), &|t| nurbs::lift(c.point(t), 1.0))).map(Curve::spline)
+    };
     let path = |curve: Curve| brep::Path { curve, range, along: true };
-    let [a, b] = curves;
-    Ok(make::between(&path(paced(a, b)?), &path(paced(b, a)?), near.tol.merge))
+    Ok(make::between(&path(paced(curves[0], &both[0])?), &path(paced(curves[1], &both[1])?), near.tol.merge))
 }
 
 impl<'a, 'b> Side<'a, 'b> {
@@ -243,42 +246,23 @@ impl<'a, 'b> Side<'a, 'b> {
     fn knots(&self, e: usize, faces: &[usize]) -> Vec<Real> {
         let edge = &self.near.parts.edges[e];
         let [a, b] = edge.range;
-        let least = |m: usize, own: usize| (QUINTIC + 1 + m).saturating_sub(own).max(1).min(QUINTIC);
-        let mut inner: Vec<(Real, usize)> = Vec::new();
-        if let Curve::Spline(c) = &edge.curve {
-            inner.extend(c.breaks().into_iter().map(|t| (t, least(multiplicity(&c.knots, t), c.degree))));
-        }
-        let search = Search::new(self.near.tol);
+        let tol = self.near.tol;
+        let mut inner = if let Curve::Spline(c) = &edge.curve { c.joints(FITTED, tol.fit) } else { Vec::new() };
+        let search = Search::new(tol);
         for &f in faces {
             let s = &self.near.parts.faces[f].surface;
             let Surface::Spline(sheet) = s else { continue };
             for way in 0..2 {
-                let all = sheet.s.breaks(way);
-                for &x in &all[1..all.len() - 1] {
+                for (x, copies) in sheet.s.joints(way, FITTED, tol.fit) {
                     let iso = Curve::spline(sheet.s.iso(1 - way, x));
-                    let wall = Field::wall(&iso, sheet.range(1 - way), s, self.near.tol.merge);
-                    let copies = least(multiplicity(&sheet.s.knots[way], x), sheet.s.degree[way]);
-                    let found = hits(&edge.curve, edge.range, &wall, &self.near.bounds.grow(self.near.tol.merge), &search);
+                    let wall = Field::wall(&iso, sheet.range(1 - way), s, tol.merge);
+                    let found = hits(&edge.curve, edge.range, &wall, &self.near.bounds.grow(tol.merge), &search);
                     inner.extend(found.at.into_iter().map(|t| (t, copies)));
                 }
             }
         }
-        inner.retain(|x| x.0 > a && x.0 < b);
-        inner.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let mut out = vec![a; QUINTIC + 1];
-        let apart = self.near.tol.merge / self.near.bounds.diagonal() * (b - a);
-        let mut last = (a, QUINTIC);
-        for (t, n) in inner {
-            if t - last.0 > apart && b - t > apart {
-                out.extend(vec![t; n]);
-                last = (t, n);
-            } else if n > last.1 {
-                out.extend(vec![last.0; n - last.1]);
-                last.1 = n;
-            }
-        }
-        out.extend(vec![b; QUINTIC + 1]);
-        out
+        let apart = tol.merge / self.near.bounds.diagonal() * (b - a);
+        gathered([a, b], inner, &|s, t| t - s > apart, FITTED)
     }
 
     fn ring(&self, e: usize) -> bool {
@@ -438,7 +422,7 @@ impl<'a, 'b> Side<'a, 'b> {
                     arc(p, [x, y].map(|d| d * far), sweep(t))
                 };
                 let knots = self.knots(e, &[a.0, b.0]);
-                (Surface::spline(known(nurbs::fit_rows(QUINTIC, knots, (2, &arc_knots()), self.ring(e), near.tol, &|t| near.loose(c, t), &row))?), true)
+                (Surface::spline(known(nurbs::fit_rows(FITTED, knots, (2, &arc_knots()), self.ring(e), near.tol, &|t| near.loose(c, t), &row))?), true)
             }
         };
         let (Some(r), Some(s), true) = (rails[0], rails[1], clear) else {

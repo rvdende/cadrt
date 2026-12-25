@@ -6,10 +6,11 @@ use crate::real::{Elementary, EPSILON, HALF, INFINITY, ONE, PI, Real, TWO, ZERO,
 use crate::tol::{ORDER, PART};
 use crate::{roots, solve};
 use std::array::from_fn;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 const DEGREE: usize = ORDER;
 const N: usize = DEGREE + 1;
+const STEEP: Real = Real::new((2 * N * N) as f64);
 
 struct Rule {
     nodes: [Real; N],
@@ -18,6 +19,36 @@ struct Rule {
 }
 
 static RULE: LazyLock<Rule> = LazyLock::new(Rule::new);
+
+#[derive(Drop)]
+struct Table {
+    nodes: Vec<Real>,
+    bernstein: Vec<Vec<Real>>,
+}
+
+static TABLES: LazyLock<Vec<OnceLock<Table>>> = LazyLock::new(|| (0..N).map(|_| OnceLock::new()).collect());
+
+fn table(degree: usize) -> &'static Table {
+    TABLES[degree].get_or_init(|| {
+        let nodes: Vec<Real> = (0..degree + 1).map(|i| if degree == 0 { HALF } else { HALF - HALF * (PI * real(i) / real(degree)).cos() }).collect();
+        let bernstein = dual(&nodes);
+        Table { nodes, bernstein }
+    })
+}
+
+fn dual(nodes: &[Real]) -> Vec<Vec<Real>> {
+    let n = nodes.len();
+    let mut a = Vec::with_capacity(n * n);
+    for &x in nodes {
+        let mut c = ONE;
+        for j in 0..n {
+            a.push(c * x.powi(j as i32) * (ONE - x).powi((n - 1 - j) as i32));
+            c = c * real(n - 1 - j) / real(j + 1);
+        }
+    }
+    let unit = |i: usize| (0..n).map(|j| if i == j { ONE } else { ZERO }).collect::<Vec<Real>>();
+    (0..n).map(|i| solve::dense(a.clone(), unit(i), n).unwrap_or_default()).collect()
+}
 
 #[derive(Clone, Copy)]
 pub struct Piece<const M: usize> {
@@ -53,20 +84,8 @@ impl Rule {
         let angle = |i: usize| PI * (real(i) + 0.5) / real(N);
         let nodes = from_fn(|i| HALF - HALF * angle(i).cos());
         let mut bernstein = [[ZERO; N]; N];
-        for i in 0..N {
-            let mut a = Vec::with_capacity(N * N);
-            for &x in &nodes {
-                let mut c = ONE;
-                for j in 0..N {
-                    a.push(c * x.powi(j as i32) * (ONE - x).powi((DEGREE - j) as i32));
-                    c = c * real(DEGREE - j) / real(j + 1);
-                }
-            }
-            let mut b = vec![ZERO; N];
-            b[i] = ONE;
-            if let Some(x) = solve::dense(a, b, N) {
-                bernstein[i].copy_from_slice(&x);
-            }
+        for (to, from) in bernstein.iter_mut().zip(dual(&nodes)) {
+            to.copy_from_slice(&from);
         }
         let row = |k: usize| from_fn(|i| TWO / real(N) * (real(k) * angle(i)).cos());
         Rule { nodes, bernstein, tail: [row(DEGREE - 1), row(DEGREE)] }
@@ -465,12 +484,58 @@ impl Cell {
         &self.c[i][..self.m]
     }
 
+    fn side(&self, way: usize, end: usize) -> Vec<Real> {
+        if way == 0 { self.row(end * (self.n - 1)).to_vec() } else { (0..self.n).map(|i| self.c[i][end * (self.m - 1)]).collect() }
+    }
+
     fn all(&self, f: impl Fn(Real) -> bool) -> bool {
         (0..self.n).all(|i| self.row(i).iter().all(|&x| f(x)))
     }
 
     fn clear(&self, tol: Real) -> bool {
         self.all(|x| x > tol) || self.all(|x| x < -tol)
+    }
+
+    fn sign(&self, tol: Real) -> Option<Real> {
+        if self.all(|x| x > tol) { Some(ONE) } else if self.all(|x| x < -tol) { Some(-ONE) } else { None }
+    }
+
+    fn told(&self, loose: Real, skip: &impl Fn(Rect) -> bool, counts: &impl Fn([Real; 2]) -> bool) -> Option<Real> {
+        let least = [self.u, self.v].map(|x| (x[1] - x[0]) * PART);
+        let (mut todo, mut looked, mut sign) = (vec![(*self, false)], 0, ZERO);
+        while let Some((c, turned)) = todo.pop() {
+            if looked > 0 && skip(if turned { [c.v, c.u] } else { [c.u, c.v] }) {
+                continue;
+            }
+            let here = match [c.all(|x| x >= -loose), c.all(|x| x <= loose)] {
+                [true, true] => continue,
+                [true, false] => ONE,
+                [false, true] => -ONE,
+                [false, false] => {
+                    looked += 1;
+                    let own = |q: [Real; 2]| counts(if turned { [q[1], q[0]] } else { q });
+                    if looked > N * N || c.u[1] - c.u[0] <= least[usize::from(turned)] || c.crossed(loose, &own) {
+                        return None;
+                    }
+                    todo.extend(c.halves().map(|h| (h.swapped(), !turned)));
+                    continue;
+                }
+            };
+            if sign * here < 0.0 {
+                return None;
+            }
+            sign = here;
+        }
+        Some(sign)
+    }
+
+    fn crossed(&self, loose: Real, counts: &impl Fn([Real; 2]) -> bool) -> bool {
+        let [first, last] = [self.row(0), self.row(self.n - 1)];
+        let corners = [(first[0], ZERO, ZERO), (first[self.m - 1], ZERO, ONE), (last[0], ONE, ZERO), (last[self.m - 1], ONE, ONE)];
+        corners.iter().any(|&(x, i, j)| corners.iter().any(|&(y, k, l)| {
+            let t = x / (x - y);
+            x > loose && y < -loose && counts([lerp(self.u[0], self.u[1], lerp(i, k, t)), lerp(self.v[0], self.v[1], lerp(j, l, t))])
+        }))
     }
 
     fn without_line(&self, tol: Real) -> Option<(Real, Cell)> {
@@ -536,77 +601,233 @@ impl Cell {
 }
 
 pub type Rect = [[Real; 2]; 2];
+pub type Sides = [[bool; 2]; 2];
 
-pub fn turns(rects: &[Rect], tol: Real, fit: Real, skip: &impl Fn(Rect) -> bool, f: &impl Fn(Real, Real) -> Seen) -> Vec<[Real; 2]> {
-    let rule = &*RULE;
-    let mut out = Vec::new();
-    for r in rects {
-        let size = [r[0][1] - r[0][0], r[1][1] - r[1][0]];
-        let mut todo = vec![(*r, [None, None])];
-        while let Some(([u, v], before)) = todo.pop() {
-            if skip([u, v]) {
-                continue;
-            }
-            let seen = rule.nodes.map(|s| {
-                let x = lerp(u[0], u[1], s);
-                rule.nodes.map(|t| f(x, lerp(v[0], v[1], t)))
-            });
-            let rows = from_fn::<[Real; N], N, _>(|i| from_fn(|j| seen[i][j].value));
-            let along = rows.iter().map(|r| rule.missed(r)).fold(ZERO, worse);
-            let across = (0..N).map(|j| rule.missed(&rows.map(|r| r[j]))).fold(ZERO, worse);
-            let over = |near: bool| if near { ZERO } else { INFINITY };
-            let along = along.max(over(seen.iter().all(|r| r.windows(2).all(|w| next_to(&w[0], &w[1])))));
-            let across = across.max(over(seen.windows(2).all(|w| w[0].iter().zip(&w[1]).all(|(a, b)| next_to(a, b)))));
-            let small = u[1] - u[0] <= size[0] * PART && v[1] - v[0] <= size[1] * PART;
-            let missed = along + across;
-            let done = missed <= fit || small;
-            if (done || missed.is_finite()) && rows.iter().flatten().all(|x| x.is_finite()) {
-                let half = rows.map(|r| rule.coefficients(&r));
-                let mut c = [[ZERO; N]; N];
-                for j in 0..N {
-                    let line = rule.coefficients(&half.map(|r| r[j]));
-                    for i in 0..N {
-                        c[i][j] = line[i];
-                    }
-                }
-                let whole = Cell { u, v, n: N, m: N, c };
-                if done {
-                    folds(whole, tol, fit, &mut out);
-                } else if whole.clear(tol + missed) {
-                    continue;
-                }
-            }
-            if done {
-                continue;
-            }
-            let wide = [0, 1].map(|k: usize| [u, v][k][1] - [u, v][k][0] > size[k] * PART);
-            // Halving takes at least half of what is missed at a corner. It takes nothing from a jump, and the other way then has
-            // its turn, until the cell is small enough to tell that the curve is not there.
-            let stays = |miss: Real, was: Option<Real>| was.is_some_and(|w| !(miss.is_finite() && miss <= w * HALF));
-            let stuck = [stays(across, before[0]), stays(along, before[1])];
-            let first = if across == along || stuck[0] && stuck[1] {
-                (u[1] - u[0]) * size[1] >= (v[1] - v[0]) * size[0]
-            } else if stuck[0] || stuck[1] {
-                stuck[1]
-            } else {
-                across > along
-            };
-            if wide[0] && (first || !wide[1]) {
-                let mid = HALF * (u[0] + u[1]);
-                todo.push(([[u[0], mid], v], [Some(across), None]));
-                todo.push(([[mid, u[1]], v], [Some(across), None]));
-            } else {
-                let mid = HALF * (v[0] + v[1]);
-                todo.push(([u, [v[0], mid]], [None, Some(along)]));
-                todo.push(([u, [mid, v[1]]], [None, Some(along)]));
-            }
-        }
-    }
-    out
+struct Grid {
+    at: Rect,
+    values: [[Real; N]; N],
+    exact: Option<Cell>,
 }
 
-fn worse(a: Real, b: Real) -> Real {
-    if b.is_nan() { INFINITY } else { a.max(b) }
+impl Grid {
+    fn exact(at: Rect, [p, q]: [usize; 2], f: &impl Fn(Real, Real) -> Seen) -> Grid {
+        let (a, b) = (table(p), table(q));
+        let mut half = [[ZERO; N]; N];
+        for (row, &s) in half.iter_mut().zip(&a.nodes) {
+            let u = lerp(at[0][0], at[0][1], s);
+            for (&t, line) in b.nodes.iter().zip(&b.bernstein) {
+                let x = f(u, lerp(at[1][0], at[1][1], t)).value;
+                for (sum, &w) in row.iter_mut().zip(line) {
+                    *sum += w * x;
+                }
+            }
+        }
+        let mut c = [[ZERO; N]; N];
+        for (row, line) in half.iter().zip(&a.bernstein) {
+            for (to, &w) in c.iter_mut().zip(line) {
+                for (sum, &x) in to[..q + 1].iter_mut().zip(row) {
+                    *sum += w * x;
+                }
+            }
+        }
+        Grid { at, values: [[ZERO; N]; N], exact: Some(Cell { u: at[0], v: at[1], n: p + 1, m: q + 1, c }) }
+    }
+
+    fn new(at: Rect, whole: bool, f: &impl Fn(Real, Real) -> Seen) -> Option<Grid> {
+        let seen = RULE.nodes.map(|s| {
+            let u = lerp(at[0][0], at[0][1], s);
+            RULE.nodes.map(|t| f(u, lerp(at[1][0], at[1][1], t)))
+        });
+        let steady = || {
+            let across = seen.windows(2).all(|w| w[0].iter().zip(&w[1]).all(|(a, b)| next_to(a, b)));
+            across && seen.iter().all(|r| r.windows(2).all(|w| next_to(&w[0], &w[1])))
+        };
+        let values = seen.map(|r| r.map(|x| x.value));
+        let good = values.iter().flatten().all(|x| x.is_finite()) && (!whole || steady());
+        if good { Some(Grid { at, values, exact: None }) } else { None }
+    }
+
+    fn over(&self, noughts: [[i32; 2]; 2]) -> (Cell, [Real; 2]) {
+        if let Some(mut c) = self.exact {
+            for way in noughts.into_iter().rev() {
+                for (r, times) in [ZERO, ONE].into_iter().zip(way) {
+                    for _ in 0..times {
+                        c = c.over_line(r);
+                    }
+                }
+                c = c.swapped();
+            }
+            return (c, [ZERO; 2]);
+        }
+        let rule = &*RULE;
+        let share = noughts.map(|[a, b]| rule.nodes.map(|t| t.powi(a) * (ONE - t).powi(b)));
+        let rows = from_fn::<[Real; N], N, _>(|i| from_fn(|j| self.values[i][j] / (share[0][i] * share[1][j])));
+        let along = rows.iter().map(|r| rule.missed(r)).fold(ZERO, Real::max);
+        let across = (0..N).map(|j| rule.missed(&rows.map(|r| r[j]))).fold(ZERO, Real::max);
+        let half = rows.map(|r| rule.coefficients(&r));
+        let mut c = [[ZERO; N]; N];
+        for j in 0..N {
+            let line = rule.coefficients(&half.map(|r| r[j]));
+            for i in 0..N {
+                c[i][j] = line[i];
+            }
+        }
+        (Cell { u: self.at[0], v: self.at[1], n: N, m: N, c }, [across, along])
+    }
+}
+
+#[derive(Drop)]
+pub struct Relief<'a> {
+    rects: &'a [(Rect, Sides)],
+    degree: Option<[usize; 2]>,
+    tol: Real,
+    fit: Real,
+    seen: Vec<(usize, Grid)>,
+    todo: Vec<(usize, Rect)>,
+    blind: bool,
+    pub signs: Option<Vec<Real>>,
+}
+
+impl<'a> Relief<'a> {
+    pub fn new(rects: &'a [(Rect, Sides)], degree: Option<[usize; 2]>, [tol, fit]: [Real; 2], skip: &impl Fn(Rect) -> bool, counts: &impl Fn([Real; 2]) -> bool, f: &impl Fn(Real, Real) -> Seen) -> Relief<'a> {
+        let todo = rects.iter().map(|r| r.0).enumerate().rev().collect();
+        let mut out = Relief { rects, degree, tol, fit, seen: Vec::new(), todo, blind: false, signs: None };
+        let mut signs = vec![ZERO; rects.len()];
+        while let Some((i, grid)) = out.fresh(skip, f) {
+            let wide = out.wide(i, grid.at);
+            let (c, missed) = grid.over([[0; 2]; 2]);
+            let off = (missed[0] + missed[1]) * real(N);
+            let fine = missed[0] + missed[1] <= fit;
+            let told = if fine { c.told(tol + off, skip, counts) } else { c.sign(tol + off) };
+            if let Some(sign) = told {
+                if fine && !c.clear(tol + off) {
+                    out.seen.push((i, grid));
+                }
+                if sign * signs[i] < 0.0 {
+                    return out;
+                }
+                if sign != 0.0 {
+                    signs[i] = sign;
+                }
+            } else if fine || wide == [false; 2] || c.crossed(tol + off, counts) {
+                out.seen.push((i, grid));
+                return out;
+            } else {
+                out.part(i, &c, wide, missed, tol + off, INFINITY);
+            }
+        }
+        out.signs = Some(signs).filter(|_| !out.blind);
+        out
+    }
+
+    pub fn turns(mut self, skip: &impl Fn(Rect) -> bool, f: &impl Fn(Real, Real) -> Seen) -> Vec<[Real; 2]> {
+        let (tol, fit) = (self.tol, self.fit);
+        let mut out = Vec::new();
+        while let Some((i, grid)) = self.seen.pop().or_else(|| self.fresh(skip, f)) {
+            let ((r, known), at) = (self.rects[i], grid.at);
+            let wide = self.wide(i, at);
+            let plain = grid.over([[0; 2]; 2]);
+            let (mut best, mut noughts, mut loose) = (plain, [[0; 2]; 2], tol);
+            for _ in 0..2 {
+                let (c, missed) = best;
+                let next = [0, 1].map(|k: usize| [0, 1].map(|end: usize| {
+                    let on = known[k][end] && at[k][end] == r[k][end];
+                    noughts[k][end] + i32::from(on && c.side(k, end).iter().all(|x| x.abs() <= loose + missed[0] + missed[1]))
+                }));
+                if next == noughts {
+                    break;
+                }
+                noughts = next;
+                best = grid.over(noughts);
+                loose *= STEEP;
+            }
+            let fine = |missed: [Real; 2]| wide == [false; 2] || missed[0] + missed[1] <= fit;
+            let (c, missed) = best;
+            if fine(missed) {
+                folds(c, tol, fit, &mut out);
+                continue;
+            }
+            let from = self.todo.len();
+            self.part(i, &c, wide, missed, tol + missed[0] + missed[1], ONE);
+            if self.todo.len() > from && fine(plain.1) {
+                self.todo.truncate(from);
+                folds(plain.0, tol, fit, &mut out);
+            }
+        }
+        out
+    }
+
+    fn fresh(&mut self, skip: &impl Fn(Rect) -> bool, f: &impl Fn(Real, Real) -> Seen) -> Option<(usize, Grid)> {
+        while let Some((i, at)) = self.todo.pop() {
+            if skip(at) {
+                continue;
+            }
+            if let Some(degree) = self.degree {
+                return Some((i, Grid::exact(at, degree, f)));
+            }
+            let wide = self.wide(i, at);
+            let whole = wide != [false; 2];
+            if let Some(grid) = Grid::new(at, whole, f) {
+                return Some((i, grid));
+            }
+            self.blind = self.blind || !whole;
+            if whole {
+                self.quarter(i, at, wide);
+            }
+        }
+        None
+    }
+
+    fn wide(&self, i: usize, at: Rect) -> [bool; 2] {
+        let r = self.rects[i].0;
+        [0, 1].map(|k: usize| at[k][1] - at[k][0] > (r[k][1] - r[k][0]) * PART)
+    }
+
+    fn quarter(&mut self, i: usize, at: Rect, wide: [bool; 2]) {
+        let [us, vs] = [0, 1].map(|k: usize| {
+            let [a, b] = at[k];
+            if wide[k] { vec![[a, HALF * (a + b)], [HALF * (a + b), b]] } else { vec![[a, b]] }
+        });
+        for p in us {
+            self.todo.extend(vs.iter().map(|&q| (i, [p, q])));
+        }
+    }
+
+    fn part(&mut self, i: usize, c: &Cell, wide: [bool; 2], missed: [Real; 2], loose: Real, steep: Real) {
+        let need = [0, 1].map(|k: usize| if wide[k] { halvings(missed[k], self.fit).max(usize::from(!wide[1 - k])) } else { 0 });
+        let mut parts = Vec::new();
+        unsure(*c, need, loose, steep, &mut parts);
+        self.todo.extend(parts.into_iter().map(|r| (i, r)));
+    }
+}
+
+fn halvings(missed: Real, fit: Real) -> usize {
+    let mut n = 0;
+    let mut left = missed;
+    while left > HALF * fit {
+        left *= HALF.powi(N as i32);
+        n += 1;
+    }
+    n
+}
+
+fn unsure(whole: Cell, need: [usize; 2], loose: Real, steep: Real, out: &mut Vec<Rect>) {
+    let first = need;
+    let mut todo = vec![(whole, need, loose * STEEP * steep)];
+    while let Some((c, need, steep)) = todo.pop() {
+        let slope = c.slope();
+        if c.clear(loose) || slope.clear(steep) {
+            continue;
+        }
+        let blind = need != first && c.all(|x| x.abs() <= loose) && slope.all(|x| x.abs() <= steep);
+        if blind || need == [0; 2] {
+            out.push([c.u, c.v]);
+        } else if need[0] >= need[1] {
+            todo.extend(c.halves().map(|h| (h, [need[0] - 1, need[1]], steep * HALF)));
+        } else {
+            todo.extend(c.swapped().halves().map(|h| (h.swapped(), [need[0], need[1] - 1], steep)));
+        }
+    }
 }
 
 fn folds(whole: Cell, tol: Real, fit: Real, out: &mut Vec<[Real; 2]>) {
@@ -701,6 +922,10 @@ fn valley(c: &Cell, slope: &Cell, tol: Real, fit: Real, out: &mut Vec<[Real; 2]>
 mod tests {
     use super::*;
 
+    fn found(rects: &[(Rect, Sides)], f: &impl Fn(Real, Real) -> Seen) -> Vec<[Real; 2]> {
+        Relief::new(rects, None, [1e-10, 1e-11].map(Real::new), &|_| false, &|_| true, f).turns(&|_| false, f)
+    }
+
     #[test]
     fn bounds_hold_between_samples() {
         let inf = INFINITY;
@@ -751,7 +976,7 @@ mod tests {
 
     #[test]
     fn lines_that_cross() {
-        let on = |f: &dyn Fn(Real, Real) -> Real| turns(&[[[-2.0, 2.1], [-2.0, 2.3]]], 1e-10, 1e-11, &|_| false, &|u, v| smooth(f(u, v)));
+        let on = |f: &dyn Fn(Real, Real) -> Real| found(&[([[-2.0, 2.1], [-2.0, 2.3]], [[false; 2]; 2])], &|u, v| smooth(f(u, v)));
         for f in [(|u: Real, v: Real| u * v) as fn(Real, Real) -> Real, |u, v| (v - 1.3) * (u * u + v * v - 2.5)] {
             let got = on(&f);
             assert!(got.len() < 8, "{got:?}");
@@ -763,7 +988,7 @@ mod tests {
 
     #[test]
     fn loops_and_nodes() {
-        let on = |f: &dyn Fn(Real, Real) -> Real| turns(&[[[-2.0, 2.1], [-2.0, 2.3]]], 1e-10, 1e-11, &|_| false, &|u, v| smooth(f(u, v)));
+        let on = |f: &dyn Fn(Real, Real) -> Real| found(&[([[-2.0, 2.1], [-2.0, 2.3]], [[false; 2]; 2])], &|u, v| smooth(f(u, v)));
         let t = on(&|x, y| (x - 0.3).powi(2) + (y - 0.4).powi(2) - 1e-8);
         assert_eq!(t.len(), 2, "{t:?}");
         assert!(t.iter().all(|q| (q[0] - 0.3).abs() < 1e-8 && ((q[1] - 0.4).abs() - 1e-4).abs() < 1e-8), "{t:?}");

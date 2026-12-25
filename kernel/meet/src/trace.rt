@@ -2,6 +2,7 @@
 
 #![dialect(Rust)]
 
+use std::cell::RefCell;
 use numeric::cheb;
 use numeric::tol::noise;
 use numeric::{real, EPSILON, Elementary, HALF, INFINITY, ONE, PART, PI, Real, TWO, ZERO};
@@ -22,6 +23,7 @@ pub struct Pair<'a> {
     pub size: Real,
     pub far: Real,
     pub s: &'a Search,
+    left: RefCell<Vec<(V3, Vec<Jet>)>>,
 }
 
 #[derive(Clone, Copy)]
@@ -77,7 +79,7 @@ impl<'a> Pair<'a> {
 
     pub fn with(a: &'a Surface, b: Field<'a>, within: Bounds, s: &'a Search) -> Pair<'a> {
         let far = a.reach(&within).max(b.reach(&within));
-        Pair { a, fa: Field::of(a), fb: b, within, size: within.diagonal(), far, s }
+        Pair { a, fa: Field::of(a), fb: b, within, size: within.diagonal(), far, s, left: RefCell::new(Vec::new()) }
     }
 
     pub fn aside(&self) -> Real {
@@ -350,7 +352,7 @@ impl<'a> Pair<'a> {
         for x in [Some(self.a), self.fb.surface()].into_iter().flatten().flat_map(|s| s.singularities()) {
             let t = p.curve.nearest(x, p.range[0], p.range[1]);
             if p.curve.point(t).dist(x) <= self.s.tol.merge {
-                out.retain(|&c| p.curve.length(c.min(t), c.max(t)) > self.s.tol.merge);
+                out.retain(|&c| p.curve.longer([c.min(t), c.max(t)], self.s.tol.merge));
                 out.push(t);
             }
         }
@@ -363,10 +365,17 @@ impl<'a> Pair<'a> {
     }
 
     pub fn touching(&self, p: V3) -> Option<Contact> {
-        let c = self.contact(p)?;
-        let least = c.bend.iter().filter(|b| !self.straight(**b)).fold(INFINITY, |m, b| m.min(b.abs()));
-        let reach = if least.is_finite() { (TWO * self.s.tol.merge / least).sqrt() } else { ZERO };
-        if c.x.dist(p) <= reach + self.s.tol.merge { Some(c) } else { None }
+        let near = |c: &Contact| {
+            let least = c.bend.iter().filter(|b| !self.straight(**b)).fold(INFINITY, |m, b| m.min(b.abs()));
+            let reach = if least.is_finite() { (TWO * self.s.tol.merge / least).sqrt() } else { ZERO };
+            c.x.dist(p) <= reach + self.s.tol.merge
+        };
+        self.contact(p).filter(near)
+    }
+
+    pub fn touches(&self, p: V3) -> bool {
+        let level = || self.fa.foot(p).and_then(|f| self.lean(self.a.point(f.1))).is_some_and(|c| c.2);
+        level() || self.touching(p).is_some()
     }
 
     pub fn saddle(&self, p: V3) -> Option<Contact> {
@@ -403,6 +412,15 @@ impl<'a> Pair<'a> {
     }
 
     pub fn leaving(&self, p: V3) -> Vec<Jet> {
+        if let Some(known) = self.left.borrow().iter().find(|x| x.0 == p) {
+            return known.1.clone();
+        }
+        let ways = self.branches(p);
+        self.left.borrow_mut().push((p, ways.clone()));
+        ways
+    }
+
+    fn branches(&self, p: V3) -> Vec<Jet> {
         if let Some(ways) = self.pointed(p) {
             return ways.into_iter().filter_map(|d| self.limit(p, d, self.aside())).collect();
         }
@@ -591,7 +609,7 @@ impl<'a> Pair<'a> {
             let mut all = vec![round];
             for s in [Some(self.a), self.fb.surface()].into_iter().flatten() {
                 for c in crate::flat(&flat.at(mid.x), s, mid.x, self.size, &self.s.tol, 0.0).unwrap_or_default() {
-                    if !c.is_line() {
+                    if c.period().is_some() {
                         all.push(c);
                     }
                 }

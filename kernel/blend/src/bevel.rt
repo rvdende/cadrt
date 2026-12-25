@@ -3,15 +3,15 @@
 #![dialect(Rust)]
 
 use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO, lerp};
-use crate::across::knots;
+use crate::across::{kept, knots};
 use crate::crease::{chained, dies, grown, onward, part, settled, Chain, Creases};
 use crate::patch::{beyond, both, changed, contact, edge, either, Wall};
 use crate::round::{misses, passed};
 use brep::{known, Body, Face, Made, Parts, Refusal, Use};
-use geom::{Affine, Frame, V3};
+use geom::{Affine, Frame, V2, V3};
 use meet::{hits, Field, Search};
 use nurbs::basis::clamped;
-use nurbs::{fit_rows, BCurve, BSurface, H, QUINTIC};
+use nurbs::{fit_rows, BCurve, BSurface, H, FITTED};
 use shape::{revolved, Curve, Surface};
 use skin::{rail, Drawing, Near};
 use std::cell::Cell;
@@ -112,7 +112,8 @@ pub fn bevel(body: &Body, bevels: &[Bevel], flat: bool) -> Made<Body> {
     for u in all.iter().flat_map(|b| near.users[b.edge].iter()) {
         faces[u.0].surface = parts.faces[u.0].surface.past(reach * 2.0);
     }
-    let mut work = Work { creases: &creases, near: &near, faces, reach, all: Vec::new(), search: Search::new(near.tol), limits: BTreeSet::new() };
+    let last = faces.iter().map(|_| Cell::new(None)).collect();
+    let mut work = Work { creases: &creases, near: &near, last, faces, reach, all: Vec::new(), search: Search::new(near.tol), limits: BTreeSet::new() };
     let mut spans = Vec::new();
     for b in all {
         spans.extend(work.parted(b)?);
@@ -164,6 +165,7 @@ struct Work<'a, 'b, 'c> {
     creases: &'c Creases<'a, 'b>,
     near: &'c Near<'a>,
     faces: Vec<Face>,
+    last: Vec<Cell<Option<V2>>>,
     reach: Real,
     all: Vec<Bevel>,
     search: Search,
@@ -277,7 +279,7 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
                     })
                 };
                 let mut cuts = vec![lo];
-                cuts.extend(near.noughts([lo, hi], &off).into_iter().filter(|&t| e.curve.length(lo, t) > merge && e.curve.length(t, hi) > merge));
+                cuts.extend(near.noughts([lo, hi], &off).into_iter().filter(|&t| e.curve.longer([lo, t], merge) && e.curve.longer([t, hi], merge)));
                 cuts.push(hi);
                 let is = |t: Real| foot(k, t).is_some_and(|x| passed(near, last[k], x).iter().any(|o| o.edge == u.edge));
                 let parts: Vec<([Real; 2], bool)> = cuts.windows(2).map(|w| ([w[0], w[1]], is(HALF * (w[0] + w[1])))).collect();
@@ -331,29 +333,26 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
             b.width[0].toward(b.width[1], (gone + past) / long)
         };
         let lost = Cell::new(false);
-        let foot = |k: usize, t: Real| {
-            let kept = curve.point(t);
-            let place = if t < lo || t > hi { settled(near, &self.faces, sides.map(|s| s.0), &curve, t) } else { (kept, curve.tangent(t)) };
-            self.feet(sides, on, up, place, width(t)).map_or_else(
-                || {
-                    lost.set(true);
-                    kept
-                },
-                |f| f[k],
-            )
-        };
+        let feet = kept(|t: Real| {
+            let here = curve.point(t);
+            let place = if t < lo || t > hi { settled(near, &self.faces, sides.map(|s| s.0), &curve, t) } else { (here, curve.tangent(t)) };
+            self.feet(sides, on, up, place, width(t)).unwrap_or_else(|| {
+                lost.set(true);
+                [here; 2]
+            })
+        });
+        let foot = |k: usize, t: Real| feet(t)[k];
         let walls = on.map(|f| self.wall(f, up));
         let beside = [0, 1].map(|k| if on[k] == sides[k].0 { None } else { Some(self.wall(sides[k].0, up)) });
         let section = |t: Real| {
-            let ends = [0, 1].map(|k| foot(k, t));
-            across(b.section, &walls, ends, curve.tangent(t)).unwrap_or_else(|| ends.iter().map(|&p| nurbs::lift(p, 1.0)).collect())
+            across(b.section, &walls, feet(t), curve.tangent(t)).unwrap_or_else(|| feet(t).iter().map(|&p| nurbs::lift(p, 1.0)).collect())
         };
         let past = |t: Real, wall: &Wall| {
             let c = BCurve::bezier(section(t));
             near.within([ZERO, ONE], [-INFINITY, merge], &|s| wall.over(c.point(s)).0)
         };
         let (range, limits) = self.creases.ended(b.edge, open, (up, self.reach), (&curve, range), &past, &mut covers)?;
-        let knots = || knots(&curve, range, near.tol.merge);
+        let knots = || knots(&curve, range, near.tol);
         let [one, other] = [0, 1].map(|k| {
             rail(near, &curve, range, ring, &knots, &|t| foot(k, t) - curve.point(t)).map(|c| c.map_or_else(|| Rail::At(foot(k, range[0])), Rail::Along))
         });
@@ -365,6 +364,7 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
         if (0..2).any(|k| misses(near, on[k], (&e.curve, [lo, hi]), self.reach, &|t| Some(foot(k, t)), &bars)) {
             return Err(Refusal::Invalid("a chamfer wider than the faces it cuts".to_string()));
         }
+        drop(feet);
         let folds = |rail: &Rail| {
             !e.curve.is_line() && !near.within([lo, hi], [-INFINITY, merge], &|t| {
                 let [p, d, c, _] = e.curve.jet(t, 2);
@@ -432,8 +432,13 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
         Ok(Strip { up, curve, range, faces: on, rails, walls, beside, ends, limits, section: b.section, bent, face, across: met })
     }
 
+    fn foot(&self, f: usize, p: V3) -> V2 {
+        self.faces[f].surface.foot(p, &self.last[f])
+    }
+
     fn out(&self, f: usize, p: V3) -> V3 {
-        self.faces[f].normal(p)
+        let (face, q) = (&self.faces[f], self.foot(f, p));
+        face.surface.normal(q) * if face.flip { -ONE } else { ONE }
     }
 
     fn feet(&self, sides: [(usize, bool); 2], on: [usize; 2], up: Real, (p, d): (V3, V3), width: Width) -> Option<[V3; 2]> {
@@ -476,7 +481,7 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
                 let t = m.cross(d);
                 let t = if t.dot(ways[k][0]) < 0.0 { -t } else { t };
                 let s = &self.faces[f];
-                let bend = s.surface.bend(s.surface.invert(at[k], None), t) * if s.flip { -ONE } else { ONE };
+                let bend = s.surface.bend(self.foot(f, at[k]), t) * if s.flip { -ONE } else { ONE };
                 middle[k] = at[k] - m * (up * r);
                 goes[k] = t * (ONE - up * r * bend);
             }
@@ -502,7 +507,7 @@ impl<'a, 'b, 'c> Work<'a, 'b, 'c> {
         loop {
             let (y, x) = turn.sin_cos();
             let q = p + (into * x + out * y) * r;
-            let foot = s.invert(q, None);
+            let foot = self.foot(f, q);
             let n = s.normal(foot);
             let off = (q - s.point(foot)).dot(n);
             let step = off / ((out * x - into * y) * r).dot(n);
@@ -624,7 +629,7 @@ pub(crate) fn carried(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knot
             return Ok(Surface::spline(revolved(&BCurve { degree, knots: over, points: first }, f, 0.0, hi - lo)));
         }
     }
-    known(fit_rows(QUINTIC, knots(), (degree, &over), ring, near.tol, &|t| near.loose(c, t), shape)).map(Surface::spline)
+    known(fit_rows(FITTED, knots(), (degree, &over), ring, near.tol, &|t| near.loose(c, t), shape)).map(Surface::spline)
 }
 
 fn strung(near: &Near, rails: &[Rail; 2], range: [Real; 2]) -> Made<Surface> {

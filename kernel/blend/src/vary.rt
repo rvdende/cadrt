@@ -2,8 +2,8 @@
 
 #![dialect(Rust)]
 
-use numeric::{plain, Elementary, HALF, INFINITY, ONE, Real, ZERO};
-use crate::across::{knots, Across};
+use numeric::{Elementary, HALF, INFINITY, ONE, Real, ZERO};
+use crate::across::{kept, knots, Across};
 use crate::bevel::{carried, narrowing, spread, Width};
 use crate::course::{bent, placed, too_big};
 use crate::crease::{dies, grown, onward, Chain, Creases, Stretch};
@@ -13,8 +13,8 @@ use brep::{Body, Made, Parts, Path, Refusal};
 use geom::{Frame, V3};
 use shape::{Curve, Surface};
 use skin::{rail, Drawing, Near, Origin};
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::Cell;
+use std::collections::BTreeSet;
 
 pub fn vary(body: &Body, edge: usize, from: V3, radii: [Real; 2]) -> Made<Body> {
     if !radii.iter().all(|&r| r > 0.0) {
@@ -92,15 +92,13 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
             end
         });
         let lost = Cell::new(false);
-        let known: RefCell<BTreeMap<u64, Across>> = RefCell::new(BTreeMap::new());
-        let find = |t: Real| {
+        let at = kept(|t: Real| {
             let a = stands(t).unwrap_or_else(|| {
                 lost.set(true);
                 first
             });
             if turned { Across { toward: [a.toward[1], a.toward[0]], ..a } } else { a }
-        };
-        let at = |t: Real| *known.borrow_mut().entry(plain(t).to_bits()).or_insert_with(|| find(t));
+        });
         let cuts = |t: Real| {
             let a = at(t);
             (bent(near, up, sides, &a) * a.r - ONE) * a.r
@@ -116,7 +114,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let limits: Vec<Wall> = limits.into_iter().flatten().collect();
         let line = vec![Path { curve: edge.curve.clone(), range: edge.range, along: true }];
         let touched = sides.map(Origin::Face);
-        let knots = || knots(&curve, range, near.tol.merge);
+        let knots = || knots(&curve, range, near.tol);
         let even = near.within(range, [-near.tol.fit, near.tol.fit], &|t| at(t).r - first.r);
         let rests = even && near.together(range, &|t| [at(t).o, first.o]);
         let way = if even && !rests { rail(near, &curve, range, false, &knots, &|t| at(t).o - curve.point(t))? } else { None };

@@ -49,7 +49,7 @@ pub fn ahead(by: V3, way: V3, toward: V3, merge: Real) -> bool {
 
 pub fn touching(a: &Surface, b: &Surface, range: [Real; 2], at: &impl Fn(Real) -> V3, within: Bounds, s: &Search) -> bool {
     let pair = Pair::new(a, b, within, s);
-    let parts = |t: Real| if pair.touching(at(t)).is_some() { ZERO } else { INFINITY };
+    let parts = |t: Real| if pair.touches(at(t)) { ZERO } else { INFINITY };
     numeric::cheb::within(range, [ZERO, ZERO], s.tol.fit, &parts)
 }
 

@@ -45,16 +45,26 @@ impl Spans {
         project(&h, order)
     }
 
-    pub fn patch(&self, s: &BSurface, u: Real, v: Real, order: usize) -> Patch {
+    fn cell(&self, s: &BSurface, a: usize, b: usize) -> &[H] {
         let ([p, q], m) = (s.degree, s.size[1]);
-        let (a, x, du) = place(&s.knots[0], p, u);
-        let (b, y, dv) = place(&s.knots[1], q, v);
-        let cell = self.all[a * self.across + b].get_or_init(|| {
+        self.all[a * self.across + b].get_or_init(|| {
             let [f, g] = [functions(&s.knots[0], p, a + p), functions(&s.knots[1], q, b + q)];
             let lines: Vec<Vec<H>> = (0..p + 1).map(|i| written(&g, &|j| s.points[(a + i) * m + b + j])).collect();
             let columns: Vec<Vec<H>> = (0..q + 1).map(|j| written(&f, &|i| lines[i][j])).collect();
             (0..p + 1).flat_map(|i| columns.iter().map(move |c| c[i])).collect()
-        });
+        })
+    }
+
+    pub fn lifted(&self, s: &BSurface, u: Real, v: Real) -> H {
+        let (a, x, _) = place(&s.knots[0], s.degree[0], u);
+        let (b, y, _) = place(&s.knots[1], s.degree[1], v);
+        sums::<1>(self.cell(s, a, b), s.degree[1] + 1, x, y)[0][0]
+    }
+
+    pub fn patch(&self, s: &BSurface, u: Real, v: Real, order: usize) -> Patch {
+        let (a, x, du) = place(&s.knots[0], s.degree[0], u);
+        let (b, y, dv) = place(&s.knots[1], s.degree[1], v);
+        let (cell, q) = (self.cell(s, a, b), s.degree[1]);
         let mut h = match order {
             0 => sums::<1>(cell, q + 1, x, y),
             1 => sums::<2>(cell, q + 1, x, y),

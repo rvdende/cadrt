@@ -4,12 +4,13 @@
 
 use numeric::cheb::{contacts, pieces, smooth, within};
 use numeric::tol::noise;
-use numeric::{Elementary, HALF, INFINITY, PI, Real, Tol, ZERO};
+use numeric::{Elementary, HALF, INFINITY, ONE, PI, Real, Tol, ZERO};
 use brep::{known, Made, Parts, Region, Side, Use};
-use geom::{Bounds, V3};
-use nurbs::basis::following;
-use nurbs::QUINTIC;
+use geom::{Bounds, V2, V3};
+use nurbs::basis::gathered;
+use nurbs::FITTED;
 use shape::{Curve, Surface};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -27,6 +28,7 @@ pub struct Near<'a> {
     pub bounds: Bounds,
     pub room: Bounds,
     boxes: Vec<Bounds>,
+    last: Vec<Cell<Option<V2>>>,
     pub flush: BTreeSet<usize>,
 }
 
@@ -61,7 +63,8 @@ impl<'a> Near<'a> {
         let grown = bounds.grow(most);
         let tol = brep::tol(&grown, parts.faces.iter());
         let room = make::room(&grown);
-        Near { parts, kept, thick, sharp, sheet, tol, regions, users, meeting, bounds, room, boxes, flush: BTreeSet::new() }
+        let last = parts.faces.iter().map(|_| Cell::new(None)).collect();
+        Near { last, parts, kept, thick, sharp, sheet, tol, regions, users, meeting, bounds, room, boxes, flush: BTreeSet::new() }
     }
 
     pub fn within(&self, range: [Real; 2], bounds: [Real; 2], f: &impl Fn(Real) -> Real) -> bool {
@@ -85,8 +88,13 @@ impl<'a> Near<'a> {
         contacts(&found, self.tol.merge).iter().map(|k| k.at).collect()
     }
 
+    pub fn foot(&self, f: usize, p: V3) -> V2 {
+        self.parts.faces[f].surface.foot(p, &self.last[f])
+    }
+
     pub fn out(&self, f: usize, p: V3) -> V3 {
-        self.parts.faces[f].normal(p)
+        let (face, q) = (&self.parts.faces[f], self.foot(f, p));
+        face.surface.normal(q) * if face.flip { -ONE } else { ONE }
     }
 
     pub fn into(&self, f: usize, e: usize, along: bool, t: Real) -> V3 {
@@ -137,7 +145,7 @@ impl<'a> Near<'a> {
             return Ok(Some(s));
         }
         let Surface::Spline(sheet) = &face.surface else { return Ok(None) };
-        let knots = |k: usize| following(&sheet.s.knots[k], sheet.s.degree[k], QUINTIC);
+        let knots = |k: usize| gathered(sheet.range(k), sheet.s.joints(k, FITTED, self.tol.fit), &|a, b| a < b, FITTED);
         let at = |u: Real, v: Real| {
             let q = geom::v2(u, v);
             nurbs::lift(face.surface.point(q) + face.surface.normal(q) * by, 1.0)
@@ -146,9 +154,9 @@ impl<'a> Near<'a> {
             Some(o) => {
                 let (across, x) = (1 - o.way, sheet.range(o.way)[0]);
                 let moved = |t: Real| if o.way == 0 { at(x, t) } else { at(t, x) };
-                o.sheet(&known(nurbs::fit_values(QUINTIC, knots(across), sheet.wraps[across], self.tol, &|_| ZERO, &moved))?)
+                o.sheet(&known(nurbs::fit_values(FITTED, knots(across), sheet.wraps[across], self.tol, &|_| ZERO, &moved))?)
             }
-            None => nurbs::fit_surface([QUINTIC, QUINTIC], [knots(0), knots(1)], sheet.wraps, self.tol.fit, &at),
+            None => nurbs::fit_surface([FITTED; 2], [knots(0), knots(1)], sheet.wraps, self.tol.fit, &at),
         })))
     }
 

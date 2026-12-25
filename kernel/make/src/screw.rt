@@ -144,7 +144,7 @@ impl Screw {
         cuts.sort_by(|a, b| a.total_cmp(b));
         let mut ends = vec![p.range[0]];
         for t in cuts {
-            if p.curve.length(ends[ends.len() - 1], t) > tol.merge && p.curve.length(t, p.range[1]) > tol.merge {
+            if p.curve.longer([ends[ends.len() - 1], t], tol.merge) && p.curve.longer([t, p.range[1]], tol.merge) {
                 ends.push(t);
             }
         }

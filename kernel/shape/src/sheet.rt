@@ -287,6 +287,10 @@ impl Sheet {
         self.spans.patch(&self.s, q.x, q.y, order)
     }
 
+    pub fn lifted(&self, q: V2) -> H {
+        self.spans.lifted(&self.s, q.x, q.y)
+    }
+
     pub fn patch(&self, u: Real, v: Real, order: usize) -> Patch {
         self.jet(self.into_range(v2(u, v)), order)
     }
@@ -449,6 +453,27 @@ impl Sheet {
         }
         let q = self.into_range(q);
         if self.jet(q, 0).p.dist(p) <= self.close { Some(q) } else { None }
+    }
+
+    pub fn slide(&self, still: usize, p: V3, guess: V2) -> Option<V2> {
+        let [a, b] = self.range(1 - still);
+        let moved = |q: V2, by: Real| {
+            let x = if still == 0 { q.y } else { q.x } + by;
+            let x = if self.wraps[1 - still] { x } else { x.max(a).min(b) };
+            if still == 0 { v2(q.x, x) } else { v2(x, q.y) }
+        };
+        let (mut q, mut last) = (guess, INFINITY);
+        loop {
+            let j = self.jet(self.wrapped(q), 1);
+            let run = [j.v, j.u][still];
+            let by = (p - j.p).dot(run) / run.norm2();
+            if !(by.abs() <= HALF * last) || by.abs() <= EPSILON * (b - a) {
+                let settled = last.min(by.abs()) <= EPSILON.sqrt() * (b - a);
+                return Some(q).filter(|_| settled && j.p.dist(p) <= self.close);
+            }
+            q = moved(q, by);
+            last = by.abs();
+        }
     }
 
     pub fn nearest(&self, p: V3) -> (V2, Real) {

@@ -6,7 +6,7 @@ use numeric::Real;
 use crate::arrange::{arrange, Arrangement, Candidates, Run};
 use crate::sew::sew;
 use crate::split::split;
-use brep::{Body, Made, Refusal, Region};
+use brep::{Body, Made, Refusal, Region, Side};
 use geom::{Bounds, V2, V3};
 use meet::Search;
 use numeric::Tol;
@@ -22,14 +22,20 @@ pub struct Kept {
     pub loops: Vec<Vec<Run>>,
 }
 
-pub(crate) fn fair(a: &Arrangement, face: usize, r: &Region, clear_of: &[Rc<Region>], merge: Real) -> Made<(V2, V3, bool)> {
+pub(crate) fn fair(a: &Arrangement, face: usize, r: &Region, beside: &[V3], clear_of: &[Rc<Region>], merge: Real) -> Made<(V2, V3, bool)> {
     let crossed = |q: V2, p: V3| {
         let slant = |o: &Region| o.surface.normal(o.surface.invert(p, None)).cross(r.surface.normal(q)).norm();
         clear_of.iter().filter(|o| o.bounds().grow(merge).has(p) && slant(o) * r.bounds().diagonal() > merge && o.touches(p, merge)).count()
     };
     let mut best: Option<((usize, usize), V2, V3)> = None;
     let places = std::iter::successors(Some(0), |k| Some(k + 1)).map_while(|k| if k == 0 { Some(r.inner()) } else { r.inners().get(k - 1).copied() });
-    for q in places {
+    let under = |&x: &V3| {
+        let q = r.surface.invert(x, None);
+        let p = r.surface.point(q);
+        let clear = r.has(p) == Side::In && r.nearest_edge(p).is_none_or(|e| e.0 > p.dist(x));
+        if clear { Some(q) } else { None }
+    };
+    for q in beside.iter().filter_map(under).chain(places) {
         let p = r.surface.point(q);
         let touching = (0..a.faces.len())
             .filter(|&i| i != face && a.boxes[i].has(p) && a.faces[i].region.touches(p, merge))
@@ -82,10 +88,11 @@ fn found(a: &Arrangement, faces: impl Iterator<Item = usize> + Drop, clear_of: &
     let mut seen: BTreeMap<Vec<usize>, Vec<usize>> = BTreeMap::new();
     for i in faces {
         for (loops, region) in split(&a.faces[i], &a.pieces, &a.points, tol.merge)? {
-            let (q, at, sure) = fair(a, i, &region, clear_of, tol.merge)?;
             let mut key: Vec<usize> = loops.iter().flatten().map(|r| r.piece).collect();
             key.sort_unstable();
             let same = seen.entry(key).or_default();
+            let beside: Vec<V3> = same.iter().map(|&j| out[j].at).collect();
+            let (q, at, sure) = fair(a, i, &region, &beside, clear_of, tol.merge)?;
             match same.iter().find(|&&j| out[j].region.touches(at, tol.merge)) {
                 Some(&j) => out[j].on.push(i),
                 None => {

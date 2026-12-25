@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use numeric::{Elementary, INFINITY, ORDER, Real, TAU, ZERO, real};
+use crate::basis::{breaks, multiplicity};
+use crate::{drop, mix, BCurve, BSurface, H};
+use geom::v3;
+
+impl BCurve {
+    pub fn joints(&self, degree: usize, fit: Real) -> Vec<(Real, usize)> {
+        joints(&self.knots, self.degree, &[self.points.clone()], degree, fit)
+    }
+}
+
+impl BSurface {
+    pub fn joints(&self, way: usize, degree: usize, fit: Real) -> Vec<(Real, usize)> {
+        let [n, m] = self.size;
+        let line = |k: usize| (0..self.size[way]).map(|i| self.points[if way == 0 { i * m + k } else { k * m + i }]).collect();
+        joints(&self.knots[way], self.degree[way], &(0..if way == 0 { m } else { n }).map(line).collect::<Vec<Vec<H>>>(), degree, fit)
+    }
+}
+
+fn joints(knots: &[Real], own: usize, lines: &[Vec<H>], degree: usize, fit: Real) -> Vec<(Real, usize)> {
+    let all = breaks(knots, own);
+    let known: Vec<(usize, usize)> = all.windows(3).map(|w| (knots.partition_point(|&k| k < w[1]), multiplicity(knots, w[1]))).collect();
+    let most = real(2 * own.max(ORDER));
+    let mut off = vec![ZERO; known.len()];
+    for line in lines {
+        let least = line.iter().fold(INFINITY, |a, h| a.min(h[3]));
+        let reach = line.iter().fold(ZERO, |a, &h| a.max(drop(h).norm()));
+        let mut own_off = vec![ZERO; known.len()];
+        let mut row = line.clone();
+        for k in 1..own + 1 {
+            let rate = |i: usize| real(own + 1 - k) / (knots[i + own + 1] - knots[i + k]);
+            row = (0..row.len() - 1).map(|i| mix(row[i + 1], rate(i), row[i], -rate(i))).collect();
+            for (j, &(first, copies)) in known.iter().enumerate().filter(|x| k + x.1 .1 > own) {
+                let [x, y, z, w] = mix(row[first + copies - own - 1], 1.0, row[first - 1 - k], -1.0);
+                own_off[j] += (v3(x, y, z).norm() + w.abs() * reach) / least * ((all[j + 2] - all[j]) / most).powi(k as i32) / (TAU * real(k));
+            }
+        }
+        for (a, b) in off.iter_mut().zip(own_off) {
+            *a = a.max(b);
+        }
+    }
+    let copies = |m: usize, off: Real| if off <= fit { 1 } else { (degree + 1 + m).saturating_sub(own).max(1).min(degree) };
+    known.iter().zip(off).enumerate().map(|(j, (k, off))| (all[j + 1], copies(k.1, off))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{basis::clamped, lift};
+    use numeric::ONE;
+
+    #[test]
+    fn only_knots_that_matter() {
+        let places = [ZERO, ONE, Real::new(2.5), Real::new(4.0)];
+        for own in 2..6 {
+            let knots = clamped(&places, own, 1);
+            let count = knots.len() - own - 1;
+            let bent = BCurve::new(own, knots.clone(), (0..count).map(|i| lift(v3(real(i), real(i * i % 3), real(i % 2)), 1.0)).collect()).unwrap();
+            let mean = |i: usize| (1..own + 1).map(|k| knots[i + k]).fold(ZERO, |a, b| a + b) / real(own);
+            let straight = BCurve::new(own, knots.clone(), (0..count).map(|i| lift(v3(mean(i), mean(i) * 2.0, ONE), 1.0)).collect()).unwrap();
+            for degree in [5, 7] {
+                let copies = |c: &BCurve| c.joints(degree, 1e-9).into_iter().map(|x| x.1).collect::<Vec<usize>>();
+                assert_eq!(copies(&bent), vec![(degree + 2 - own).min(degree); 2]);
+                assert_eq!(copies(&straight), vec![1; 2]);
+            }
+            assert!(bent.joints(7, 1e-9).iter().map(|x| x.0).eq(places[1..3].iter().copied()));
+        }
+    }
+}

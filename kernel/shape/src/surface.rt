@@ -5,7 +5,7 @@
 use numeric::{EPSILON, Elementary, FRAC_PI_2, HALF, INFINITY, ONE, PART, PI, Real, TWO, ZERO, lerp, real};
 use numeric::roots::between;
 use crate::sheet::{nearest_pole, revolved, Pole, Poles, Sheet};
-use crate::{near, wrap, Curve, TURN};
+use crate::{near, wrap, Curve, Orbit, TURN};
 use geom::{v2, Affine, Bounds, Frame, V2, V3};
 use nurbs::{BSurface, Patch};
 use std::cell::Cell;
@@ -139,6 +139,18 @@ impl Surface {
             }
             Surface::Spline(_) => return None,
         })
+    }
+
+    pub fn orbit(&self) -> Option<&Orbit> {
+        if let Surface::Spline(s) = self { s.orbit() } else { None }
+    }
+
+    pub fn foot(&self, p: V3, last: &Cell<Option<V2>>) -> V2 {
+        let Surface::Spline(s) = self else { return self.invert(p, None) };
+        let known = last.get().map(|q| s.settle(p, (q, s.jet(q, 2))));
+        let q = s.nearer(p, known).0 .0;
+        last.set(Some(q));
+        q
     }
 
     pub fn invert(&self, p: V3, guess: Option<V2>) -> V2 {
@@ -478,7 +490,10 @@ impl Surface {
         self.periods().into_iter().zip([gone.x, gone.y]).any(|(period, x)| period.is_some_and(|p| x.abs() > p * HALF * HALF))
     }
 
-    fn onward(&self, c: &Curve, (t, q): (Real, V2), to: Real) -> Option<V2> {
+    fn onward(&self, c: &Curve, (t, q): (Real, V2), to: Real, still: Option<usize>) -> Option<V2> {
+        if let (Some(way), Surface::Spline(sheet)) = (still, self) {
+            return sheet.slide(way, c.point(to), q).filter(|&x| !self.far(x - q));
+        }
         if self.steep(c, (t, q), to) {
             return None;
         }
@@ -491,12 +506,16 @@ impl Surface {
     }
 
     pub fn follow(&self, c: &Curve, from: (Real, V2), to: Real) -> Option<V2> {
+        self.led(c, from, to, None)
+    }
+
+    pub fn led(&self, c: &Curve, from: (Real, V2), to: Real, still: Option<usize>) -> Option<V2> {
         let (mut t, mut q) = from;
         let mut step = to - t;
         let least = step.abs() * PART.sqrt();
         while t != to {
             let ahead = if step.abs() < (to - t).abs() { t + step } else { to };
-            match self.onward(c, (t, q), ahead) {
+            match self.onward(c, (t, q), ahead, still) {
                 Some(there) => {
                     (t, q) = (ahead, there);
                     step *= TWO;
@@ -506,6 +525,28 @@ impl Surface {
             }
         }
         Some(q)
+    }
+
+    pub fn stands(&self, c: &Curve, range: [Real; 2], from: (Real, V2), close: Real) -> Option<usize> {
+        let Some(sheet) = Some(self).and_then(|s| if let Surface::Spline(sheet) = s { Some(sheet) } else { None }) else { return None };
+        if matches!(c, Curve::Spline(_)) {
+            return None;
+        }
+        let (j, d) = (sheet.patch(from.1.x, from.1.y, 1), c.tangent(from.0));
+        let along = |way: usize| {
+            let run = [j.v, j.u][way];
+            d.cross(run).norm() <= PART.sqrt() * run.norm()
+        };
+        let holds = |way: usize| {
+            let mut last = from;
+            numeric::cheb::nodes().iter().all(|&k| {
+                let t = lerp(range[0], range[1], k);
+                let there = self.led(c, last, t, Some(way));
+                last = (t, there.unwrap_or(last.1));
+                there.is_some_and(|q| self.point(q).dist(c.point(t)) <= close)
+            })
+        };
+        (0..2).find(|&way| along(way) && holds(way))
     }
 
     pub fn passes(&self, c: &Curve, breaks: &[Real], knots: [&[Real]; 2]) -> Vec<Real> {

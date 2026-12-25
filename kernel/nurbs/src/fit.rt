@@ -2,13 +2,17 @@
 
 #![dialect(Rust)]
 
-use numeric::{Elementary, HALF, ONE, PART, Real, TWO, Tol, ZERO, lerp, real};
+use numeric::{plain, Elementary, HALF, ONE, ORDER, PART, Real, TWO, Tol, ZERO, lerp, real};
 use geom::{v3, V3};
-use crate::basis::{basis, clamped, greville, span, ANY};
+use crate::basis::{basis, clamped, greville, span, ANY, COMMON};
 use crate::curve::project;
 use crate::{mix, BCurve, BSurface, H};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 
-pub const QUINTIC: usize = 5;
+pub const FITTED: usize = ORDER - 1;
+
+const QUINTIC: usize = 5;
 
 pub type Section = [Vec<H>; 3];
 
@@ -113,58 +117,66 @@ pub fn skin_fit(degree: usize, knots: &[Real], breaks: &[Real], tol: Real, f: &i
 
 pub fn interpolate(degree: usize, knots: &[Real], f: &impl Fn(Real) -> H) -> BCurve {
     let at = greville(knots, degree);
-    let points = solve(degree, knots, &at, at.iter().map(|&x| f(x)).collect());
-    BCurve { degree, knots: knots.to_vec(), points }
+    BCurve { degree, knots: knots.to_vec(), points: solve(degree, knots, &at, at.iter().map(|&x| vec![f(x)]).collect()).concat() }
 }
 
-fn solve(degree: usize, knots: &[Real], at: &[Real], values: Vec<H>) -> Vec<H> {
-    let rows = at
-        .iter()
-        .enumerate()
-        .map(|(i, &x)| {
-            let s = span(knots, degree, x);
-            let n = basis::<ANY>(knots, degree, s, x, 0);
-            let mut row = vec![ZERO; 2 * degree + 1];
-            for j in 0..degree + 1 {
-                let c = s + j;
-                if c >= i && c - i <= 2 * degree {
-                    row[c - i] = n[0][j];
-                }
+fn solve(degree: usize, knots: &[Real], at: &[Real], values: Vec<Vec<H>>) -> Vec<Vec<H>> {
+    let row = |(i, &x): (usize, &Real)| {
+        let (s, n) = weights(degree, knots, x);
+        let mut row = vec![ZERO; 2 * degree + 1];
+        for j in 0..degree + 1 {
+            let c = s + j;
+            if c >= i && c - i <= 2 * degree {
+                row[c - i] = n[j][0];
             }
-            row
-        })
-        .collect();
-    numeric::solve::banded(rows, degree, values)
+        }
+        row
+    };
+    let even: Vec<Option<Real>> = (0..values[0].len()).map(|j| Some(values[0][j][3]).filter(|w| values.iter().all(|r| r[j][3] == *w))).collect();
+    let mut net = numeric::solve::banded(at.iter().enumerate().map(row).collect(), degree, values);
+    for (h, w) in net.iter_mut().flat_map(|r| r.iter_mut().zip(&even)) {
+        h[3] = w.unwrap_or(h[3]);
+    }
+    net
+}
+
+fn weights(degree: usize, knots: &[Real], x: Real) -> (usize, Vec<[Real; 2]>) {
+    fn pairs<const N: usize>(degree: usize, knots: &[Real], s: usize, x: Real) -> Vec<[Real; 2]> {
+        let n = basis::<N>(knots, degree, s, x, 1);
+        (0..degree + 1).map(|j| [n[0][j], n[1][j]]).collect()
+    }
+    let s = span(knots, degree, x);
+    (s, if degree < COMMON { pairs::<COMMON>(degree, knots, s, x) } else { pairs::<ANY>(degree, knots, s, x) })
+}
+
+fn turned(net: &[Vec<H>]) -> Vec<Vec<H>> {
+    (0..net[0].len()).map(|j| net.iter().map(|r| r[j]).collect()).collect()
+}
+
+fn interpolated(degree: [usize; 2], knots: &[Vec<Real>; 2], f: &impl Fn(Real, Real) -> H) -> Vec<Vec<H>> {
+    let [us, vs] = [0, 1].map(|way| greville(&knots[way], degree[way]));
+    let lines = vs.iter().map(|&v| us.iter().map(|&u| f(u, v)).collect()).collect();
+    solve(degree[0], &knots[0], &us, turned(&solve(degree[1], &knots[1], &vs, lines)))
 }
 
 pub fn interpolate_surface(degree: [usize; 2], knots: [Vec<Real>; 2], f: &impl Fn(Real, Real) -> H) -> BSurface {
-    let (us, vs) = (greville(&knots[0], degree[0]), greville(&knots[1], degree[1]));
-    let mut rows = Vec::with_capacity(us.len() * vs.len());
-    for &u in &us {
-        let row = solve(degree[1], &knots[1], &vs, vs.iter().map(|&v| f(u, v)).collect());
-        for p in row {
-            rows.push(p);
-        }
-    }
-    let m = vs.len();
-    let mut points = rows.clone();
-    for j in 0..m {
-        let column = solve(degree[0], &knots[0], &us, (0..us.len()).map(|i| rows[i * m + j]).collect());
-        for (i, p) in column.into_iter().enumerate() {
-            points[i * m + j] = p;
-        }
-    }
-    BSurface { degree, knots, size: [us.len(), m], points }
+    spread(degree, knots.clone(), interpolated(degree, &knots, f))
 }
 
-fn halved(knots: &[Real], places: &[Real]) -> Option<Vec<Real>> {
+fn spread(degree: [usize; 2], knots: [Vec<Real>; 2], net: Vec<Vec<H>>) -> BSurface {
+    BSurface { degree, knots, size: [net.len(), net[0].len()], points: net.concat() }
+}
+
+fn parted(knots: &[Real], bad: &[(Real, Real)], degree: usize, fit: Real) -> Option<Vec<Real>> {
     let whole = knots[knots.len() - 1] - knots[0];
     let mut out = Vec::with_capacity(2 * knots.len());
     for (i, &k) in knots.iter().enumerate() {
         out.push(k);
         let Some(&next) = knots.get(i + 1) else { break };
-        if next - k > whole * PART && places.iter().any(|&x| k <= x && x < next) {
-            out.push(HALF * (k + next));
+        let worst = bad.iter().filter(|x| k <= x.0 && x.0 < next).fold(ZERO, |a, x| a.max(x.1));
+        if next - k > whole * PART && worst > 0.0 {
+            let parts = (worst / fit).powf(ONE / real(degree + 1)).ceil().max(TWO);
+            out.extend((1..numeric::whole::<usize>(parts)).map(|j| lerp(k, next, real(j) / parts)));
         }
     }
     if out.len() == knots.len() { None } else { Some(out) }
@@ -174,16 +186,17 @@ fn between(at: &[Real]) -> Vec<Real> {
     at.windows(2).map(|w| HALF * (w[0] + w[1])).collect()
 }
 
-fn seal(row: &mut [H], knots: &[Real], degree: usize) {
-    let n = row.len();
-    let p = mix(row[0], HALF, row[n - 1], HALF);
+fn seal(net: &mut [Vec<H>], knots: &[Real], degree: usize) {
+    let n = net.len();
+    let mean = |a: &[H], x: Real, b: &[H], y: Real| -> Vec<H> { a.iter().zip(b).map(|(&a, &b)| mix(a, x, b, y)).collect() };
+    let p = mean(&net[0], HALF, &net[n - 1], HALF);
     let (first, last) = (knots[degree + 1] - knots[1], knots[n + degree - 1] - knots[n - 1]);
-    let (on, back) = (mix(row[1], ONE / first, row[0], -ONE / first), mix(row[n - 1], ONE / last, row[n - 2], -ONE / last));
-    let d = mix(on, HALF, back, HALF);
-    row[0] = p;
-    row[n - 1] = p;
-    row[1] = mix(p, ONE, d, first);
-    row[n - 2] = mix(p, ONE, d, -last);
+    let (on, back) = (mean(&net[1], ONE / first, &net[0], -ONE / first), mean(&net[n - 1], ONE / last, &net[n - 2], -ONE / last));
+    let d = mean(&on, HALF, &back, HALF);
+    net[1] = mean(&p, ONE, &d, first);
+    net[n - 2] = mean(&p, ONE, &d, -last);
+    net[0] = p.clone();
+    net[n - 1] = p;
 }
 
 /// Knots as means of the places, after Piegl and Tiller, The NURBS Book, eq. 9.8.
@@ -194,79 +207,62 @@ pub fn through(degree: usize, at: &[Real], values: Vec<H>) -> BCurve {
         knots.push(at[j..j + degree].iter().fold(ZERO, |a, &b| a + b) / real(degree));
     }
     knots.extend(vec![at[n - 1]; degree + 1]);
-    let points = solve(degree, &knots, at, values);
+    let points = solve(degree, &knots, at, values.into_iter().map(|h| vec![h]).collect()).concat();
     BCurve { degree, knots, points }
 }
 
-fn misses(all: &[BCurve], row: &[H], u: Real, loose: Real) -> Vec<(V3, Real)> {
+type Miss = (V3, Real);
+
+fn misses(degree: usize, knots: &[Real], net: &[Vec<H>], row: &[H], u: Real, loose: Real) -> Vec<Miss> {
     let wide = row.iter().map(|&h| crate::drop(h).dist(crate::drop(row[0]))).fold(ZERO, Real::max);
-    let off: Vec<[(V3, Real); 2]> = all
+    let (s, n) = weights(degree, knots, u);
+    let off: Vec<[Miss; 2]> = row
         .iter()
-        .zip(row)
-        .map(|(c, &h)| {
-            let g = c.homogeneous(u, 1);
-            let j = project(&g, 1);
-            [(crate::drop(h) - j[0], (ONE - g[0][3] / h[3]) * wide), (j[1], g[1][3] / h[3] * wide)]
+        .enumerate()
+        .map(|(j, &h)| {
+            let mut g = [[ZERO; 4]; 4];
+            for (w, r) in n.iter().zip(&net[s - degree..]) {
+                for d in 0..4 {
+                    g[0][d] += w[0] * r[j][d];
+                    g[1][d] += w[1] * r[j][d];
+                }
+            }
+            let e = project(&g, 1);
+            [(crate::drop(h) - e[0], (ONE - g[0][3] / h[3]) * wide), (e[1], g[1][3] / h[3] * wide)]
         })
         .collect();
-    let dot = |a: (V3, Real), b: (V3, Real)| a.0.dot(b.0) + a.1 * b.1;
+    let dot = |a: Miss, b: Miss| a.0.dot(b.0) + a.1 * b.1;
     let sum = |k: usize| off.iter().fold(ZERO, |s, o| s + dot(o[k], o[1]));
     let by = (sum(0) / sum(1)).max(-loose).min(loose);
     off.iter().map(|[d, v]| (d.0 - v.0 * by, d.1 - v.1 * by)).collect()
 }
 
-fn strays(degree: usize, knots: &[Real], tol: Tol, loose: &impl Fn(Real) -> Real, off: &impl Fn(Real, Real) -> Vec<(V3, Real)>) -> Option<Vec<Real>> {
+fn strays(degree: usize, knots: &[Real], tol: Tol, loose: &impl Fn(Real) -> Real, off: &impl Fn(Real, Real) -> Vec<Miss>) -> Option<Vec<(Real, Real)>> {
     let at = greville(knots, degree);
-    let most = |off: &[(V3, Real)]| off.iter().map(|d| d.0.norm().max(d.1.abs())).fold(ZERO, Real::max);
+    let most = |off: &[Miss]| off.iter().map(|d| d.0.norm().max(d.1.abs())).fold(ZERO, Real::max);
     let beside = |u: Real| off(u, (u + loose(u)).min(at[at.len() - 1]));
-    let mut bad: Vec<(Real, Real)> = Vec::new();
-    let mut shaken = ZERO;
-    for u in between(&at) {
-        let here = off(u, u);
-        if most(&here) > tol.fit {
-            let apart: Vec<(V3, Real)> = here.iter().zip(&beside(u)).map(|(a, b)| (a.0 - b.0, a.1 - b.1)).collect();
-            shaken = shaken.max(most(&apart));
-            bad.push((u, most(&here)));
-        }
-    }
-    let worst = bad.iter().fold(ZERO, |a, b| a.max(b.1));
-    if shaken * TWO.powi(degree as i32 + 1) > worst {
-        let nodes: Vec<Vec<(V3, Real)>> = at.iter().map(|&u| beside(u)).collect();
-        let carried = |j: usize| {
-            let column = nodes.iter().map(|n| [n[j].0.x, n[j].0.y, n[j].0.z, n[j].1]).collect();
-            most(&solve(degree, knots, &at, column).into_iter().map(|[x, y, z, w]| (v3(x, y, z), w)).collect::<Vec<(V3, Real)>>())
-        };
-        let known = shaken + (0..nodes[0].len()).map(carried).fold(ZERO, Real::max);
-        bad.retain(|x| x.1 > known);
+    let apart = |u: Real| most(&off(u, u).iter().zip(&beside(u)).map(|(a, b)| (a.0 - b.0, a.1 - b.1)).collect::<Vec<Miss>>());
+    let mut bad: Vec<(Real, Real)> = between(&at).into_iter().map(|u| (u, most(&off(u, u)))).filter(|x| x.1 > tol.fit).collect();
+    let Some(&(place, worst)) = bad.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else { return Some(bad) };
+    if apart(place) * TWO.powi(degree as i32 + 1) > worst {
+        let shaken = bad.iter().map(|x| apart(x.0)).fold(ZERO, Real::max);
+        let nodes = at.iter().map(|&u| beside(u).into_iter().map(|(d, w)| [d.x, d.y, d.z, w]).collect()).collect();
+        let carried = solve(degree, knots, &at, nodes).concat().into_iter().map(|[x, y, z, w]| v3(x, y, z).norm().max(w.abs())).fold(ZERO, Real::max);
+        bad.retain(|x| x.1 > shaken + carried);
         if bad.is_empty() && worst > tol.merge {
             return None;
         }
     }
-    Some(bad.into_iter().map(|x| x.0).collect())
+    Some(bad)
 }
 
 pub fn fit_values(degree: usize, knots: Vec<Real>, closed: bool, tol: Tol, loose: &impl Fn(Real) -> Real, f: &impl Fn(Real) -> H) -> Option<BCurve> {
     fit_all(degree, knots, closed, tol, loose, &|x| vec![f(x)]).map(|mut all| all.remove(0))
 }
 
-pub fn fit_all(degree: usize, mut knots: Vec<Real>, closed: bool, tol: Tol, loose: &impl Fn(Real) -> Real, f: &impl Fn(Real) -> Vec<H>) -> Option<Vec<BCurve>> {
-    loop {
-        let at = greville(&knots, degree);
-        let rows: Vec<Vec<H>> = at.iter().map(|&u| f(u)).collect();
-        let column = |j: usize| {
-            let mut points = solve(degree, &knots, &at, rows.iter().map(|r| r[j]).collect());
-            if closed {
-                seal(&mut points, &knots, degree);
-            }
-            BCurve { degree, knots: knots.clone(), points }
-        };
-        let all: Vec<BCurve> = (0..rows[0].len()).map(column).collect();
-        let bad = strays(degree, &knots, tol, loose, &|u, x| misses(&all, &f(x), x, loose(u)))?;
-        match halved(&knots, &bad) {
-            Some(more) => knots = more,
-            None => return Some(all),
-        }
-    }
+pub fn fit_all(degree: usize, knots: Vec<Real>, closed: bool, tol: Tol, loose: &impl Fn(Real) -> Real, f: &impl Fn(Real) -> Vec<H>) -> Option<Vec<BCurve>> {
+    let (knots, net) = fitted(degree, knots, closed, tol, loose, f)?;
+    Some(turned(&net).into_iter().map(|points| BCurve { degree, knots: knots.clone(), points }).collect())
 }
 
 pub fn fit_rows(
@@ -278,10 +274,25 @@ pub fn fit_rows(
     loose: &impl Fn(Real) -> Real,
     f: &impl Fn(Real) -> Vec<H>,
 ) -> Option<BSurface> {
-    let all = fit_all(degree, knots, closed, tol, loose, f)?;
-    let size = [all[0].points.len(), all.len()];
-    let points = (0..size[0]).flat_map(|i| all.iter().map(|c| c.points[i]).collect::<Vec<H>>()).collect();
-    Some(BSurface { degree: [degree, across.0], size, knots: [all[0].knots.clone(), across.1.to_vec()], points })
+    let (knots, net) = fitted(degree, knots, closed, tol, loose, f)?;
+    Some(spread([degree, across.0], [knots, across.1.to_vec()], net))
+}
+
+fn fitted(degree: usize, mut knots: Vec<Real>, closed: bool, tol: Tol, loose: &impl Fn(Real) -> Real, f: &impl Fn(Real) -> Vec<H>) -> Option<(Vec<Real>, Vec<Vec<H>>)> {
+    let known: RefCell<BTreeMap<u64, Vec<H>>> = RefCell::new(BTreeMap::new());
+    let row = |x: Real| known.borrow_mut().entry(plain(x).to_bits()).or_insert_with(|| f(x)).clone();
+    loop {
+        let at = greville(&knots, degree);
+        let mut net = solve(degree, &knots, &at, at.iter().map(|&u| row(u)).collect());
+        if closed {
+            seal(&mut net, &knots, degree);
+        }
+        let bad = strays(degree, &knots, tol, loose, &|u, x| misses(degree, &knots, &net, &row(x), x, loose(u)))?;
+        match parted(&knots, &bad, degree, tol.fit) {
+            Some(more) => knots = more,
+            None => return Some((knots, net)),
+        }
+    }
 }
 
 pub fn fit_surface(
@@ -292,27 +303,23 @@ pub fn fit_surface(
     f: &impl Fn(Real, Real) -> H,
 ) -> BSurface {
     loop {
-        let open = interpolate_surface(degree, knots.clone(), f);
-        let sealed = |s: &BSurface, way: usize| {
+        let open = interpolated(degree, &knots, f);
+        let sealed = |net: Vec<Vec<H>>, way: usize| {
             if !closed[way] {
-                return s.clone();
+                return net;
             }
-            s.each(way, &|c| {
-                let mut c = c;
-                seal(&mut c.points, &c.knots.clone(), c.degree);
-                c
-            })
+            let mut net = if way == 0 { net } else { turned(&net) };
+            seal(&mut net, &knots[way], degree[way]);
+            if way == 0 { net } else { turned(&net) }
         };
-        let [s, t] = [0, 1].map(|way| sealed(&open, way));
+        let [s, t] = [0, 1].map(|way| spread(degree, knots.clone(), sealed(open.clone(), way)));
         let at = [greville(&knots[0], degree[0]), greville(&knots[1], degree[1])];
-        let strays = |s: &BSurface, u: Real, v: Real| s.point(u, v).dist(crate::drop(f(u, v))) > tol;
-        let mut us = between(&at[0]);
-        us.retain(|&u| at[1].iter().any(|&v| strays(&s, u, v)));
-        let mut vs = between(&at[1]);
-        vs.retain(|&v| at[0].iter().any(|&u| strays(&t, u, v)));
-        let more = [halved(&knots[0], &us), halved(&knots[1], &vs)];
+        let off = |s: &BSurface, u: Real, v: Real| s.point(u, v).dist(crate::drop(f(u, v)));
+        let us: Vec<(Real, Real)> = between(&at[0]).into_iter().map(|u| (u, at[1].iter().map(|&v| off(&s, u, v)).fold(ZERO, Real::max))).filter(|x| x.1 > tol).collect();
+        let vs: Vec<(Real, Real)> = between(&at[1]).into_iter().map(|v| (v, at[0].iter().map(|&u| off(&t, u, v)).fold(ZERO, Real::max))).filter(|x| x.1 > tol).collect();
+        let more = [parted(&knots[0], &us, degree[0], tol), parted(&knots[1], &vs, degree[1], tol)];
         if more[0].is_none() && more[1].is_none() {
-            return sealed(&s, 1);
+            return spread(degree, knots.clone(), sealed(sealed(open, 0), 1));
         }
         for (k, m) in knots.iter_mut().zip(more) {
             if let Some(m) = m {

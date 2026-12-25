@@ -361,6 +361,10 @@ impl BSurface {
         let [a, b] = self.range(way);
         let [c, d] = self.range(1 - way);
         let n = self.size[1 - way];
+        let (knots, p, last) = (&self.knots[way], self.degree[way], self.size[way]);
+        let short = (knots[p + 1] - knots[p]).min(knots[last] - knots[last - 1]);
+        let reach = self.points.iter().fold(ZERO, |a, &h| a.max(drop(h).norm()));
+        let tol = tol + numeric::tol::noise(reach) * real(2 * p) * (b - a) / short;
         (0..n).all(|i| {
             let t = lerp(c, d, (real(i) + 0.5) / real(n));
             let at = |x: Real| if way == 0 { self.patch(x, t, 1).u } else { self.patch(t, x, 1).v };
@@ -387,5 +391,23 @@ mod tests {
         assert!(flat.len() < 20, "{flat:?}");
         assert!((37..42).all(|k| bumped.contains(&real(k))), "{bumped:?}");
         assert_eq!(sheet(ONE).stretches(0, 1e-9), [ZERO, ONE]);
+    }
+
+    #[test]
+    fn a_ring_closes_however_short_its_last_span() {
+        let turn = numeric::TAU;
+        for short in [1e-2, 1e-4, 1e-6, 1e-8].map(|x: f64| Real::new(x)) {
+            let places: Vec<Real> = (0..17).map(|i| turn * real(i) / 16.0).collect();
+            let mut knots = clamped(&places, 7, 1);
+            let end = knots.len() - 8;
+            knots.splice(end..end, [turn - short; 6]);
+            let tol = numeric::Tol::of(20.0, 20.0);
+            let ring = |r: Real, z: Real| crate::fit_values(7, knots.clone(), true, tol, &|_| ZERO, &|t: Real| lift(v3(t.cos() * r, t.sin() * r, z), 1.0)).unwrap();
+            let [a, b] = ring(Real::new(10.0), ZERO).alike(&ring(Real::new(9.0), ONE));
+            let points = a.points.iter().zip(&b.points).flat_map(|(p, q)| [*p, *q]).collect();
+            let strip = BSurface { degree: [a.degree, 1], size: [a.points.len(), 2], knots: [a.knots, [0.0, 0.0, 1.0, 1.0].map(|x| Real::new(x)).to_vec()], points };
+            assert!(strip.wraps(0, tol.merge), "{short}");
+            assert!(!strip.wraps(1, tol.merge));
+        }
     }
 }

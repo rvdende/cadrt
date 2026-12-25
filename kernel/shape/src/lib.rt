@@ -10,7 +10,7 @@ mod sheet;
 mod spline;
 mod surface;
 
-pub use curve::Curve;
+pub use curve::{conic_of, Curve};
 pub use nurbs::{BCurve, BSurface, Jet, Patch};
 pub use orbit::Orbit;
 pub use sheet::{Foot, Pole, revolved, Sheet};

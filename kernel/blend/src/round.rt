@@ -16,7 +16,7 @@ use engine::{arrange, Piece};
 use geom::{both, Frame, V3};
 use meet::{hits, Field, Search};
 use shape::{Curve, Surface, TURN};
-use nurbs::QUINTIC;
+use nurbs::FITTED;
 use skin::{draw, rail, Drawing, Near, Origin};
 
 pub fn fillet(body: &Body, edges: &[usize], r: Real, crossing: Crossing) -> Made<Body> {
@@ -187,10 +187,7 @@ pub(crate) struct Rest {
 
 fn foot(near: &Near, o: Origin, q: V3) -> Option<V3> {
     match o {
-        Origin::Face(f) => {
-            let s = &near.parts.faces[f].surface;
-            Some(s.point(s.invert(q, None)))
-        }
+        Origin::Face(f) => Some(near.parts.faces[f].surface.point(near.foot(f, q))),
         Origin::Edge(e) => {
             let edge = &near.parts.edges[e];
             Some(edge.curve.point(edge.curve.nearest(q, edge.range[0], edge.range[1])))
@@ -317,7 +314,7 @@ fn abreast(c: &Curve, range: [Real; 2], p: V3) -> Real {
 
 fn short(c: &Curve, range: [Real; 2], (j, t): (usize, Real), merge: Real) -> bool {
     let [a, b] = if j == 0 { [t, range[0]] } else { [range[1], t] };
-    c.length(a, b) > merge
+    c.longer([a, b], merge)
 }
 
 pub(crate) fn gap(near: &Near, f: usize, q: V3) -> Real {
@@ -453,7 +450,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         for t in cuts {
             let last = out.len() - 1;
             let ([a, b], [from, to]) = out[last];
-            if c.length(a, t) > near.tol.merge && c.length(t, b) > near.tol.merge {
+            if c.longer([a, t], near.tol.merge) && c.longer([t, b], near.tol.merge) {
                 out[last] = ([a, t], [from, At::Place(points.len())]);
                 out.push(([t, b], [At::Place(points.len()), to]));
                 points.push(c.point(t));
@@ -544,7 +541,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let range = [range[0].min(feet[0][0]).min(feet[0][1]), range[1].max(feet[1][0]).max(feet[1][1])];
         let c = &c.past(range);
         let ring = c.point(range[0]).dist(c.point(range[1])) <= near.tol.merge && c.tangent(range[0]).dist(c.tangent(range[1])) * near.bounds.diagonal() <= near.tol.merge;
-        let knots = || knots(c, range, near.tol.merge);
+        let knots = || knots(c, range, near.tol);
         let at = |t: Real| across(near, up, c, r, t, touched);
         // About a circle of radius `m` the pipe crosses itself where a direction `d` of its section has `r d·n ≥ m`, `n` toward
         // the circle's middle: a ball that would roll there cannot make the round.
@@ -566,11 +563,19 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let surface = match c {
             Curve::Line { o, d } => Surface::Cylinder { f: Frame::on(*o, *d), r },
             Curve::Circle { f, r: major } => Surface::Torus { f: *f, major: *major, minor: r },
-            _ => Surface::spline(known(nurbs::fit_rows(QUINTIC, knots(), (2, &skin::arc_knots()), ring, near.tol, &|t| near.loose(c, t), &|t| at(t).row()))?),
+            _ => Surface::spline(known(nurbs::fit_rows(FITTED, knots(), (2, &skin::arc_knots()), ring, near.tol, &|t| near.loose(c, t), &|t| at(t).row()))?),
         };
-        let rails = [0, 1].map(|k| match touched[k] {
-            Origin::Edge(e) => Ok(self.along(e, c, range, ring)),
-            _ => rail(near, c, range, ring, &knots, &|t| at(t).end(k) - c.point(t)).map(|c| c.map(|c| (c, range))),
+        let rails = [0, 1].map(|k| {
+            let end = |t: Real| at(t).end(k);
+            match (touched[k], &surface) {
+                (Origin::Edge(e), _) => Ok(self.along(e, c, range, ring)),
+                (_, Surface::Spline(pipe)) => {
+                    let first = end(range[0]);
+                    let stays = near.together(range, &|t| [end(t), first]);
+                    Ok(if stays { None } else { Some((Curve::spline(pipe.s.iso(0, real(k))), range)) })
+                }
+                _ => rail(near, c, range, ring, &knots, &|t| end(t) - c.point(t)).map(|c| c.map(|c| (c, range))),
+            }
         });
         let [a, b] = rails;
         Ok(self.lay(surface, range, ring, [a?, b?], &at, (ends, held), touched, limits, out))
@@ -752,7 +757,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                     walls.extend(mine);
                 }
             }
-            if range[1] > range[0] && c.length(range[0], range[1]) > near.tol.merge {
+            if range[1] > range[0] && c.longer(range, near.tol.merge) {
                 for e in own {
                     self.creases.keeps(e, c, range)?;
                 }
@@ -770,7 +775,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let at = self.feet(c, w.piece.range, e);
         let whole = c.period().is_some() && w.piece.ends[0] == w.piece.ends[1];
         let [a, b] = if whole { [at[0].1, at[1].1] } else { [at[0].1.max(lo), at[1].1.min(hi)] };
-        if b > a && c.length(a, b) > near.tol.merge && self.rounds(w, pairs, HALF * (a + b)).iter().any(|x| x.0 == e) { Some(at) } else { None }
+        if b > a && c.longer([a, b], near.tol.merge) && self.rounds(w, pairs, HALF * (a + b)).iter().any(|x| x.0 == e) { Some(at) } else { None }
     }
 
     pub(crate) fn feet(&self, c: &Curve, [lo, hi]: [Real; 2], e: usize) -> [(usize, Real); 2] {

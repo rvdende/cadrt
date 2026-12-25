@@ -46,7 +46,11 @@ impl Strand {
         self.jet(t, 0)[0]
     }
 
-    pub fn foot(&self, p: V3, guess: Real, [a, b]: [Real; 2]) -> Real {
+    pub fn foot(&self, p: V3, guess: Real, over: [Real; 2]) -> Real {
+        self.settled(p, guess, over).0
+    }
+
+    fn settled(&self, p: V3, guess: Real, [a, b]: [Real; 2]) -> (Real, Real, bool) {
         let long = self.range()[1] - self.range()[0];
         let mut t = guess.max(a).min(b);
         let mut last = INFINITY;
@@ -58,13 +62,18 @@ impl Strand {
             if !(bend > 0.0) {
                 bend = j[1].norm2();
             }
+            let far = d.norm2();
             if bend == 0.0 {
-                return t;
+                return (t, far, false);
             }
             let next = (t - slope / bend).max(a).min(b);
             let step = (next - t).abs();
-            if !(step < last && step > EPSILON * long) {
-                return if step < last { next } else { t };
+            if !(step < last) {
+                return (t, far, last <= EPSILON.sqrt() * long);
+            }
+            let ahead = if last < INFINITY { step * (step / last).powi(2) } else { step };
+            if ahead <= EPSILON * long {
+                return (next, far, true);
             }
             last = step;
             t = next;
@@ -98,7 +107,23 @@ impl Strand {
         self.tree.nearest(p, best.1, &mut |k: usize| {
             let (from, to) = (self.breaks[k], self.breaks[k + 1]);
             if a < to && b > from {
-                let (c, flat) = self.slopes[k].get_or_init(|| Slope::of(&self.c.between(from, to))).at(p);
+                let slope = self.slopes[k].get_or_init(|| Slope::of(&self.c.between(from, to)));
+                if let Some((signs, turn)) = slope.once(p) {
+                    let foot = turn.map(|t| self.settled(p, lerp(from, to, t), [from, to]));
+                    if foot.is_none_or(|f| f.2) {
+                        if a > from || signs[0] {
+                            better(a.max(from), &mut best);
+                        }
+                        if b < to || b == to && !signs[1] {
+                            better(b, &mut best);
+                        }
+                        if let Some((t, d, _)) = foot.filter(|f| f.0 >= a && f.0 <= b && f.1 < best.1) {
+                            best = (t, d);
+                        }
+                        return best.1;
+                    }
+                }
+                let (c, flat) = slope.at(p);
                 if a > from || c[0] >= -flat {
                     better(a.max(from), &mut best);
                 }
@@ -152,10 +177,43 @@ impl Slope {
         }
     }
 
+    fn flat(&self, q: V3) -> Real {
+        noise((q.norm() + self.size) * self.long)
+    }
+
     fn at(&self, p: V3) -> (Vec<Real>, Real) {
         let q = p - self.o;
         let c = self.c.iter().map(|h| h[3] - q.x * h[0] - q.y * h[1] - q.z * h[2]).collect();
-        (c, noise((q.norm() + self.size) * self.long))
+        (c, self.flat(q))
+    }
+
+    fn once(&self, p: V3) -> Option<([bool; 2], Option<Real>)> {
+        let q = p - self.o;
+        let (flat, n) = (self.flat(q), self.c.len() - 1);
+        let mut signs = [false; 2];
+        let mut last: Option<(usize, Real)> = None;
+        let mut turn = None;
+        for (i, h) in self.c.iter().enumerate() {
+            let c = h[3] - q.x * h[0] - q.y * h[1] - q.z * h[2];
+            if c.abs() <= flat {
+                if i == 0 || i == n { return None } else { continue }
+            }
+            let up = c > 0.0;
+            match last {
+                None => signs = [up; 2],
+                Some((k, x)) if (x > 0.0) != up => {
+                    if turn.is_some() {
+                        return None;
+                    }
+                    turn = Some((real(k) + x / (x - c) * real(i - k)) / real(n));
+                    signs[1] = up;
+                }
+                Some((k, _)) if k + 1 < i => return None,
+                _ => {}
+            }
+            last = Some((i, c));
+        }
+        if last.is_none() { None } else { Some((signs, turn.filter(|_| signs[1]))) }
     }
 }
 

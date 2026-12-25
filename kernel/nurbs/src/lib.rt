@@ -11,11 +11,12 @@ use numeric::{Real, ZERO};
 pub mod basis;
 mod curve;
 mod fit;
+mod joints;
 mod spans;
 mod surface;
 
 pub use curve::{BCurve, Jet};
-pub use fit::{fit, fit_all, fit_rows, fit_surface, fit_values, hermite, interpolate, interpolate_surface, quintic_places, skin, skin_fit, through, Section, QUINTIC};
+pub use fit::{fit, fit_all, fit_rows, fit_surface, fit_values, hermite, interpolate, interpolate_surface, quintic_places, skin, skin_fit, through, Section, FITTED};
 pub use spans::Spans;
 pub use surface::{BSurface, Patch};
 

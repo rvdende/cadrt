@@ -220,6 +220,18 @@ impl BCurve {
         -self.reversed().leaves()
     }
 
+    pub fn beside(&self, other: &BCurve, close: Real) -> bool {
+        let near = |(p, q): (&H, &H)| negligible(p[3] - q[3], p[3]) && drop(*p).dist(drop(*q)) <= close;
+        let long = self.range()[1] - self.range()[0];
+        let paced = || self.knots.iter().zip(&other.knots).all(|(&s, &t)| negligible(s - t, long));
+        self.degree == other.degree && self.points.len() == other.points.len() && paced() && self.points.iter().zip(&other.points).all(near)
+    }
+
+    pub fn traces(&self, other: &BCurve, close: Real) -> bool {
+        let (own, there) = (self.over(0.0, 1.0), other.over(0.0, 1.0));
+        own.beside(&there, close) || own.beside(&there.reversed(), close)
+    }
+
     pub fn alike(&self, other: &BCurve) -> [BCurve; 2] {
         let degree = self.degree.max(other.degree);
         let both = [self, other].map(|c| c.clamp().over(0.0, 1.0));

@@ -30,6 +30,25 @@ impl Orbit {
         })
     }
 
+    pub fn slides(&self) -> bool {
+        self.along.points.iter().all(|h| drop(*h).x == 1.0 && drop(*h).y == 0.0)
+    }
+
+    pub fn trace(&self, f: &Frame, close: Real) -> Option<BCurve> {
+        let own: Vec<V3> = self.profile.points.iter().map(|h| f.local(drop(*h))).collect();
+        let laid: Vec<V3> = if self.slides() {
+            own.iter().map(|x| f.point(x.x, x.y, ZERO)).collect()
+        } else {
+            let far = own.iter().fold(V3::ZERO, |a, x| if x.x * x.x + x.y * x.y > a.x * a.x + a.y * a.y { *x } else { a });
+            let to = v3(far.x, far.y, ZERO).unit();
+            if own.iter().any(|x| (to.x * x.y - to.y * x.x).abs() > close) {
+                return None;
+            }
+            own.iter().map(|x| f.point(to.x * x.x + to.y * x.y, ZERO, x.z)).collect()
+        };
+        Some(BCurve { points: laid.into_iter().zip(&self.profile.points).map(|(p, h)| lift(p, h[3])).collect(), ..self.profile.clone() })
+    }
+
     pub fn sheet(&self, profile: &BCurve) -> BSurface {
         let s = carried(&self.along, &self.frame, profile);
         if self.way == 0 { s } else { s.swapped() }

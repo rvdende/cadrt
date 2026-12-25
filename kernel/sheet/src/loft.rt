@@ -35,7 +35,7 @@ impl End {
             let mut cuts: Vec<Real> = at.iter().filter_map(on).collect();
             cuts.extend(p.range);
             cuts.sort_by(|a, b| a.total_cmp(b));
-            cuts.dedup_by(|a, b| p.curve.point(*a).dist(p.curve.point(*b)) <= tol.merge && p.curve.length(*b, *a) <= tol.merge);
+            cuts.dedup_by(|a, b| !p.curve.longer([*b, *a], tol.merge));
             let mut parts: Vec<Path> = cuts.windows(2).map(|r| Path { range: [r[0], r[1]], ..p.clone() }).collect();
             if !p.along {
                 parts.reverse();

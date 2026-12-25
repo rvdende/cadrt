@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use numeric::{cheb::{extent, within}, roots::between, tol::noise, Elementary, HALF, INFINITY, Real, ZERO};
+use numeric::{cheb::{extent, within}, lerp, roots::between, tol::noise, Elementary, HALF, INFINITY, ONE, Real, ZERO};
 use crate::points::Points;
 use crate::sweep::pairs;
 use brep::{Parts, Path, Region};
@@ -11,6 +11,7 @@ use meet::{grazed, hits, leaning, parted, sections, through, Contact, Field, Hit
 use shape::{Curve, Surface};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::successors;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -107,6 +108,7 @@ struct Line {
     bounds: Bounds,
     edge_of: Vec<usize>,
     inside: Vec<(usize, [Real; 2])>,
+    kin: Vec<usize>,
 }
 
 type Places = Vec<(Real, usize)>;
@@ -132,6 +134,8 @@ struct Work<'a> {
     corners: usize,
     held: Vec<Vec<usize>>,
     lines: Vec<Line>,
+    edges: Vec<(usize, bool)>,
+    drawn: usize,
     regions: &'a [Rc<Region>],
     boxes: Vec<Bounds>,
     near: Vec<(usize, usize)>,
@@ -147,28 +151,37 @@ impl<'a> Work<'a> {
         let mut points = Points::new(merge);
         let place: Vec<usize> = parts.vertices.iter().map(|&p| points.add(p)).collect();
         let corners = points.all.len();
-        let line = |(of, e): (usize, &brep::Edge)| Line {
-            of,
-            curve: e.curve.clone(),
-            range: e.range,
-            ends: e.ends.map(|v| place[v]),
-            bounds: e.bounds().grow(merge),
-            edge_of: Vec::new(),
-            inside: Vec::new(),
-        };
-        let mut lines: Vec<Line> = parts.edges.iter().enumerate().map(line).collect();
+        let mut lines: Vec<Line> = Vec::with_capacity(parts.edges.len());
+        let mut edges: Vec<(usize, bool)> = Vec::with_capacity(parts.edges.len());
+        let mut last: Vec<Option<usize>> = vec![None; corners];
+        let mut before: Vec<Option<usize>> = Vec::with_capacity(parts.edges.len());
+        for (of, e) in parts.edges.iter().enumerate() {
+            let ends = e.ends.map(|v| place[v]);
+            let at = ends[0].min(ends[1]);
+            let twin = successors(last[at], |&i| before[i]).find_map(|i| lines[i].twin(&e.curve, e.range, ends, merge).map(|along| (i, along)));
+            let (i, along) = twin.unwrap_or((lines.len(), true));
+            if i == lines.len() {
+                lines.push(Line { of, curve: e.curve.clone(), range: e.range, ends, bounds: e.bounds().grow(merge), edge_of: Vec::new(), inside: Vec::new(), kin: Vec::new() });
+                before.push(last[at]);
+                last[at] = Some(i);
+            }
+            lines[i].kin.extend(c.kin.get(of));
+            edges.push((i, along));
+        }
         let mut on: Vec<BTreeSet<usize>> = Vec::with_capacity(parts.faces.len());
         for (i, f) in parts.faces.iter().enumerate() {
             let mut here = BTreeSet::new();
             for u in f.loops.iter().flatten() {
-                if !lines[u.edge].edge_of.contains(&i) {
-                    lines[u.edge].edge_of.push(i);
+                let l = &mut lines[edges[u.edge].0];
+                if !l.edge_of.contains(&i) {
+                    l.edge_of.push(i);
                 }
-                here.extend(lines[u.edge].ends);
+                here.extend(l.ends);
             }
             on.push(here);
         }
         for &[e, f] in c.lies.iter().chain(c.grazes) {
+            let e = edges[e].0;
             if lines[e].within(f).is_empty() {
                 let range = lines[e].range;
                 lines[e].inside.push((f, range));
@@ -193,7 +206,8 @@ impl<'a> Work<'a> {
                 held[v].push(f);
             }
         }
-        Work { c, s, points, corners, held, lines, regions, boxes, near, on, touch: both_ways(c.touch), same: both_ways(c.same), lost: Vec::new() }
+        let drawn = lines.len();
+        Work { c, s, points, corners, held, lines, edges, drawn, regions, boxes, near, on, touch: both_ways(c.touch), same: both_ways(c.same), lost: Vec::new() }
     }
 
     fn put(&mut self, p: V3, faces: &[usize]) {
@@ -228,9 +242,10 @@ impl<'a> Work<'a> {
             let Some((c, range)) = leaning(&self.regions[f], &self.regions[g], self.s) else { continue };
             for [h, k] in [[f, g], [g, f]] {
                 for u in self.c.parts.faces[h].loops.iter().flatten() {
-                    leant.insert([u.edge, k]);
+                    let e = self.edges[u.edge].0;
+                    leant.insert([e, k]);
                     let wall = Field::wall(&c, range, &self.regions[h].surface, merge);
-                    let l = &self.lines[u.edge];
+                    let l = &self.lines[e];
                     let at = hits(&l.curve, l.range, &wall, &l.bounds, self.s).at.into_iter().map(|t| l.curve.point(t));
                     let met: Vec<V3> = at.filter(|&x| wall.off(x) <= merge && self.regions[k].touches(x, merge)).collect();
                     let faces: Vec<usize> = l.edge_of.iter().copied().chain([k]).collect();
@@ -285,17 +300,25 @@ impl<'a> Work<'a> {
     }
 
     fn cross_edges(&mut self) {
-        let kin = self.c.kin;
-        let of_a_kind = |d: usize, e: usize| d.max(e) < kin.len() && kin[d] == kin[e];
-        for e in 0..self.lines.len() {
-            for (f, range) in self.lines[e].inside.clone() {
-                for d in (0..self.lines.len()).filter(|&d| d != e && !of_a_kind(d, e)) {
-                    if !self.lines[d].bounds.meets(&self.lines[e].bounds) {
+        let groups: Vec<BTreeSet<usize>> = self.lines.iter().map(|l| l.edge_of.iter().map(|&f| self.c.group[f]).collect()).collect();
+        for (f, here) in self.has().iter().enumerate() {
+            for (i, &d) in here.iter().enumerate() {
+                for &e in &here[i + 1..] {
+                    let (a, b) = (&self.lines[d], &self.lines[e]);
+                    let rims = a.edge_of.contains(&f) && b.edge_of.contains(&f);
+                    if rims || !a.bounds.meets(&b.bounds) || a.kin.iter().any(|k| b.kin.contains(k)) || !groups[d].is_disjoint(&groups[e]) {
                         continue;
                     }
-                    let faces: Vec<usize> = [f].iter().chain(&self.lines[e].edge_of).chain(&self.lines[d].edge_of).copied().collect();
+                    let [d, e] = if matches!(b.curve, Curve::Spline(_)) { [d, e] } else { [e, d] };
+                    let mut found = Vec::new();
                     for over in self.lines[d].within(f) {
-                        for x in self.crossings((e, range), (d, over), f) {
+                        for range in self.lines[e].within(f) {
+                            found.extend(self.crossings((e, range), (d, over), f));
+                        }
+                    }
+                    if !found.is_empty() {
+                        let faces: Vec<usize> = [f].iter().chain(&self.lines[e].edge_of).chain(&self.lines[d].edge_of).copied().collect();
+                        for x in found {
                             self.put(x, &faces);
                         }
                     }
@@ -304,11 +327,36 @@ impl<'a> Work<'a> {
         }
     }
 
+    fn has(&self) -> Vec<Vec<usize>> {
+        let mut has: Vec<Vec<usize>> = vec![Vec::new(); self.regions.len()];
+        for (i, l) in self.lines.iter().enumerate() {
+            for f in l.edge_of.iter().copied().chain(l.inside.iter().map(|x| x.0)) {
+                if has[f].last() != Some(&i) {
+                    has[f].push(i);
+                }
+            }
+        }
+        has
+    }
+
     fn crossings(&self, (e, range): (usize, [Real; 2]), (d, over): (usize, [Real; 2]), f: usize) -> Vec<V3> {
         let (s, merge) = (self.s, self.s.tol.merge);
         let (l, d) = (&self.lines[e], &self.lines[d]);
-        let wall = Field::wall(&d.curve, over, &self.regions[f].surface, merge);
+        if let Some([far, slant]) = parting((&l.curve, range), (&d.curve, over)) {
+            if far > merge {
+                return Vec::new();
+            }
+            if let Some(&v) = l.ends.iter().find(|&v| d.ends.contains(v)).filter(|_| slant * l.bounds.diagonal().min(d.bounds.diagonal()) > merge) {
+                return vec![self.points.all[v]];
+            }
+        }
         let [theirs, own] = [d.ends, l.ends].map(|e| e.map(|v| self.points.all[v]));
+        let near = |l: &Line, x: V3| l.curve.point(l.curve.nearest(x, l.range[0], l.range[1])).dist(x) <= merge;
+        let both = |x: &V3| near(l, *x) && near(d, *x);
+        if one_circle(&l.curve, &d.curve, s.tol.fit) {
+            return theirs.into_iter().chain(own).filter(both).collect();
+        }
+        let wall = Field::wall(&d.curve, over, &self.regions[f].surface, merge);
         let h = hits(&l.curve, range, &wall, &d.bounds, s);
         let slack = |over: [Real; 2]| {
             let [a, b] = over.map(|t| d.curve.nearest(l.curve.point(t), d.range[0], d.range[1]));
@@ -317,8 +365,7 @@ impl<'a> Work<'a> {
         let on = Strike { l, to: &wall, on: |x| wall.off(x) <= merge, seat: |_| None, slack, loose: |p| self.loose(p), s };
         let mut found = on.settled(&h, (&theirs, &self.points.all), own);
         found.extend(theirs.into_iter().chain(own));
-        let near = |l: &Line, x: V3| l.curve.point(l.curve.nearest(x, l.range[0], l.range[1])).dist(x) <= merge;
-        found.retain(|&x| near(l, x) && near(d, x));
+        found.retain(both);
         found
     }
 
@@ -332,12 +379,15 @@ impl<'a> Work<'a> {
             }
             out
         };
-        self.lines[..self.c.parts.edges.len()].iter().flat_map(shares).collect()
+        self.lines[..self.drawn].iter().flat_map(shares).collect()
     }
 
     fn rims(&self, f: usize, g: usize) -> Vec<Path> {
-        let mine = |e: usize| self.lines[e].edge_of.contains(&f);
-        let rim = |x: &[usize; 2]| Path { curve: self.lines[x[0]].curve.clone(), range: self.lines[x[0]].range, along: true };
+        let mine = |e: usize| self.c.parts.faces[f].loops.iter().flatten().any(|u| u.edge == e);
+        let rim = |x: &[usize; 2]| {
+            let l = &self.lines[self.edges[x[0]].0];
+            Path { curve: l.curve.clone(), range: l.range, along: true }
+        };
         self.c.grazes.iter().filter(|x| x[1] == g && mine(x[0])).map(rim).collect()
     }
 
@@ -360,17 +410,17 @@ impl<'a> Work<'a> {
             }
             self.on[f].extend(number.iter().copied());
             self.on[g].extend(number.iter().copied());
-            let from = self.lines.len();
+            let from = c.parts.edges.len() + self.lines.len();
             for x in found.arcs {
                 let bounds = x.curve.bounds(x.range[0], x.range[1]).grow(s.tol.merge);
                 let ends = x.ends.map(|i| number[i]);
-                self.lines.push(Line { of: from + x.line, curve: x.curve, range: x.range, ends, bounds, edge_of: Vec::new(), inside: vec![(f, x.range), (g, x.range)] });
+                self.lines.push(Line { of: from + x.line, curve: x.curve, range: x.range, ends, bounds, edge_of: Vec::new(), inside: vec![(f, x.range), (g, x.range)], kin: Vec::new() });
             }
         }
     }
 
     fn strike_sections(&mut self) {
-        let drawn = self.c.parts.edges.len();
+        let drawn = self.drawn;
         let boxes: Vec<Bounds> = self.lines[drawn..].iter().map(|l| l.bounds).collect();
         for (e, f) in pairs(&boxes, &self.boxes) {
             let e = e + drawn;
@@ -388,12 +438,7 @@ impl<'a> Work<'a> {
     fn cut(&mut self) -> Vec<Places> {
         let lines = &self.lines;
         let mut cuts: Vec<Places> = lines.iter().map(|l| vec![(l.range[0], l.ends[0]), (l.range[1], l.ends[1])]).collect();
-        let mut has: Vec<Vec<usize>> = vec![Vec::new(); self.regions.len()];
-        for (i, l) in lines.iter().enumerate() {
-            for f in l.edge_of.iter().copied().chain(l.inside.iter().map(|x| x.0)).collect::<BTreeSet<usize>>() {
-                has[f].push(i);
-            }
-        }
+        let has = self.has();
         let on = &mut self.on;
         let mut todo: Vec<(usize, usize)> = on.iter().enumerate().flat_map(|(f, here)| here.iter().map(|&v| (f, v)).collect::<Vec<(usize, usize)>>()).collect();
         while let Some((f, v)) = todo.pop() {
@@ -419,7 +464,7 @@ impl<'a> Work<'a> {
     fn joined(&self, cuts: &[Places]) -> Vec<usize> {
         let mut one: Vec<usize> = (0..self.points.all.len()).collect();
         for (l, cuts) in self.lines.iter().zip(cuts) {
-            for w in cuts.windows(2).filter(|w| w[0].1 != w[1].1 && l.curve.length(w[0].0, w[1].0) <= self.s.tol.merge) {
+            for w in cuts.windows(2).filter(|w| w[0].1 != w[1].1 && !l.curve.longer([w[0].0, w[1].0], self.s.tol.merge)) {
                 let [a, b] = [first(&one, w[0].1), first(&one, w[1].1)];
                 one[a.max(b)] = a.min(b);
             }
@@ -456,15 +501,16 @@ impl<'a> Work<'a> {
     }
 
     fn faced(self, pieces: Vec<Piece>, runs: &[Vec<Run>], one: &[usize]) -> Arrangement {
-        let Work { c, s, points, lines, regions, boxes, near, on, lost, .. } = self;
+        let Work { c, s, points, lines, edges, regions, boxes, near, on, lost, .. } = self;
         let mut alone = vec![true; regions.len()];
         for f in near.into_iter().flat_map(|(f, g)| [f, g]).chain(c.lies.iter().map(|x| x[1])) {
             alone[f] = false;
         }
         let bare = |l: &Vec<brep::Use>| {
             let along = |u: &brep::Use| -> Vec<Run> {
-                let own = &runs[u.edge];
-                if u.along { own.clone() } else { own.iter().rev().map(|r| r.back()).collect() }
+                let (i, same) = edges[u.edge];
+                let own = &runs[i];
+                if u.along == same { own.clone() } else { own.iter().rev().map(|r| r.back()).collect() }
             };
             l.iter().flat_map(along).collect::<Vec<Run>>()
         };
@@ -499,6 +545,23 @@ impl<'a> Work<'a> {
     }
 }
 
+fn one_circle(a: &Curve, b: &Curve, close: Real) -> bool {
+    let (Curve::Circle { f, r }, Curve::Circle { f: g, r: q }) = (a, b) else { return false };
+    f.o.dist(g.o) + (*r - *q).abs() + r.max(*q) * f.z.cross(g.z).norm() <= close
+}
+
+fn parting(a: (&Curve, [Real; 2]), b: (&Curve, [Real; 2])) -> Option<[Real; 2]> {
+    let (Curve::Line { o, d }, Curve::Line { d: way, .. }) = (a.0, b.0) else { return None };
+    let far = |(c, r): (&Curve, [Real; 2]), o: V3, d: V3| {
+        let [p, q] = r.map(|t| (c.point(t) - o).cross(d));
+        let by = q - p;
+        let t = if by.norm2() > 0.0 { (-p.dot(by) / by.norm2()).max(ZERO).min(ONE) } else { ZERO };
+        (p + by * t).norm()
+    };
+    let Curve::Line { o: from, .. } = b.0 else { return None };
+    Some([far(b, *o, *d).max(far(a, *from, *way)), d.cross(*way).norm()])
+}
+
 fn unfolded(l: &[Run]) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::with_capacity(l.len());
     for &r in l {
@@ -521,6 +584,24 @@ fn first(one: &[usize], mut v: usize) -> usize {
 }
 
 impl Line {
+    fn twin(&self, c: &Curve, range: [Real; 2], ends: [usize; 2], merge: Real) -> Option<bool> {
+        let along = ends == self.ends;
+        if !along && ends != [self.ends[1], self.ends[0]] {
+            return None;
+        }
+        let one = |along: bool| {
+            let there = |k: Real| self.curve.point(lerp(self.range[0], self.range[1], if along { k } else { ONE - k }));
+            let beside = |k: Real| there(k).dist(c.point(lerp(range[0], range[1], k))) <= merge;
+            match (&self.curve, c) {
+                (Curve::Line { .. }, Curve::Line { .. }) => true,
+                (Curve::Circle { .. }, Curve::Circle { .. }) | (Curve::Ellipse { .. }, Curve::Ellipse { .. }) => [HALF, HALF * HALF, ONE - HALF * HALF].into_iter().all(beside),
+                (Curve::Spline(a), Curve::Spline(b)) => along && range == self.range && a.beside(b, merge),
+                _ => false,
+            }
+        };
+        if one(along) { Some(along) } else { Some(false).filter(|_| ends[0] == ends[1] && one(false)) }
+    }
+
     fn within(&self, f: usize) -> Vec<[Real; 2]> {
         if self.edge_of.contains(&f) { vec![self.range] } else { self.inside.iter().filter(|x| x.0 == f).map(|x| x.1).collect() }
     }

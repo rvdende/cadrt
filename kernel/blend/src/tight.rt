@@ -208,7 +208,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
                 }
             }
         }
-        if range[1] > range[0] && p.curve.length(range[0], range[1]) > near.tol.merge { Some((range, ends)) } else { None }
+        if range[1] > range[0] && p.curve.longer(range, near.tol.merge) { Some((range, ends)) } else { None }
     }
 
     pub(crate) fn eased(&mut self, chains: &[Chain], bends: &[Bend], out: &mut Drawing) -> Made<Vec<Patch>> {

@@ -14,8 +14,15 @@ use std::mem::take;
 pub(crate) struct Laid {
     times: Vec<Vec<Vec<Real>>>,
     at: Vec<Vec<Vec<V2>>>,
-    rates: Vec<Vec<Option<V2>>>,
+    paces: Vec<Vec<Pace>>,
     pub(crate) tracks: Vec<Vec<V2>>,
+}
+
+#[derive(Clone, Copy)]
+enum Pace {
+    Even(V2),
+    Still(usize),
+    Free,
 }
 
 #[derive(Clone, Copy)]
@@ -47,7 +54,7 @@ impl Laid {
         Laid {
             times: rings.iter().map(|&i| take(&mut self.times[i])).collect(),
             at: rings.iter().map(|&i| take(&mut self.at[i])).collect(),
-            rates: rings.iter().map(|&i| take(&mut self.rates[i])).collect(),
+            paces: rings.iter().map(|&i| take(&mut self.paces[i])).collect(),
             tracks: rings.iter().map(|&i| take(&mut self.tracks[i])).collect(),
         }
     }
@@ -126,24 +133,20 @@ impl Region {
     pub(crate) fn laid(&self) -> &Laid {
         self.laid.get_or_init(|| {
             let sag = self.around.diagonal() * DRAWN;
-            let rates: Vec<Vec<Option<V2>>> = self.loops.iter().map(|l| l.iter().map(|p| self.rate(p)).collect()).collect();
-            let times: Vec<Vec<Vec<Real>>> = self.loops.iter().zip(&rates).map(|(l, r)| l.iter().zip(r).map(|(p, rate)| self.times(p, *rate, sag)).collect()).collect();
+            let known: Vec<Vec<(V2, Pace)>> = self.loops.iter().map(|l| l.iter().map(|p| self.pace(p)).collect()).collect();
+            let paces: Vec<Vec<Pace>> = known.iter().map(|l| l.iter().map(|k| k.1).collect()).collect();
+            let times: Vec<Vec<Vec<Real>>> = self.loops.iter().zip(&known).map(|(l, k)| l.iter().zip(k).map(|(p, k)| self.times(p, *k, sag)).collect()).collect();
             let mut at = Vec::with_capacity(times.len());
             let mut tracks = Vec::with_capacity(times.len());
             for (i, l) in times.iter().enumerate() {
-                let own = l.iter().zip(&self.loops[i]).zip(&rates[i]).map(|((times, p), rate)| {
+                let own = l.iter().zip(&self.loops[i]).zip(&known[i]).map(|((times, p), &(q, pace))| {
                     let mid = HALF * (p.range[0] + p.range[1]);
-                    let q = || self.on().invert(p.curve.point(mid), None);
-                    match (rate, self.even(p)) {
-                        (_, Some([o, d])) => times.iter().map(|&t| o + d * t).collect(),
-                        (Some(d), _) => {
-                            let q = q();
-                            times.iter().map(|&t| q + *d * (t - mid)).collect()
-                        }
-                        _ => self.lay(p, times, (mid, q())).0,
+                    match pace {
+                        Pace::Even(d) => times.iter().map(|&t| q + d * (t - mid)).collect(),
+                        _ => self.lay(p, pace, times, (mid, q)).0,
                     }
                 });
-                let own = self.chained(self.joined(i, l, own.collect()));
+                let own = self.chained(self.joined(i, l, &paces[i], own.collect()));
                 let mut track: Vec<V2> = own.iter().flatten().copied().collect();
                 if self.flip {
                     track.reverse();
@@ -151,23 +154,38 @@ impl Region {
                 at.push(own);
                 tracks.push(track);
             }
-            Laid { times, at, rates, tracks }
+            Laid { times, at, paces, tracks }
         })
     }
 
-    fn times(&self, p: &Path, rate: Option<V2>, sag: Real) -> Vec<Real> {
-        let turn = match (rate, self.surface.periods()) {
-            (Some(_), [None, None]) => ZERO,
-            (Some(d), [Some(whole), None]) => d.x.abs() / whole,
-            (Some(d), [None, Some(whole)]) => d.y.abs() / whole,
-            (None, _) if self.surface.is_plane() && p.curve.period().is_some() => ONE / TURN,
-            _ => return p.sample(sag),
+    fn times(&self, p: &Path, (q, pace): (V2, Pace), sag: Real) -> Vec<Real> {
+        let long = p.range[1] - p.range[0];
+        let gone = match pace {
+            Pace::Even(d) => d * long,
+            Pace::Still(way) => {
+                let mid = HALF * (p.range[0] + p.range[1]);
+                let [a, b] = p.range.map(|t| self.on().led(&p.curve, (mid, q), t, Some(way)).unwrap_or(q));
+                b - a
+            }
+            Pace::Free if self.surface.is_plane() && p.curve.period().is_some() => return p.evenly(long / TURN * 3.0),
+            Pace::Free => return p.sample(sag),
         };
-        p.evenly(turn * (p.range[1] - p.range[0]) * 3.0)
+        match self.surface.periods() {
+            [Some(_), Some(_)] => p.sample(sag),
+            [u, v] => p.evenly(u.map_or(ZERO, |whole| gone.x.abs() / whole).max(v.map_or(ZERO, |whole| gone.y.abs() / whole)) * 3.0),
+        }
     }
 
-    fn even(&self, p: &Path) -> Option<[V2; 2]> {
-        if let Surface::Spline(sheet) = &self.surface { sheet.rim(&p.curve, self.blur) } else { None }
+    fn pace(&self, p: &Path) -> (V2, Pace) {
+        let mid = HALF * (p.range[0] + p.range[1]);
+        if let Surface::Spline(sheet) = &self.surface {
+            if let Some([o, d]) = sheet.rim(&p.curve, self.blur) {
+                return (o + d * mid, Pace::Even(d));
+            }
+        }
+        let q = self.on().invert(p.curve.point(mid), None);
+        let still = || self.on().stands(&p.curve, p.range, (mid, q), self.blur).map(Pace::Still);
+        (q, self.rate(p).map(Pace::Even).or_else(still).unwrap_or(Pace::Free))
     }
 
     fn rate(&self, p: &Path) -> Option<V2> {
@@ -176,7 +194,7 @@ impl Region {
         let axis = match on {
             Surface::Plane(f) => return if let Curve::Line { d, .. } = &p.curve { Some(v2(d.dot(f.x), d.dot(f.y))) } else { None },
             Surface::Cylinder { f, .. } | Surface::Cone { f, .. } | Surface::Sphere { f, .. } | Surface::Torus { f, .. } => f,
-            Surface::Spline(_) => return self.even(p).map(|[_, d]| d),
+            Surface::Spline(_) => return None,
         };
         match (on, &p.curve) {
             (Surface::Cylinder { .. }, Curve::Line { d, .. }) if small(d.cross(axis.z).norm() * (p.range[1] - p.range[0])) => Some(v2(0.0, d.dot(axis.z))),
@@ -195,14 +213,15 @@ impl Region {
         }
     }
 
-    fn form(&self, ring: usize, path: usize) -> Form {
-        let t = &self.laid().times[ring][path];
-        let round = |o: V2, rate: Real| {
-            let (sin, cos) = (HALF * rate * (t[1] - t[0])).abs().sin_cos();
+    fn form(&self, ring: usize, path: usize, k: usize) -> Form {
+        let laid = self.laid();
+        let round = |o: V2, turn: Real| {
+            let (sin, cos) = (HALF * turn).abs().sin_cos();
             Form::Round { o, sin, cos }
         };
-        if let Some(d) = self.laid().rates[ring][path] {
-            return match self.chart().gone(d) {
+        if !matches!(laid.paces[ring][path], Pace::Free) {
+            let at = &laid.at[ring][path];
+            return match self.chart().gone(at[k] - at[k - 1]) {
                 [turn, _] if turn == 0.0 => Form::Straight,
                 [turn, out] if out == 0.0 => round(v2(0.0, 0.0), turn),
                 _ => Form::Free,
@@ -210,8 +229,8 @@ impl Region {
         }
         match (&self.surface, &self.loops[ring][path].curve) {
             (Surface::Plane(on), Curve::Circle { f, .. } | Curve::Ellipse { f, .. }) => {
-                let o = on.local(f.o);
-                round(v2(o.x, o.y), ONE)
+                let (o, t) = (on.local(f.o), &laid.times[ring][path]);
+                round(v2(o.x, o.y), t[k] - t[k - 1])
             }
             _ => Form::Free,
         }
@@ -238,9 +257,8 @@ impl Region {
         let mut lines: Vec<Step> = Vec::new();
         for (j, t) in laid.times[ring].iter().enumerate() {
             let at: Vec<V2> = laid.at[ring][j].iter().map(|&q| chart.of(chart.raised(q, up))).collect();
-            let form = self.form(ring, j);
             for k in 1..t.len() {
-                self.draw(self.step((ring, j, form), [t[k - 1], t[k]], at[k - 1], at[k]), &mut lines);
+                self.draw(self.step((ring, j, self.form(ring, j, k)), [t[k - 1], t[k]], at[k - 1], at[k]), &mut lines);
             }
         }
         let n = lines.len();
@@ -292,7 +310,7 @@ impl Region {
         }
     }
 
-    fn lay(&self, p: &Path, times: &[Real], from: (Real, V2)) -> (Vec<V2>, bool) {
+    fn lay(&self, p: &Path, pace: Pace, times: &[Real], from: (Real, V2)) -> (Vec<V2>, bool) {
         let mut out = vec![from.1; times.len()];
         let mut sure = true;
         let first = times.partition_point(|&t| if p.along { t < from.0 } else { t > from.0 });
@@ -300,7 +318,7 @@ impl Region {
             let mut last = from;
             for k in side {
                 let (t, x) = (times[k], p.curve.point(times[k]));
-                let told = self.limit(p, t, x, last);
+                let told = if let Pace::Still(way) = pace { self.on().led(&p.curve, last, t, Some(way)) } else { self.limit(p, t, x, last) };
                 sure = sure && told.is_some();
                 last = (t, told.unwrap_or_else(|| self.turned(last.1, self.on().invert(x, Some(last.1)))));
                 out[k] = last.1;
@@ -331,7 +349,7 @@ impl Region {
         m.dist(p) > p.dist(q) + sheet.close()
     }
 
-    fn joined(&self, ring: usize, times: &[Vec<Real>], mut at: Vec<Vec<V2>>) -> Vec<Vec<V2>> {
+    fn joined(&self, ring: usize, times: &[Vec<Real>], paces: &[Pace], mut at: Vec<Vec<V2>>) -> Vec<Vec<V2>> {
         if !matches!(self.surface, Surface::Spline(_)) {
             return at;
         }
@@ -348,7 +366,7 @@ impl Region {
                         break;
                     }
                     let (k, end, q) = if back { (last, times[last].len() - 1, b) } else { (next, 0, a) };
-                    let (laid, sure) = self.lay(&self.loops[ring][k], &times[k], (times[k][end], q));
+                    let (laid, sure) = self.lay(&self.loops[ring][k], paces[k], &times[k], (times[k][end], q));
                     if !sure {
                         break;
                     }
@@ -473,9 +491,15 @@ impl Region {
 
     fn at(&self, s: &Step, curve: &Curve, t: Real) -> V2 {
         let (on, chart) = (self.on(), self.chart());
-        if let Some(d) = s.path.and_then(|p| self.laid().rates[s.ring][p]) {
-            let (x, from) = if s.a.norm() < s.b.norm() { (s.b, s.t[1]) } else { (s.a, s.t[0]) };
-            return chart.back(x) + d * (t - from);
+        let pace = s.path.map_or(Pace::Free, |p| self.laid().paces[s.ring][p]);
+        let (x, from) = if s.a.norm() < s.b.norm() { (s.b, s.t[1]) } else { (s.a, s.t[0]) };
+        let told = match pace {
+            Pace::Even(d) => Some(chart.back(x) + d * (t - from)),
+            Pace::Still(way) => on.led(curve, (from, chart.back(x)), t, Some(way)),
+            Pace::Free => None,
+        };
+        if let Some(q) = told {
+            return q;
         }
         let p = curve.point(t);
         let cyclic = chart.cyclic();

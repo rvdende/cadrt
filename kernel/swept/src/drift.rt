@@ -12,7 +12,7 @@ use geom::{v2, Bounds, V2, V3};
 use make::{cover, sheet, Drive};
 use meet::{contours, laid, Tail};
 use nurbs::basis::clamped;
-use nurbs::{fit_surface, lift, Patch, QUINTIC};
+use nurbs::{fit_surface, lift, Patch, FITTED};
 use shape::{Sheet, Surface, TURN};
 
 #[derive(Drop)]
@@ -44,7 +44,7 @@ impl Walls {
         let solid = Solid::new(b, tol);
         let size = b.bounds().diagonal();
         for t in [ZERO, ONE] {
-            self.stand(&b.moved(&m.at(t)[0]));
+            self.stand(&b.moved(&m.at(t)[0]), &|_| true);
         }
         let spells = m.spells();
         let speed = |t: Real| b.bounds().corners().iter().map(|&p| m.twist(t)[0].at(p).norm()).fold(ZERO, Real::max);
@@ -251,9 +251,9 @@ impl Walls {
         if !nodes().iter().all(|&x| known(lerp(c.across[0], c.across[1], x))) {
             return None;
         }
-        let knots = [clamped(&c.across, QUINTIC, 1), clamped(&c.spell, QUINTIC, 1)];
+        let knots = [clamped(&c.across, FITTED, 1), clamped(&c.spell, FITTED, 1)];
         let at = |a: Real, t: Real| lift((c.at)(a, t).unwrap_or(V3::ZERO), 1.0);
-        Some(Sheet::new(fit_surface([QUINTIC; 2], knots, [false; 2], self.search.tol.fit, &at)))
+        Some(Sheet::new(fit_surface([FITTED; 2], knots, [false; 2], self.search.tol.fit, &at)))
     }
 
     fn charts<'a>(&self, on: &[&Region], m: &'a Drive, w: [Real; 2], rate: Real, size: Real) -> Made<Vec<Chart<'a>>> {

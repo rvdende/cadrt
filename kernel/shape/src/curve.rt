@@ -210,6 +210,14 @@ impl Curve {
         }
     }
 
+    pub fn longer(&self, [a, b]: [Real; 2], than: Real) -> bool {
+        if matches!(self, Curve::Line { .. } | Curve::Circle { .. }) || !(a < b) {
+            return self.length(a, b) > than;
+        }
+        let [p, m, q] = [a, HALF * (a + b), b].map(|t| self.point(t));
+        p.dist(m) + m.dist(q) > than || self.length(a, b) > than
+    }
+
     pub fn length(&self, a: Real, b: Real) -> Real {
         match self {
             Curve::Line { .. } => b - a,
@@ -275,8 +283,27 @@ fn ellipse_feet(a: Real, b: Real, x: Real, y: Real) -> Vec<Real> {
 /// The image of an ellipse, `u cos t + v sin t` with `u` and `v` the images of its axes. Its own axes are that point
 /// and the one a quarter turn on from it at the angle `s` where the two are square, `tan 2s = 2 u·v / (u² - v²)`.
 fn conic(m: &Affine, f: &Frame, a: Real, b: Real) -> (Curve, [Real; 2]) {
-    let (u, v) = (m.vector(f.x * a), m.vector(f.y * b));
-    let o = m.point(f.o);
+    ellipse(m.point(f.o), m.vector(f.x * a), m.vector(f.y * b))
+}
+
+pub fn conic_of(c: &BCurve, close: Real) -> Option<Curve> {
+    let all = c.breaks();
+    if c.degree != 2 || c.is_polynomial() {
+        return None;
+    }
+    let first = c.between(all[0], all[1]).points;
+    let k = first[0][3] * first[2][3] / (first[1][3] * first[1][3] * 4.0);
+    let s = k * 4.0 - 1.0;
+    if !(s > 0.0) {
+        return None;
+    }
+    let [a, b] = [0, 2].map(|i| nurbs::drop(first[i]) - nurbs::drop(first[1]));
+    let round = ellipse(nurbs::drop(first[1]) + (a + b) * (k * 2.0 / s), (a + b) * (k.sqrt() / s), (a - b) * (k / s).sqrt()).0;
+    let on = |p: V3| round.point(round.nearest_whole(p)).dist(p) <= close;
+    if all.windows(2).all(|w| (0..5).all(|i| on(c.point(lerp(w[0], w[1], real(i) / 4.0))))) { Some(round) } else { None }
+}
+
+fn ellipse(o: V3, u: V3, v: V3) -> (Curve, [Real; 2]) {
     let size = u.norm() * v.norm();
     let square = numeric::tol::negligible(u.dot(v), size);
     let s = if square { ZERO } else { HALF * (TWO * u.dot(v)).atan2(u.norm2() - v.norm2()) };

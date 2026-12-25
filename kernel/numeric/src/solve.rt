@@ -60,8 +60,8 @@ pub fn two(a: Real, b: Real, c: Real, d: Real, r: [Real; 2]) -> Option<[Real; 2]
 
 /// Solves a system whose row `i` holds entries in columns `i - band ..= i + band` only, totally positive as those of
 /// B-spline interpolation are, so that elimination needs no pivots (de Boor, Pinkus 1977). `rows[i]` lists those
-/// `2 band + 1` entries, and `b[i]` is a point.
-pub fn banded(mut rows: Vec<Vec<Real>>, band: usize, mut b: Vec<[Real; 4]>) -> Vec<[Real; 4]> {
+/// `2 band + 1` entries, and `b[i]` is a point of each of the curves sought.
+pub fn banded(mut rows: Vec<Vec<Real>>, band: usize, mut b: Vec<Vec<[Real; 4]>>) -> Vec<Vec<[Real; 4]>> {
     let n = rows.len();
     for i in 0..n {
         let pivot = rows[i][band];
@@ -75,19 +75,22 @@ pub fn banded(mut rows: Vec<Vec<Real>>, band: usize, mut b: Vec<[Real; 4]>) -> V
                         rows[r][band + c - shift] -= k * x;
                     }
                 }
-                for d in 0..4 {
-                    b[r][d] -= k * b[i][d];
+                let (done, todo) = b.split_at_mut(r);
+                for (x, y) in todo[0].iter_mut().flatten().zip(done[i].iter().flatten()) {
+                    *x -= k * *y;
                 }
             }
         }
     }
     for i in (0..n).rev() {
-        for d in 0..4 {
-            let mut x = b[i][d];
-            for c in 1..(band + 1).min(n - i) {
-                x -= rows[i][band + c] * b[i + c][d];
+        let (todo, done) = b.split_at_mut(i + 1);
+        for (r, k) in done.iter().zip(&rows[i][band + 1..]) {
+            for (x, y) in todo[i].iter_mut().flatten().zip(r.iter().flatten()) {
+                *x -= *k * *y;
             }
-            b[i][d] = x / rows[i][band];
+        }
+        for x in todo[i].iter_mut().flatten() {
+            *x /= rows[i][band];
         }
     }
     b
@@ -104,8 +107,8 @@ mod tests {
         assert_eq!(x, vec![ONE, TWO]);
         assert!(dense(vec![ONE, TWO, TWO, Real::new(4.0)], vec![ONE, ONE], 2).is_none());
         let rows = vec![vec![ZERO, TWO, ONE], vec![ONE, Real::new(3.0), ONE], vec![ONE, TWO, ZERO]];
-        let x = banded(rows, 1, vec![[Real::new(3.0); 4], [Real::new(5.0); 4], [Real::new(3.0); 4]]);
-        for p in x {
+        let x = banded(rows, 1, [3.0, 5.0, 3.0].map(|x| vec![[Real::new(x); 4]; 2]).to_vec());
+        for p in x.concat() {
             assert!((p[0] - 1.0).abs() < 1e-15);
         }
     }

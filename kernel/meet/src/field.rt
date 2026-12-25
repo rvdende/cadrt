@@ -10,7 +10,7 @@ use std::cell::Cell;
 #[derive(Drop)]
 pub enum Field<'a> {
     Surface(&'a Surface, Cell<Option<Known>>),
-    Wall { curve: &'a Curve, range: [Real; 2], on: &'a Surface, tips: [Option<(V3, V3)>; 2], close: Real },
+    Wall { curve: &'a Curve, range: [Real; 2], on: &'a Surface, near: Cell<Option<V2>>, tips: [Option<(V3, V3)>; 2], close: Real },
     Slip { on: &'a Surface, near: Box<Field<'a>>, way: Twist, rate: Real },
     Level { on: &'a Frame, f: &'a dyn Fn(V2) -> (Real, V2), off: &'a dyn Fn(V2) -> Real },
 }
@@ -60,13 +60,13 @@ impl<'a> Field<'a> {
             let q = on.invert(x + inward * x.dist(mid), None);
             Some((x, on.normal(if way == 0 { v2(v, q.y) } else { v2(q.x, v) }).cross(d)))
         };
-        Field::Wall { curve, range, on, tips: range.map(tip), close }
+        Field::Wall { curve, range, on, near: Cell::new(None), tips: range.map(tip), close }
     }
 
     pub fn again(&self) -> Field<'a> {
         match self {
             Field::Surface(s, _) => Field::of(*s),
-            Field::Wall { curve, range, on, tips, close } => Field::Wall { curve: *curve, range: *range, on: *on, tips: *tips, close: *close },
+            Field::Wall { curve, range, on, tips, close, .. } => Field::Wall { curve: *curve, range: *range, on: *on, near: Cell::new(None), tips: *tips, close: *close },
             Field::Slip { on, way, rate, .. } => Field::slip(*on, *way, *rate),
             Field::Level { on, f, off } => Field::Level { on: *on, f: *f, off: *off },
         }
@@ -186,10 +186,13 @@ impl Field<'_> {
                 let slope = on.vector(d.x, d.y, 1.0);
                 Some(((y + x.z) / slope.norm(), v2(x.x, x.y), slope.unit()))
             }
-            Field::Wall { curve, range, on, tips, close } => {
+            Field::Wall { curve, range, on, near, tips, close } => {
                 let t = curve.nearest(p, range[0], range[1]);
                 let x = curve.point(t);
-                let q = on.invert(x, None);
+                let q = on.invert(x, near.get());
+                if let Surface::Spline(_) = on {
+                    near.set(Some(q));
+                }
                 let tip = tips.iter().flatten().find(|e| e.0.dist(x) <= *close);
                 let n = tip.map_or_else(|| on.normal(q).cross(curve.tangent(t)), |e| e.1);
                 Some(((p - x).dot(n), q, n))

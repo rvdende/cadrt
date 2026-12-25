@@ -5,8 +5,8 @@
 use numeric::{Elementary, HALF, ONE, Real, TWO, ZERO};
 use numeric::tol::{noise, Tol};
 use geom::{Frame, V3};
-use nurbs::{lift, BCurve};
-use shape::{Curve, Surface};
+use nurbs::{drop, lift, BCurve};
+use shape::{conic_of, Curve, Sheet, Surface};
 
 /// One of the second-degree kinds as `|p - o|² - k (d · (p - o))² = c`.
 #[derive(Drop)]
@@ -262,8 +262,26 @@ pub fn flat(plane: &Frame, s: &Surface, at: V3, size: Real, tol: &Tol, touch: Re
             let ring = |r: Real| Curve::Circle { f: f.at(f.o + f.z * h), r };
             [major + w, major - w].into_iter().filter(|r| *r > merge).map(ring).collect()
         }
-        Surface::Spline(_) => return None,
+        Surface::Spline(sheet) => return moved(plane, sheet, size, tol),
     })
+}
+
+fn moved(plane: &Frame, sheet: &Sheet, size: Real, tol: &Tol) -> Option<Vec<Curve>> {
+    let o = sheet.orbit()?;
+    let (f, n, c) = (&o.frame, plane.z, o.frame.z.dot(plane.z));
+    let height = |p: V3| (p - plane.o).dot(n);
+    let blur = noise(sheet.bounds.reach().max(plane.o.norm()));
+    let told = |c: BCurve| conic_of(&c, blur).unwrap_or_else(|| Curve::spline(c));
+    if o.slides() {
+        let onto = |h: &nurbs::H| lift(drop(*h) - f.z * (height(drop(*h)) / c), h[3]);
+        let across = || told(BCurve { points: o.profile.points.iter().map(onto).collect(), ..o.profile.clone() });
+        return if blur <= tol.fit * c.abs() { Some(vec![across()]) } else { None };
+    }
+    if !(c.abs() * size <= tol.fit && height(f.o).abs() <= tol.fit) {
+        return None;
+    }
+    let across = |to: V3| o.trace(&Frame::toward(f.o, f.z, to), tol.fit).map(told);
+    Some(vec![across(n.cross(f.z))?, across(f.z.cross(n))?])
 }
 
 #[cfg(test)]

@@ -583,3 +583,38 @@ fn balls_that_ride_a_closed_free_form_rim() {
         holds(fillet(&both, &foot, r, Crossing::RunOn), PI * h * (a * a + (a + w) * (a + w)) + fill);
     }
 }
+
+#[test]
+fn a_chamfer_round_an_elliptic_hole() {
+    for k in 0..6 {
+        let f = tumbled(k);
+        let hole = made(extrude(&on(&f, vec![elliptic(v2(15.0, 10.0), 6.0, 3.0, 0.0, PI * TWO)]), f.z * 4.0));
+        let plate = made(cut(&made(block(&f, [30.0, 20.0, 4.0].map(Real::new))), &[&hole]));
+        let rim = picked(&plate, &|p| {
+            let q = f.local(p);
+            (q.z - 4.0).abs() < 1e-9 && q.x > 1.0 && q.x < 29.0 && q.y > 1.0 && q.y < 19.0
+        });
+        let b = made(bevel(&plate, &bevels(&plate, &rim, &|p| (f.local(p).z - 4.0).abs() < 1e-9, Width::Both(ONE, ONE)), false));
+        let m = mass(&b);
+        assert!((m.volume - 2158.2254590595167).abs() < 1e-5, "{}", m.volume);
+        assert!((m.area - 1587.439248694166).abs() < 1e-5, "{}", m.area);
+    }
+}
+
+#[test]
+fn rims_over_ellipses_in_four_conic_arcs() {
+    let sizes = [[9.020201794348527, 4.4273457811431545, 7.847893696949331, 1.9513121140958571], [7.0086831119760244, 4.115920536150574, 4.2794377555695275, 0.9907262202163719]];
+    for k in 0..8 {
+        let f = tumbled(k);
+        let [a, b, h, r] = sizes[k % 2].map(|x: f64| Real::new(x));
+        let tips = [v2(a, ZERO), v2(ZERO, b), v2(-a, ZERO), v2(ZERO, -b)];
+        let quarter = |i: usize| {
+            let (p, q) = (tips[i], tips[(i + 1) % 4]);
+            nurbs::BCurve::bezier(vec![nurbs::lift(p.flat(), 1.0), nurbs::lift((p + q).flat(), HALF.sqrt()), nurbs::lift(q.flat(), 1.0)])
+        };
+        let post = made(extrude(&on(&f, (0..4).flat_map(|i| spline(&quarter(i))).collect()), f.z * h));
+        let round = shape::Curve::Ellipse { f: Frame::WORLD, a, b }.length(ZERO, shape::TURN);
+        let gone = round * r * r * (ONE - PI / 4.0) - PI * r.powi(3) * (Real::new(5.0) / 3.0 - PI / 2.0);
+        topped(&post, &f, h, r, PI * a * b * h - gone);
+    }
+}
