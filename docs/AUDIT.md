@@ -13,7 +13,7 @@
 [x] 12 sheet turning(): chord zero -> turn 0 (closed single bezier span)
 [x] 13 alike/knots_in: inner knots multiplicity degree+1 -> singular solve -> NaN
 [x] 14 Tol::of fit below noise(reach) far from origin
-[ ] 15 fit places/fit_values/fit_surface give up silently
+[ ] 15 fit places/fit_values/fit_surface give up silently (fit_values and fit_rows now say when rounding leaves a function unknown; fit_surface does not)
 [x] 16 spline::sample flatness from 3 points -> hull
 [x] 17 NaN loops: Sheet::beyond, spline::foot, roots::bernstein, spline::integral
 [x] 18 BCurve::bezier no degree check
@@ -31,18 +31,18 @@ A wrong solid returned as Ok:
 [x] M6 pyramid circle, tip below plane (Surface::cone h<0) (= audit1 #8)
 [x] M7 axis crossing from samples (done with rule.within)
 [x] M8 torus c.x ~ r within tol -> one decision: major = minor
-[ ] M9 Wire::on: loops crossing/self-crossing not refused
-[ ] M10 screw: overlapping turns / axis inside / edge on axis (Cylinder r 0)
+[x] M9 Wire::on: loops crossing/self-crossing not refused
+[ ] M10 screw: overlapping turns and an axis inside are refused; an edge on the axis is refused too, and has an answer
 B refused / broken candidates:
 [ ] M11 change.rt room & skin cover: fixed room one diagonal past the OLD body (push cube top by 3; taper apex far up; sharp wedge)
-[ ] M12 join smooth -> touch promise false (teardrop hollow)   [ ] M13 pipe/ball touch promises  [x] M22 covers one group in change.rt:90 [ ] M26 thicken crossing sheets group 0. cure: promise excludes only the shared curve
+[x] M12 join smooth -> touch promise false (teardrop hollow)   [x] M13 pipe/ball touch promises  [x] M22 covers one group in change.rt:90 [x] M26 thicken crossing sheets group 0. cure: promise excludes only the shared curve
 [ ] M14 shell with open face tangent to kept (box top filleted, open top, inward): end wall square to face
-[ ] M15 near.rt hit: only nearest open edge gates; judge against every end edge
-[ ] M16 sharp growth of cone with apex: judge apex by gap  [ ] M17 side of apex from arbitrary normal  [ ] M18 corner side: angle-weighted pseudonormal (Baerentzen & Aanaes)
+[x] M15 near.rt hit: only nearest open edge gates; judge against every end edge
+[x] M16 sharp growth of cone with apex: judge apex by gap  [x] M17 side of apex from arbitrary normal  [ ] M18 corner side: angle-weighted pseudonormal (Baerentzen & Aanaes)
 [ ] M19 creases meeting a sheet's rim (several at one vertex): ball + gate planes
 [x] M20 closed one-curve loop with a corner at closing: tube draw, pyramid, (=audit1 #9) halve
 [x] M21 halved compares ends exactly -> within tol
-[x] M23 rule::solid guesses -> refuses if unknown. [ ] M23b a rule that tells: l-block-inside-round-deleted, rounded-block-top-moved-up, rounded-box-sides, rounded-pocket-walls, star-handle are refused for want of it
+[x] M23 rule::solid guesses -> refuses if unknown. [x] M23b a rule that tells: l-block-inside-round-deleted, rounded-block-top-moved-up, rounded-box-sides, rounded-pocket-walls, star-handle are refused for want of it
 [ ] M24 pipe `clear` tested at one end  [ ] M25 nearest foot of trimmed free-form face
 C: [ ] M27 extrude_sheet in-plane line refused [ ] M28 draft round r<0 [ ] M29 thicken negative back [ ] M30 fence smooth at midpoint only; moved only line/circle [ ] M31 lumps unwrap_or(0) [ ] M32 VERTEX_LOOP not at pole [ ] M33 pipe along edge convex->concave
 
@@ -55,11 +55,11 @@ C: [ ] M27 extrude_sheet in-plane line refused [ ] M28 draft round r<0 [ ] M29 t
 [x] B6 spline poles with differing normals = tips (oblique/elliptic cone cut by plane through tip) -> arcs dropped
 [x] B7 sew couples: order by tangent angle first, bend only on ties (parabola at half edge length)
 [x] B8 split reach/at: endless for zero end speed; 4 samples -> sign of (p-o).p'
-[ ] B9 Chart cut_up/whole: torus cover without loops -> cover as two rings, drop cut_up
-[ ] B10 sections/follow: End::Out means two things; count lost; stops put onto both surfaces
+[x] B9 Chart cut_up/whole: torus cover without loops -> cover as two rings, drop cut_up
+[x] B10 sections/follow: End::Out means two things; count lost; stops put onto both surfaces
 [x] B11 hits: overlap with part of a spline surface -> break where foot crosses knot lines (with #7)
 [?] B12 settle thin hole (fixed d00c13b)
-[ ] B13 conic flat: huge ellipses (EPS*a > fit) -> rational Bezier arc in the box like open
+[x] B13 conic flat: huge ellipses (EPS*a > fit) -> rational Bezier arc in the box like open
 [x] B14 inners rows 4..4096 then edge point -> intersect curves themselves / refuse
 [?] B15 1/64 (fixed d00c13b)
 [x] B16 dissolve: same surface tested only over shared edge's length -> both faces' boxes

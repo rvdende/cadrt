@@ -1,13 +1,13 @@
 # Progress
 
-State on 2026-12-23. [DESIGN.md](DESIGN.md) says what the parts are for.
+State on 2026-12-25. [DESIGN.md](DESIGN.md) says what the parts are for.
 
 ## Suites
 
 | Suite | Passed | Note |
 |---|---|---|
-| brep-bench (624 cases) | 579 | By the bench's own harness: 29 are refused, 12 run out of time, 2 are missing, 1 is built without a settled number to hold it against, and 1 is called wrong (`swept/tumbling-torus-half-turn`, of whose STEP file the harness gets no triangles). The twelve are bodies that tumble or turn round a torus, bodies carried along a spline, and the five-axis dome |
-| brep-conformance 3.0.2 (5136 cases, without NIST's files) | 4649 | cadrt offers what 4858 of the cases call, and passes 95.7% of those. 57 fail, none crash, 13 run out of time, 139 are refused. 37 of those that fail are creases where a chain turns more tightly than its ball, which were not judged before cadrt answered `raycast`. [The run](results/conformance.txt) |
+| brep-bench (624 cases) | 591 | By the bench's own harness: 19 are refused, 9 run out of time, 2 are missing, 2 are built without a settled number to hold them against, and 1 is called wrong (`cnc/ball-end-surface-raster`, whose volume and area are right: see the known faults). 8 of those refused ask for what cadrt does not offer yet, gears cut by hobs and mills carried along splines. The nine are tori that tumble, and bodies carried along a spline |
+| brep-conformance 3.0.2 (5136 cases, without NIST's files) | 4957 | cadrt offers what 4969 of the cases call, and passes 99.8% of those. 1 fails, 2 run out of time, 9 are refused, none crash. [The run](results/conformance.txt) |
 
 ## Parts
 
@@ -22,22 +22,21 @@ State on 2026-12-23. [DESIGN.md](DESIGN.md) says what the parts are for.
 | `draw` | Meshes of solids, edges and their hidden parts as polylines, and the least distance between two solids. That a mesh is closed is a type invariant, and proved |
 | `swept` | What a body passes through as it slides, turns or screws, one motion after another |
 | `edit` | Faces moved, replaced, drafted, pushed and deleted. Free-form faces cannot be pushed yet |
-| `step` | Files written, AP214. Read: AP203, AP214 and AP242, faceted and tessellated faces, every kind of spline and conic, voids, and assemblies with their placements; loose faces are sewn by `engine::stitch` and mended within the file's own uncertainty |
+| `step` | Files written, AP214. Read: AP203, AP214 and AP242, faceted and tessellated faces, every kind of spline and conic, voids, and assemblies with their placements; loose faces are sewn by `engine::stitch` and mended within the file's own uncertainty; a face on a surface that closes with a corner, or has creases, is cut into smooth ones, and one whose outline does not close is refused |
 | `trial` | Tests that need several crates, each against a volume in closed form, on frames that are aslant |
 | `skin` | Solids grown and shrunk, shells, sheets thickened; corners rounded or sharp. An offset that folds over itself is refused |
 | `call` | The protocol of brep-conformance (1.1.0): every request, its refusals and its replies, read from and written to JSON lines, and `call`, the one function through which every request reaches a kernel. Proved |
 | `cadrt` | `call`'s kernel trait, carried out by cadrt's crates; `cadrt/serve` is the adapter, a program that answers standard input with `call::serve`. What the program reads, writes and exits with is proved |
-| `blend` | Fillets by a rolling ball and chamfers, mitred or closed flat, along any edges. A fillet's radius is the same all along; a chamfer's widths may change. At an inside corner where edges that stand out meet one that does not the ball rolls about what is there, as the spec of a rolling ball has it. Runs that meet at a corner where every other edge bends as they do are rounded apart and cross there; about a turn tighter than itself the ball pivots, and covers what lies between its runs up to the plane through its centre. A chain runs on through turns within `chain_angle` (5°); the ball rides the rim of a ledge narrower than itself; a round run on past its edge stops where its ball has passed the face it runs into; a ball too big for the bend it rolls round is refused |
+| `blend` | Fillets by a rolling ball and chamfers, mitred or closed flat, along any edges. A fillet's radius may change evenly along its chain (`vary`), and so may a chamfer's widths. At an inside corner where edges that stand out meet one that does not the ball rolls about what is there, as the spec of a rolling ball has it. Runs that meet at a corner where every other edge bends as they do are rounded apart and cross there; in a turn tighter than itself the ball goes on, and what it sweeps is cut where it crosses itself. A chain runs on through turns within `chain_angle` (5°); the ball rides the rim of a ledge narrower than itself; a round run on past its edge stops where its ball has passed the face it runs into; a ball too big for the bend it rolls round is refused |
 
 ## Speed
 
-Against [concrete](https://github.com/Paulllux/concrete) (C++, MIT), over the 469 cases that both passed on 2026-12-19, each on one
-core and the least of three: 3.7 times as slow by the geometric mean, totals 51 s against 1.5 s. The worst are offsets of spheroids and
-rims of splines, where the time goes to the point of a spline surface that is nearest. cadrt uses one thread.
-
-Measured when 202 cases passed, and not since: against cadrs on one quiet core of gray, over those cases, each timed alternately and the least of two kept: geometric mean
-0.81 of cadrs's time, 34 cases more than twice as slow, totals 7.1 s against 4.9 s (13.5 s before searches had a tree of
-boxes and polynomials stopped allocating).
+Against [concrete](https://github.com/Paulllux/concrete) (C++, MIT), over the 594 cases that both build, each alone on one core,
+the least of three first runs, with the STEP file written: 2.26 times as slow by the geometric mean (1.75 ms against 0.77 ms), and
+1.86 times in the middle case. cadrt is the faster in 151 of the cases and within twice concrete's time in 313. The first race, on
+2026-12-24 over 589 cases, had it 7.1 times as slow. What is left is mostly swept bodies (19 times), where concrete has a route of
+its own for each kind of tool and motion and cadrt has one for all, and free-form solids (10 times). For this race the adapter was
+built with `whole_program = True`, which is worth 3% and which the build files do not set yet. cadrt uses one thread.
 
 ## The language
 
@@ -100,26 +99,42 @@ has been fixed and what is open.
 
 ## Next
 
-1. Corners tighter than the ball: past the turn the ball should go on, shrinking to keep touching both walls and the top, where
-   now it pivots and leaves a crease. This needs the envelope of a ball that changes as it moves (a canal surface), and so do
-   fillets of varying radius and full rounds. Then the other blends not offered yet: several radii at a corner, curvature
-   matched, between named faces, corners set back.
-2. The refusals of what cadrt should build, most of them blends along chains of earlier rounds and rims.
-3. Contracts: the engine's rule, then the kernel's own obligations in `call::Kernel`'s contracts.
-4. No panics: the bounds of indices proved instead of checked, module by module, from `numeric` up.
+1. What has a clear answer and is refused: the first of the known faults.
+2. Speed: sweeps and free-form solids.
+3. The blends not offered yet: several radii at a corner, curvature matched, between named faces, corners set back, full rounds.
+4. Contracts: the engine's rule, then the kernel's own obligations in `call::Kernel`'s contracts.
+5. No panics: the bounds of indices proved instead of checked, module by module, from `numeric` up.
+
+## Checked
+
+Beside the two suites and each crate's own tests, on this state:
+
+- 7500 random pairs of boxes a hair apart, every boolean against its exact volume in rational arithmetic: none wrong, 7 refused.
+- 2400 random pairs of round, turned and free-form bodies a hair apart, against what the volumes of their booleans must add up to
+  and against the most that their difference can hold: none wrong, 23 refused.
+- Every bench case after each change, against the answers of the state before: volumes, areas and faces.
 
 ## Known faults
 
-- Two rounds that cross: `fillets/crowned-bar-on-a-hub` takes the union of what each takes run on into the face across,
-  `fillets/slight-chain-kinks` measures each to its own end and overlaps them in the wedge between. They agree where the
-  faces across are square to the edges, and not between arcs at a slight inward kink, where the second arc's round run on
-  stays inside the first arc's wall. cadrt runs on; those kinks are refused. To be raised with the suite.
-
+- Refused, with a clear answer: a face pushed further than the body is large; a shell open at a flat face that the walls reach only
+  through rounds; a draft so steep that a round's cone ends below the top; a screw whose profile has an edge on the axis.
+- Two slivers of edges, no longer than the tolerance, are kept in `cnc/ball-end-surface-raster`. In a STEP file such an edge, with one
+  vertex at both ends, reads as a whole circle.
+- Until this state a profile with one corner, turned all the way round, gave a solid without volume, and a face of a STEP file whose
+  surface closes with a corner was read with a wrong volume. Both are right now.
+- `fillets/analytic-pairs-off-axis` `17cb8f6279510014` fails by a truth that takes a cone without end where the pocket's wall ends at
+  its floor. The two other kernels in the suite's reports that build it, kentron and opencascade, agree with cadrt to 1e-5. To be
+  raised with the suite.
+- Curved bodies whose walls lie one to three tolerances apart may be refused: about one in 100 of the random pairs above. So are
+  rounds whose radius is within a few tolerances of that of the round they cross.
+- Free-form faces: two that share only part of a patch are refused, and one beside a face that is moved or deleted is not run on past
+  its own edge (`modify/delete-faces-closing-past-their-edges`).
+- A round that ends at an unnamed edge of a few degrees is refused, and so are chamfers that would have to die out at a tip.
+- A mesh of a face whose outline crosses itself is never finished.
 - Offsets past a surface's radius of curvature need the moved face cut where it crosses itself: refused
-  (`offset/elliptic-cylinder-shrunk-past-its-curvature`, `offset/l-block-rounded-inside-grown-past-its-round`).
-- `edit/rounded-box-top-rim-chain-deleted` is refused: curves where extended faces meet are not followed.
-- Swept bodies: turns of a screw that overlap those before them are refused, as a wall that crosses itself is not cut there. So
-  are some rings that fold over themselves as they go (`swept/ring-pushed-in-*`); tori that tumble and rings carried along a
-  spline run out of time.
+  (`offset/elliptic-cylinder-shrunk-past-its-curvature`).
+- Swept bodies: turns of a screw that overlap those before them are refused, as a wall that crosses itself is not cut there. A
+  ring slid so nearly in its own plane that it folds over itself is built in some cases and refused in others, and at the very limit
+  of that the kernel never ends; tori that tumble and rings carried along a spline run out of time.
 - `measure` and the methods that halve until they fit give up without a word at their least step. A fit of something that
   jumps is the worst of it: it crowds its knots at the jump, and every later search on the surface works through them.
