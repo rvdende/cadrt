@@ -12,10 +12,8 @@ use geom::{v2, Bounds, V2, V3};
 use make::{cover, sheet, Drive};
 use meet::{contours, laid, Tail};
 use nurbs::basis::clamped;
-use nurbs::{fit_surface, lift, Patch};
+use nurbs::{fit_surface, lift, Patch, QUINTIC};
 use shape::{Sheet, Surface, TURN};
-
-const DEGREE: usize = 5;
 
 #[derive(Drop)]
 struct Chart<'a> {
@@ -253,9 +251,9 @@ impl Walls {
         if !nodes().iter().all(|&x| known(lerp(c.across[0], c.across[1], x))) {
             return None;
         }
-        let knots = [clamped(&c.across, DEGREE, 1), clamped(&c.spell, DEGREE, 1)];
+        let knots = [clamped(&c.across, QUINTIC, 1), clamped(&c.spell, QUINTIC, 1)];
         let at = |a: Real, t: Real| lift((c.at)(a, t).unwrap_or(V3::ZERO), 1.0);
-        Some(Sheet::new(fit_surface([DEGREE; 2], knots, [false; 2], self.search.tol.fit, &at)))
+        Some(Sheet::new(fit_surface([QUINTIC; 2], knots, [false; 2], self.search.tol.fit, &at)))
     }
 
     fn charts<'a>(&self, on: &[&Region], m: &'a Drive, w: [Real; 2], rate: Real, size: Real) -> Made<Vec<Chart<'a>>> {

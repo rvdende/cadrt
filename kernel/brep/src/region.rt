@@ -270,17 +270,23 @@ impl Region {
 
     pub fn rim(&self, p: V3) -> Option<(V3, Real)> {
         let (_, [i, j], t) = self.nearest_edge(p)?;
-        let (l, path) = (&self.loops[i], &self.loops[i][j]);
+        let path = &self.loops[i][j];
         let x = path.curve.point(t);
         let at = |y: V3| y.dist(x) <= noise(x.norm());
-        let pair = if at(path.from()) { [(j + l.len() - 1) % l.len(), j] } else if at(path.to()) { [j, (j + 1) % l.len()] } else { return Some((x, HALF * shape::TURN)) };
+        let next = if at(path.from()) { j } else if at(path.to()) { (j + 1) % self.loops[i].len() } else { return Some((x, HALF * shape::TURN)) };
+        Some((x, self.corner(i, next)))
+    }
+
+    pub fn corner(&self, ring: usize, next: usize) -> Real {
+        let l = &self.loops[ring];
         let end = |k: usize, late: bool| {
             let q = &l[k];
             q.heading(q.range[if q.along == late { 1 } else { 0 }])
         };
-        let (back, on) = (-end(pair[0], true), end(pair[1], false));
+        let (back, on) = (-end((next + l.len() - 1) % l.len(), true), end(next, false));
+        let x = l[next].from();
         let n = self.surface.normal(self.surface.invert(x, None)) * if self.flip { -ONE } else { ONE };
-        Some((x, shape::wrap(n.dot(on.cross(back)).atan2(on.dot(back)), 0.0)))
+        shape::wrap(n.dot(on.cross(back)).atan2(on.dot(back)), 0.0)
     }
 
     pub fn inner(&self) -> V2 {

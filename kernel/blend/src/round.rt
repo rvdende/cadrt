@@ -16,7 +16,8 @@ use engine::{arrange, Piece};
 use geom::{both, Frame, V3};
 use meet::{hits, Field, Search};
 use shape::{Curve, Surface, TURN};
-use skin::{draw, rail, Drawing, Near, Origin, DEGREE};
+use nurbs::QUINTIC;
+use skin::{draw, rail, Drawing, Near, Origin};
 
 pub fn fillet(body: &Body, edges: &[usize], r: Real, crossing: Crossing) -> Made<Body> {
     rounded(body, edges, r, true, crossing, &[])
@@ -565,7 +566,7 @@ impl<'a, 'b, 'c> Roll<'a, 'b, 'c> {
         let surface = match c {
             Curve::Line { o, d } => Surface::Cylinder { f: Frame::on(*o, *d), r },
             Curve::Circle { f, r: major } => Surface::Torus { f: *f, major: *major, minor: r },
-            _ => Surface::spline(known(nurbs::fit_rows(DEGREE, knots(), (2, &skin::arc_knots()), ring, near.tol, &|t| near.loose(c, t), &|t| at(t).row()))?),
+            _ => Surface::spline(known(nurbs::fit_rows(QUINTIC, knots(), (2, &skin::arc_knots()), ring, near.tol, &|t| near.loose(c, t), &|t| at(t).row()))?),
         };
         let rails = [0, 1].map(|k| match touched[k] {
             Origin::Edge(e) => Ok(self.along(e, c, range, ring)),

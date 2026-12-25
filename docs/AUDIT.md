@@ -32,11 +32,11 @@ A wrong solid returned as Ok:
 [x] M7 axis crossing from samples (done with rule.within)
 [x] M8 torus c.x ~ r within tol -> one decision: major = minor
 [x] M9 Wire::on: loops crossing/self-crossing not refused
-[ ] M10 screw: overlapping turns and an axis inside are refused; an edge on the axis is refused too, and has an answer
+[x] M10 screw: overlapping turns and an axis inside are refused; an edge on the axis is no face
 B refused / broken candidates:
-[ ] M11 change.rt room & skin cover: fixed room one diagonal past the OLD body (push cube top by 3; taper apex far up; sharp wedge)
+[x] M11 change.rt room & skin cover: fixed room one diagonal past the OLD body (push cube top by 3; taper apex far up; sharp wedge)
 [x] M12 join smooth -> touch promise false (teardrop hollow)   [x] M13 pipe/ball touch promises  [x] M22 covers one group in change.rt:90 [x] M26 thicken crossing sheets group 0. cure: promise excludes only the shared curve
-[ ] M14 shell with open face tangent to kept (box top filleted, open top, inward): end wall square to face
+[x] M14 shell with open face tangent to kept (box top filleted, open top, inward): end wall square to face
 [x] M15 near.rt hit: only nearest open edge gates; judge against every end edge
 [x] M16 sharp growth of cone with apex: judge apex by gap  [x] M17 side of apex from arbitrary normal  [ ] M18 corner side: angle-weighted pseudonormal (Baerentzen & Aanaes)
 [ ] M19 creases meeting a sheet's rim (several at one vertex): ball + gate planes
@@ -44,7 +44,7 @@ B refused / broken candidates:
 [x] M21 halved compares ends exactly -> within tol
 [x] M23 rule::solid guesses -> refuses if unknown. [x] M23b a rule that tells: l-block-inside-round-deleted, rounded-block-top-moved-up, rounded-box-sides, rounded-pocket-walls, star-handle are refused for want of it
 [ ] M24 pipe `clear` tested at one end  [ ] M25 nearest foot of trimmed free-form face
-C: [ ] M27 extrude_sheet in-plane line refused [ ] M28 draft round r<0 [ ] M29 thicken negative back [ ] M30 fence smooth at midpoint only; moved only line/circle [ ] M31 lumps unwrap_or(0) [ ] M32 VERTEX_LOOP not at pole [ ] M33 pipe along edge convex->concave
+C: [ ] M27 extrude_sheet in-plane line refused [x] M28 draft round r<0 [x] M29 thicken negative back [ ] M30 fence smooth at midpoint only; moved only line/circle [ ] M31 lumps unwrap_or(0) [ ] M32 VERTEX_LOOP not at pole [ ] M33 pipe along edge convex->concave
 
 # Reviewer 2: brep meet engine (B = item number; snapshot e796a91, before d00c13b)
 [x] B1 region enclosed: slit loop [p, back] blows up (runs_left replaced it in d00c13b: TEST a slit, straight in tilted frame + curved)

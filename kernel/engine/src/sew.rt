@@ -16,9 +16,9 @@ pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol, holds: &impl Fn(V3) -> Op
     let faces = dissolve(a, kept, tol)?;
     let mut parts = Parts { vertices: a.points.clone(), edges: Vec::new(), faces: Vec::new() };
     let mut edge: BTreeMap<[usize; 3], usize> = BTreeMap::new();
-    for (p, users) in users(&faces) {
-        let piece = &a.pieces[p];
-        let couples = couples(a, &faces, p, users, tol, holds)?;
+    for (at, users) in users(&faces) {
+        let piece = &a.pieces[at];
+        let couples = couples(a, &faces, at, users, tol, holds)?;
         for pair in couples {
             let e = parts.edge(piece.curve.clone(), piece.range, piece.ends);
             for u in pair {
@@ -39,12 +39,7 @@ pub fn sew(a: &Arrangement, kept: Vec<Kept>, tol: Tol, holds: &impl Fn(V3) -> Op
 
 fn couples(a: &Arrangement, faces: &[Kept], piece: usize, users: Vec<([usize; 3], bool)>, tol: Tol, holds: &impl Fn(V3) -> Option<bool>) -> Made<Vec<[[usize; 3]; 2]>> {
     let p = &a.pieces[piece];
-    let ahead = users.iter().filter(|u| u.1).count();
-    if 2 * ahead != users.len() {
-        let p = p.mid();
-        return Err(Refusal::Failed(format!("the faces kept do not close about {}", brep::place(p))));
-    }
-    if ahead == 1 {
+    if users.len() == 2 {
         return Ok(vec![[users[0].0, users[1].0]]);
     }
     let t = HALF * (p.range[0] + p.range[1]);
@@ -178,8 +173,8 @@ fn dissolve(a: &Arrangement, kept: Vec<Kept>, tol: Tol) -> Made<Vec<Kept>> {
         let surface = &a.faces[first.face].region.surface;
         let loops = trace(surface, first.flip, &runs, &a.pieces, &a.points, tol.merge)?;
         let round = |l: &[Run]| brep::winding(surface, &l.iter().map(|r| a.pieces[r.piece].path(r.along)).collect::<Vec<brep::Path>>()) != [ZERO, ZERO];
-        let rim = |l: &Vec<Run>| round(l) && !l.iter().all(|r| runs.contains(&r.back()));
-        if surface.periods().iter().all(|p| p.is_some()) && !loops.iter().any(rim) {
+        let slit = |l: &Vec<Run>| l.iter().all(|r| runs.contains(&r.back())) && round(l);
+        if surface.periods().iter().all(|p| p.is_some()) && loops.iter().any(slit) {
             out.extend(members);
             continue;
         }

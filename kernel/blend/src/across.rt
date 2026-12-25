@@ -5,9 +5,8 @@
 use numeric::{Elementary, Real};
 use geom::V3;
 use nurbs::basis::clamped;
-use nurbs::H;
+use nurbs::{H, QUINTIC};
 use shape::Curve;
-use skin::DEGREE;
 
 #[derive(Clone, Copy)]
 pub struct Across {
@@ -64,5 +63,5 @@ pub fn knots(c: &Curve, range: [Real; 2], merge: Real) -> Vec<Real> {
         breaks.pop();
     }
     breaks.push(range[1]);
-    clamped(&breaks, DEGREE, 1)
+    clamped(&breaks, QUINTIC, 1)
 }

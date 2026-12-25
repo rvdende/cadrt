@@ -5,9 +5,12 @@
 use numeric::cheb::{contacts, pieces, smooth, within};
 use numeric::tol::noise;
 use numeric::{Elementary, HALF, INFINITY, PI, Real, Tol, ZERO};
-use brep::{Parts, Region, Side};
+use brep::{known, Made, Parts, Region, Side, Use};
 use geom::{Bounds, V3};
-use shape::Curve;
+use nurbs::basis::following;
+use nurbs::QUINTIC;
+use shape::{Curve, Surface};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 #[derive(Drop)]
@@ -24,6 +27,7 @@ pub struct Near<'a> {
     pub bounds: Bounds,
     pub room: Bounds,
     boxes: Vec<Bounds>,
+    pub flush: BTreeSet<usize>,
 }
 
 #[derive(Drop)]
@@ -57,7 +61,7 @@ impl<'a> Near<'a> {
         let grown = bounds.grow(most);
         let tol = brep::tol(&grown, parts.faces.iter());
         let room = make::room(&grown);
-        Near { parts, kept, thick, sharp, sheet, tol, regions, users, meeting, bounds, room, boxes }
+        Near { parts, kept, thick, sharp, sheet, tol, regions, users, meeting, bounds, room, boxes, flush: BTreeSet::new() }
     }
 
     pub fn within(&self, range: [Real; 2], bounds: [Real; 2], f: &impl Fn(Real) -> Real) -> bool {
@@ -113,13 +117,107 @@ impl<'a> Near<'a> {
         self.users[e].iter().filter(|u| self.kept[u.0]).count() == 1
     }
 
+    pub fn square(&self, e: usize) -> bool {
+        self.sheet || self.flush.contains(&e)
+    }
+
+    pub fn smooth(&self, e: usize, far: Real) -> bool {
+        let (u, edge) = (&self.users[e], &self.parts.edges[e]);
+        u.len() == 2
+            && self.together(edge.range, &|t| {
+                let p = edge.curve.point(t);
+                [u[0], u[1]].map(|u| self.out(u.0, p) * far)
+            })
+    }
+
+    pub fn offset(&self, f: usize, by: Real) -> Made<Option<Surface>> {
+        let face = &self.parts.faces[f];
+        let by = if face.flip { -by } else { by };
+        if let Some(s) = face.surface.offset(by, self.tol.merge) {
+            return Ok(Some(s));
+        }
+        let Surface::Spline(sheet) = &face.surface else { return Ok(None) };
+        let knots = |k: usize| following(&sheet.s.knots[k], sheet.s.degree[k], QUINTIC);
+        let at = |u: Real, v: Real| {
+            let q = geom::v2(u, v);
+            nurbs::lift(face.surface.point(q) + face.surface.normal(q) * by, 1.0)
+        };
+        Ok(Some(Surface::spline(match sheet.orbit() {
+            Some(o) => {
+                let (across, x) = (1 - o.way, sheet.range(o.way)[0]);
+                let moved = |t: Real| if o.way == 0 { at(x, t) } else { at(t, x) };
+                o.sheet(&known(nurbs::fit_values(QUINTIC, knots(across), sheet.wraps[across], self.tol, &|_| ZERO, &moved))?)
+            }
+            None => nurbs::fit_surface([QUINTIC, QUINTIC], [knots(0), knots(1)], sheet.wraps, self.tol.fit, &at),
+        })))
+    }
+
+    pub fn leans(&self, f: usize, u: &Use, by: Real) -> bool {
+        let Some(g) = self.other(u.edge, f).filter(|_| self.ends(u.edge) && !self.square(u.edge)) else { return false };
+        let (edge, merge, size) = (&self.parts.edges[u.edge], self.tol.merge, self.bounds.diagonal());
+        !self.within(edge.range, [-INFINITY, merge], &|t| {
+            let p = edge.curve.point(t);
+            let n = self.out(g, p);
+            let past = self.out(f, p).dot(n) * by;
+            if past.abs() <= merge { ZERO } else { self.into(f, u.edge, u.along, t).dot(n) * past.signum() * size + past.abs() }
+        })
+    }
+
+    pub fn open(&mut self, by: Real) -> Made<BTreeSet<usize>> {
+        let mut off = BTreeSet::new();
+        for o in (0..self.kept.len()).filter(|&f| !self.kept[f]) {
+            for u in self.parts.faces[o].loops.iter().flatten() {
+                let Some(f) = self.beside(u, o, by).filter(|&f| !self.meets(f, o, by).unwrap_or(false)) else { continue };
+                let mut run = vec![f];
+                let mut walled = false;
+                let mut k = 0;
+                while k < run.len() && !self.one(f, o, u.edge) {
+                    for w in self.parts.faces[run[k]].loops.iter().flatten() {
+                        let Some(g) = self.beside(w, run[k], by).filter(|g| !run.contains(g)) else { continue };
+                        if self.meets(g, o, by)? {
+                            walled = true;
+                        } else if !self.one(g, o, w.edge) {
+                            run.push(g);
+                        }
+                    }
+                    k += 1;
+                }
+                if walled {
+                    off.extend(run);
+                } else {
+                    self.flush.insert(u.edge);
+                }
+            }
+        }
+        Ok(off)
+    }
+
+    fn beside(&self, u: &Use, f: usize, by: Real) -> Option<usize> {
+        self.other(u.edge, f).filter(|&g| self.kept[g] && self.smooth(u.edge, by))
+    }
+
+    pub fn one(&self, f: usize, g: usize, e: usize) -> bool {
+        let [a, b] = [f, g].map(|f| &self.parts.faces[f].surface);
+        a.same(b, &|| self.parts.edges[e].mid_point(), self.bounds.diagonal(), self.tol.merge).is_some()
+    }
+
+    fn meets(&self, f: usize, g: usize, by: Real) -> Made<bool> {
+        let Some(moved) = self.offset(f, by)? else { return Ok(false) };
+        let mut parts = Parts::new();
+        for s in [&moved.past(self.bounds.diagonal()), &self.parts.faces[g].surface] {
+            make::cover(&mut parts, s, &self.room);
+        }
+        let group: Vec<usize> = (0..parts.faces.len()).collect();
+        Ok(engine::regions(&engine::Candidates::new(&parts, parts.regions(), &group), self.tol)?.len() > group.len())
+    }
+
     fn gate(&self, f: usize, e: usize, t: Real, p: V3, n: V3) -> [bool; 2] {
         let merge = self.tol.merge;
         let along = self.users[e].iter().find(|u| u.0 == f).is_some_and(|u| u.1);
         let into = self.into(f, e, along, t);
         let x = self.parts.edges[e].curve.point(t);
         let (gap, way) = match self.other(e, f) {
-            Some(g) if !self.sheet => {
+            Some(g) if !self.square(e) => {
                 let up = self.out(g, x).dot(into);
                 if up.abs() * self.bounds.diagonal() <= merge {
                     return [true, true];

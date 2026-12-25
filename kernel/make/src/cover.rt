@@ -2,12 +2,18 @@
 
 #![dialect(Rust)]
 
-use numeric::Real;
+use numeric::{Real, ZERO};
 use brep::{Parts, Use};
-use geom::{v3, Bounds, Frame, V3};
+use geom::{v2, v3, Bounds, Frame, V3};
 use shape::{Curve, Surface, TURN};
 
+pub type Window = [[Option<Real>; 2]; 2];
+
 pub fn cover(parts: &mut Parts, s: &Surface, within: &Bounds) {
+    cover_part(parts, s, &[[None; 2]; 2], within);
+}
+
+pub fn cover_part(parts: &mut Parts, s: &Surface, window: &Window, within: &Bounds) {
     let loops = match s {
         Surface::Plane(f) => {
             let b = seen(f, within);
@@ -21,18 +27,6 @@ pub fn cover(parts: &mut Parts, s: &Surface, within: &Bounds) {
             };
             vec![(0..4).map(side).collect()]
         }
-        Surface::Cylinder { f, r } => {
-            let b = seen(f, within);
-            vec![ring(parts, f, b.lo.z, *r, true), ring(parts, f, b.hi.z, *r, false)]
-        }
-        Surface::Cone { f, sin, cos } => {
-            let high = seen(f, within).hi.z;
-            if high <= 0.0 {
-                return;
-            }
-            vec![ring(parts, f, high, high * sin / cos, false)]
-        }
-        Surface::Sphere { .. } | Surface::Torus { .. } => Vec::new(),
         Surface::Spline(sheet) => {
             let sides = [(0, 0, true), (1, 1, true), (0, 1, false), (1, 0, false)];
             let mut runs = Vec::new();
@@ -52,18 +46,62 @@ pub fn cover(parts: &mut Parts, s: &Surface, within: &Bounds) {
                 vec![runs]
             }
         }
+        _ => {
+            let room = match s {
+                Surface::Cylinder { f, .. } => {
+                    let b = seen(f, within);
+                    [Some(b.lo.z), Some(b.hi.z)]
+                }
+                Surface::Cone { f, cos, .. } => [Some(ZERO), Some(seen(f, within).hi.z / cos)],
+                _ => s.poles(),
+            };
+            let [lo, hi] = [0, 1].map(|k| window[1][k].or(room[k]));
+            if matches!((lo, hi), (Some(lo), Some(hi)) if lo >= hi) {
+                return;
+            }
+            patch(parts, s, [window[0], [lo, hi]])
+        }
     };
     parts.face(s.clone(), false, loops);
 }
 
-fn seen(f: &Frame, b: &Bounds) -> Bounds {
-    Bounds::of(&b.corners().map(|p| f.local(p)))
+fn patch(parts: &mut Parts, s: &Surface, window: Window) -> Vec<Vec<Use>> {
+    let poles = s.poles();
+    let mut round = |parts: &mut Parts, way: usize, x: Real, along: bool| {
+        let (curve, range) = s.iso(way, x, [ZERO, TURN]);
+        let v = parts.vertex(curve.point(ZERO));
+        vec![Use { edge: parts.edge(curve, range, [v, v]), along }]
+    };
+    match window {
+        [[Some(a), Some(b)], [Some(lo), Some(hi)]] => {
+            let tip = [Some(lo) == poles[0], Some(hi) == poles[1]];
+            let mut at = [[0; 2]; 2];
+            for (j, y) in [lo, hi].into_iter().enumerate() {
+                at[0][j] = parts.vertex(s.point(v2(a, y)));
+                at[1][j] = if tip[j] { at[0][j] } else { parts.vertex(s.point(v2(b, y))) };
+            }
+            let mut ring = Vec::new();
+            for (way, k, along) in [(0, 0, true), (1, 1, true), (0, 1, false), (1, 0, false)] {
+                if way == 0 && tip[k] {
+                    continue;
+                }
+                let (curve, range) = if way == 0 { s.iso(0, [lo, hi][k], [a, b]) } else { s.iso(1, [a, b][k], [lo, hi]) };
+                let ends = if way == 0 { [at[0][k], at[1][k]] } else { at[k] };
+                ring.push(Use { edge: parts.edge(curve, range, ends), along });
+            }
+            vec![ring]
+        }
+        [[Some(a), Some(b)], _] => vec![round(parts, 1, a, false), round(parts, 1, b, true)],
+        [_, [Some(lo), Some(hi)]] => {
+            let ends = [(Some(lo) == poles[0], lo, true), (Some(hi) == poles[1], hi, false)];
+            ends.into_iter().filter(|e| !e.0).map(|e| round(parts, 0, e.1, e.2)).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
-fn ring(parts: &mut Parts, f: &Frame, z: Real, r: Real, along: bool) -> Vec<Use> {
-    let g = f.at(f.point(0.0, 0.0, z));
-    let v = parts.vertex(g.point(r, 0.0, 0.0));
-    vec![Use { edge: parts.edge(Curve::Circle { f: g, r }, [0.0, TURN], [v, v]), along }]
+fn seen(f: &Frame, b: &Bounds) -> Bounds {
+    Bounds::of(&b.corners().map(|p| f.local(p)))
 }
 
 pub fn room(b: &Bounds) -> Bounds {

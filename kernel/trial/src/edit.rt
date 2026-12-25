@@ -2,14 +2,17 @@
 
 #![dialect(Rust)]
 
-use edit::draft;
-use geom::{v2, Frame};
-use make::{elliptic, extrude};
-use numeric::{Elementary, PI, Real, ZERO, real};
+use blend::{fillet, Crossing};
+use brep::Look;
+use edit::{draft, push};
+use geom::{v2, Frame, V2};
+use make::{block, elliptic, extrude, loft, polygon, rectangle};
+use measure::mass;
+use numeric::{Elementary, ONE, PI, Real, ZERO, real};
 use shape::{Surface, TURN};
-use crate::engine::{holds, made, on, skew};
+use crate::engine::{holds, made, on, skew, tumbled, volume};
+use crate::skins::sum;
 
-/// The volume of a prism on an ellipse whose wall leans in by `tan`: every section is the first moved in all round.
 fn leaning(a: Real, b: Real, high: Real, tan: Real) -> Real {
     let n = 400;
     let round = (0..n).map(|k| {
@@ -32,5 +35,65 @@ fn elliptic_wall() {
             holds(draft(&pad, &walls, angle, f.z, f.point(0.0, 0.0, high * 0.5)), leaning(a, b, high * 0.5, angle.tan()) + leaning(a, b, high * 0.5, -angle.tan()));
         }
     }
+}
 
+#[test]
+fn faces_pushed_any_distance() {
+    for k in 0..4 {
+        let f = tumbled(k);
+        let cube = made(block(&f, [1.0, 1.0, 1.0]));
+        let top = Look::new(&cube).face_at(f.point(0.5, 0.5, 1.0)).unwrap().0;
+        for d in [-0.999, 1e-3, 0.5, 3.0, 10.0, 1000.0].map(Real::new) {
+            holds(push(&cube, &[(top, d)]), d + 1.0);
+        }
+        let square = |s: Real, z: Real| on(&f.at(f.point(0.0, 0.0, z)), rectangle(v2(-s, -s), v2(s, s)));
+        let frustum = made(loft(&square(Real::new(2.0), ZERO), &square(ONE, Real::new(2.0))));
+        let top = Look::new(&frustum).face_at(f.point(0.0, 0.0, 2.0)).unwrap().0;
+        for d in [1.0, 1.9, 1.999, 2.0, 2.5, 7.0].map(Real::new) {
+            let left = (Real::new(2.0) - d).max(ZERO);
+            holds(push(&frustum, &[(top, d)]), (Real::new(64.0) - left * left * left) / 3.0);
+        }
+        let wedge = made(extrude(&on(&f, polygon(&[v2(0.0, 0.0), v2(2.0, 0.0), v2(1.98, 1.0), v2(0.0, 1.0)])), f.z));
+        let top = Look::new(&wedge).face_at(f.point(1.0, 1.0, 0.5)).unwrap().0;
+        for d in [9.0, 49.0, 98.0, 150.0].map(Real::new) {
+            let h = (d + 1.0).min(Real::new(100.0));
+            holds(push(&wedge, &[(top, d)]), h * 2.0 - h * h * 0.01);
+        }
+    }
+}
+
+#[test]
+fn drafts_past_the_tips_of_the_rounds() {
+    let high = Real::new(10.0);
+    let corner = ONE - PI / 4.0;
+    let outlines: [(Vec<V2>, usize, usize); 2] = [
+        (vec![v2(0.0, 0.0), v2(8.0, 0.0), v2(8.0, 6.0), v2(0.0, 6.0)], 4, 0),
+        (vec![v2(0.0, 0.0), v2(9.0, 0.0), v2(9.0, 4.0), v2(4.0, 4.0), v2(4.0, 8.0), v2(0.0, 8.0)], 5, 1),
+    ];
+    for (k, (outline, out, inward)) in outlines.iter().enumerate() {
+        for f in [Frame::WORLD, tumbled(k)] {
+            let prism = made(extrude(&on(&f, polygon(outline)), f.z * high));
+            let ups: Vec<usize> = (0..prism.edges().len()).filter(|&e| (f.local(prism.edges()[e].mid_point()).z - high * 0.5).abs() < 1e-6).collect();
+            let post = made(fillet(&prism, &ups, 1.0, Crossing::RunOn));
+            let sides: Vec<usize> = (0..post.faces().len())
+                .filter(|&i| {
+                    let r = post.region(i);
+                    let z = f.local(r.surface.point(r.inner())).z;
+                    z > 1e-6 && z < high - 1e-6
+                })
+                .collect();
+            let [area, long] = [volume(&prism) / high, (mass(&prism).area - volume(&prism) / high * 2.0) / high];
+            let turns = real(*out) - real(*inward);
+            let section = |s: Real| {
+                let left = |r: Real| r.max(ZERO) * r.max(ZERO) * corner;
+                area - long * s + s * s * turns - left(ONE - s) * real(*out) + left(ONE + s) * real(*inward)
+            };
+            holds(Ok(post.clone()), section(ZERO) * high);
+            for slope in [0.05, 0.09, 0.1, 0.12, 0.18, -0.05, -0.12, -0.2].map(Real::new) {
+                let tip = (ONE / slope.abs()).min(high);
+                let want = sum([ZERO, tip], &|z| section(slope * z)) + sum([tip, high], &|z| section(slope * z));
+                holds(draft(&post, &sides, slope.atan2(ONE), f.z, f.o), want);
+            }
+        }
+    }
 }

@@ -197,6 +197,31 @@ These rules hold for all of them:
 - Where texts differ on the result, both are offered. `Crossing` says whether two rounds that cross at a corner each run on
   into the face across, or end with their edges.
 
+## Edits
+
+An edit moves, replaces, tilts or deletes faces, and the faces round them are run on or cut back to meet what is new. The
+candidates are the new surfaces and those of the faces round them, run on through a room about the body. The oracle is learnt
+from the body as it was. Nothing is worked out from how its faces hang together.
+
+- **Each face is a half-space**, and says of a place whether it lies behind it. Near the faces of the edit the old body is some
+  combination of these half-spaces by "and" and "or". On either side of every region of its boundary it is known what each face
+  says and whether there is solid, and that is all that is noted. The new body is the same combination of the new half-spaces.
+- **What was not seen is told by what was** (`rule.rt`). A place behind every face that a solid place is behind is solid, and one in
+  front of every face that an empty place is in front of is empty. If both hold, or neither, the edit is refused.
+- **A face speaks only as far as its joints** (`fence.rt`). Where faces join smoothly, one that bends would come back into the body,
+  or into the space beside it, if it were run on. Beyond the plane square to it along such an edge a face that stands out
+  says "solid" and a hollow one "empty", so that its neighbour decides. Where a hollow face joins one that stands out, or one bends
+  both ways, neither word is right, and the two are one sheet of which the nearer face speaks.
+- **Where that cannot tell, faces that join smoothly count as one** and the nearest speaks for all, provided that what was seen of the
+  old body then does not contradict itself.
+- **A face is drawn only as far as it speaks.** Beyond a joint it says the same on both of its sides, so it bounds nothing there. A
+  face with such joints all round is taken as it is.
+- **The room grows only where that can help.** If the result does not close, the refusal holds each gap with the extent of all that
+  meets there (`Refusal::Open`). A gap whose surroundings lie inside the room is final. Any other may close in a wider
+  room, up to the size at which rounding reaches the fitting tolerance.
+
+A piece that is missing leaves a gap, and the edit is refused. Only a closed skin that is missing as a whole would go unnoticed.
+
 ## Numbers in the code
 
 The tolerances are in `numeric/src/tol.rt`, and every other number is derived. These are the ones whose reason is not plain where
@@ -225,6 +250,8 @@ they stand:
 | `shape/src/orbit.rt`, `is_round` | 2p + 1 places a span | The square of the distance from the axis of a rational curve of degree `p`, less the radius, is a fraction whose top has degree `2p`, so it is nought everywhere if it is at `2p + 1` places |
 | `brep/src/outline.rt`, `times` | a third of a turn | An arc of less than half a turn lies on one side of its chord, and the cosine of half a third is a half, so nothing is divided by a small number |
 | `make/src/profile.rt`, `crossing_at` | where a way has left its tangent by `merge` | Found by doubling, for the way that does so first. Nearer the directions of two curves that part are alike to rounding, and farther other parts of the profile come in |
+| `nurbs/src/fit.rt`, `QUINTIC` | 5 | The least degree that takes a place, a direction and a bend at both ends of a span |
+| `edit/src/change.rt`, `change` | the body's size, then `(n + 1)²` times it | Most edits end within the body's size. The number of rooms grows as the logarithm of the logarithm of how far the faces run |
 | `skin/src/draw.rt`, `stays_off` | none | The distance to a plane, cylinder, cone, sphere or torus changes no faster than the place moves. So a pipe of radius `r` about an edge touches such a face moved by `r` and never crosses it, and only free-form faces are asked |
 | `blend/src/way.rt`, `joined` | θ²·r ≤ fit | Two pipes that meet at the angle θ can share their last section if it lies on both, and it is off by the square of the angle times the radius |
 | `swept/src/pass.rt`, `turned` | √(merge/size) | A trail that only grazes a face tells its own direction no better than this |

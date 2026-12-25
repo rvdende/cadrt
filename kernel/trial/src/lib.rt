@@ -21,9 +21,13 @@ mod meet;
 #[cfg(test)]
 mod path;
 #[cfg(test)]
+mod pushes;
+#[cfg(test)]
 mod shape;
 #[cfg(test)]
 mod sheet;
+#[cfg(test)]
+mod skins;
 #[cfg(test)]
 mod swept;
 #[cfg(test)]

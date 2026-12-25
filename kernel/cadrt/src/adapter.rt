@@ -32,10 +32,13 @@ fn unsupported<T>(what: &str) -> Result<T, Refusal> {
 }
 
 fn ours<T>(made: Made<T>) -> Result<T, Refusal> {
-    made.map_err(|r| match r {
-        brep::Refusal::Unsupported(why) => refusal(Kind::Unsupported, &why),
-        brep::Refusal::Invalid(why) => refusal(Kind::Invalid, &why),
-        brep::Refusal::Failed(why) => refusal(Kind::Failed, &why),
+    made.map_err(|r| {
+        let kind = match r {
+            brep::Refusal::Unsupported(_) => Kind::Unsupported,
+            brep::Refusal::Invalid(_) => Kind::Invalid,
+            brep::Refusal::Failed(_) | brep::Refusal::Open(_) => Kind::Failed,
+        };
+        refusal(kind, &r.to_string())
     })
 }
 

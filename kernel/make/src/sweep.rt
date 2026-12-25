@@ -14,7 +14,7 @@ use shape::{revolved, Curve, Surface, TURN};
 pub type Motion<'a> = dyn Fn(Real) -> [Affine; 3] + 'a;
 
 pub fn extrude(w: &Wire, by: V3) -> Made<Body> {
-    slide(w, by)?.body()
+    slide(w, by)?.body(w.tol().merge)
 }
 
 pub fn extrude_sheet(w: &Wire, by: V3) -> Made<Parts> {
@@ -43,7 +43,7 @@ pub fn loft(first: &Wire, last: &Wire) -> Made<Body> {
     };
     let first = if up { first.clone() } else { first.turned() };
     let last = if down { last.turned() } else { last.clone() };
-    ruled(&first, &last).body()
+    ruled(&first, &last).body(first.tol().merge)
 }
 
 fn ruled(w: &Wire, top: &Wire) -> Tube {
@@ -219,7 +219,7 @@ pub fn flat(points: &[V3], tol: Real) -> Option<Frame> {
 }
 
 pub fn revolve(w: &Wire, axis: &Frame, angle: Real) -> Made<Body> {
-    spin(w, axis, angle)?.body()
+    spin(w, axis, angle)?.body(w.tol().merge)
 }
 
 pub fn revolve_sheet(w: &Wire, axis: &Frame, angle: Real) -> Made<Parts> {

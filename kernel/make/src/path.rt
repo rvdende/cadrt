@@ -235,8 +235,7 @@ impl Go {
                 }
             }
             Go::Screw(m) => {
-                let stays = m.rise == 0.0 && [p.from(), p.middle(), p.to()].iter().all(|&x| m.trail(x, tol).is_none());
-                if stays { None } else { Some(m.sheet(p, tol)) }
+                if m.angle > 0.0 && m.holds(p, tol) { None } else { Some(m.sheet(p, tol)) }
             }
             Go::Track(m) => Some(sheet(p, &m.breaks(), &|u| m.motion(u), tol.fit)),
         }
@@ -265,9 +264,7 @@ impl Go {
             Go::Screw(m) => {
                 let far = if m.angle == 0.0 { m.rise } else { m.angle };
                 let go = m.twist();
-                let spins = |p: &Path| [p.from(), p.middle(), p.to()].iter().all(|&x| go.at(x).dist(m.axis.z * m.rise) <= tol.merge);
-                let wound = m.angle > 0.0 && m.rise != 0.0 && w.loops.iter().flatten().any(spins);
-                !wound && far > 0.0 && w.side(&|x| go.at(x).dot(w.frame.z), -tol.merge, tol.fit) == Some(true)
+                far > 0.0 && w.side(&|x| go.at(x).dot(w.frame.z), -tol.merge, tol.fit) == Some(true)
             }
             Go::Track(m) => {
                 let long = m.path.range[1] - m.path.range[0];
@@ -466,5 +463,5 @@ fn chained(w: &Wire, goes: &[Go], places: &[Affine], closed: bool, tol: Tol) -> 
     }
     let first = first.unwrap_or(last.clone());
     let caps = [Surface::Plane(first.frame), Surface::Plane(last.frame)];
-    Tube { first: first.loops, legs, caps, outer: w.outer.clone() }.body()
+    Tube { first: first.loops, legs, caps, outer: w.outer.clone() }.body(tol.merge)
 }

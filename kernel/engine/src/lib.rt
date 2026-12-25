@@ -14,7 +14,7 @@ mod split;
 mod sweep;
 
 pub use arrange::{arrange, Arrangement, Candidates, Piece};
-pub use ask::{build, regions, Oracle};
+pub use ask::{build, regions, Cell, Oracle};
 pub use combine::{combine, common, cut, join};
 pub use points::Points;
 pub use slice::{slice, Slice};

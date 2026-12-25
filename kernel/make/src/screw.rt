@@ -69,6 +69,10 @@ impl Screw {
         (p - self.axis.o).cross(self.axis.z).norm()
     }
 
+    pub fn holds(&self, p: &Path, tol: Tol) -> bool {
+        within(p.range, [ZERO, tol.merge], tol.fit, &|t| self.off(p.curve.point(t)))
+    }
+
     fn up(&self, p: V3) -> Real {
         (p - self.axis.o).dot(self.axis.z)
     }

@@ -117,8 +117,6 @@ impl Drive {
         out
     }
 
-    /// The time in parts, in each of which the body turns by no more than a sixth of a turn to either side of how it
-    /// stands halfway: what it sweeps in one cannot come round to meet itself.
     pub fn spells(&self) -> Vec<[Real; 2]> {
         let mut todo: Vec<[Real; 2]> = self.breaks().windows(2).rev().map(|w| [w[0], w[1]]).collect();
         let mut out = Vec::new();

@@ -8,6 +8,8 @@ use crate::basis::{basis, clamped, greville, span, ANY};
 use crate::curve::project;
 use crate::{mix, BCurve, BSurface, H};
 
+pub const QUINTIC: usize = 5;
+
 pub type Section = [Vec<H>; 3];
 
 /// The quintic with continuous second derivatives that has the value and the two derivatives `jets[i]` at `at[i]`.
@@ -17,7 +19,7 @@ pub type Section = [Vec<H>; 3];
 pub fn hermite(at: &[Real], jets: &[[H; 3]]) -> BCurve {
     let rows: Vec<Section> = jets.iter().map(|j| [vec![j[0]], vec![j[1]], vec![j[2]]]).collect();
     let points = blossoms(at, &rows).into_iter().map(|row| row[0]).collect();
-    BCurve { degree: 5, knots: clamped(at, 5, 3), points }
+    BCurve { degree: QUINTIC, knots: clamped(at, QUINTIC, 3), points }
 }
 
 fn blossoms(at: &[Real], rows: &[Section]) -> Vec<Vec<H>> {

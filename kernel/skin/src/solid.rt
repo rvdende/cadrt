@@ -5,8 +5,11 @@
 use numeric::{Real, ZERO};
 use crate::draw::{draw, Drawing};
 use crate::Near;
-use brep::{Body, Made, Parts, Refusal};
-use engine::Solid;
+use brep::{Body, Look, Made, Parts, Refusal};
+use edit::delete;
+use engine::{common, cut, Solid};
+use shape::Surface;
+use std::rc::Rc;
 
 fn above(t: Real) -> Made<()> {
     if t > 0.0 { Ok(()) } else { Err(Refusal::Invalid("a thickness that is not above nought".to_string())) }
@@ -43,8 +46,26 @@ pub fn shrink(body: &Body, t: Real, sharp: bool) -> Made<Body> {
 
 pub fn shell(body: &Body, open: &[usize], t: Real, outward: bool, sharp: bool) -> Made<Body> {
     above(t)?;
-    let p = Parts::from(body);
-    let near = Near::new(&p, body.regions().to_vec(), (0..p.faces.len()).map(|f| !open.contains(&f)).collect(), [t, t], sharp, false);
+    let own = Parts::from(body);
+    let mut first = Near::new(&own, body.regions().to_vec(), (0..own.faces.len()).map(|f| !open.contains(&f)).collect(), [t, t], sharp, false);
+    let by = if outward { t } else { -t };
+    let off: Vec<usize> = first.open(by)?.into_iter().collect();
+    if !off.is_empty() {
+        let whole = delete(body, &off)?;
+        let look = Look::new(&whole);
+        let there = |&f: &usize| look.face_at(body.region(f).surface.point(body.region(f).inner())).map(|x| x.0);
+        let shell = shell(&whole, &open.iter().filter_map(there).collect::<Vec<usize>>(), t, outward, sharp)?;
+        return if outward { cut(&shell, &[body]) } else { common(&[body, &shell]) };
+    }
+    let (mut p, mut regions) = (own.clone(), body.regions().to_vec());
+    for f in 0..p.faces.len() {
+        if first.kept[f] && matches!(p.faces[f].surface, Surface::Spline(_)) && p.faces[f].loops.iter().flatten().any(|u| first.leans(f, u, by)) {
+            p.faces[f].surface = p.faces[f].surface.past(first.bounds.diagonal());
+            regions[f] = Rc::new(p.region(f));
+        }
+    }
+    let mut near = Near::new(&p, regions, first.kept, [t, t], sharp, false);
+    near.flush = first.flush;
     let mut d = Drawing::new(p.clone());
     d.openings(&near, outward);
     made(body, &near, !outward, d, &|near, own| near && own != outward)
@@ -65,6 +86,9 @@ pub fn hollow(body: &Body, t: Real) -> Made<Body> {
 
 pub fn thicken(sheet: &Parts, front: Real, back: Real, sharp: bool) -> Made<Body> {
     above(front.max(back))?;
+    if front.min(back) < 0.0 {
+        return Err(Refusal::Invalid("a side thinner than nought".to_string()));
+    }
     let near = Near::new(sheet, sheet.regions(), vec![true; sheet.faces.len()], [front, back], sharp, true);
     let mut d = Drawing::new(if near.thin() { sheet.clone() } else { Parts::new() });
     for behind in [false, true] {

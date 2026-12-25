@@ -6,7 +6,7 @@ State on 2026-12-25. [DESIGN.md](DESIGN.md) says what the parts are for.
 
 | Suite | Passed | Note |
 |---|---|---|
-| brep-bench (624 cases) | 591 | By the bench's own harness: 19 are refused, 9 run out of time, 2 are missing, 2 are built without a settled number to hold them against, and 1 is called wrong (`cnc/ball-end-surface-raster`, whose volume and area are right: see the known faults). 8 of those refused ask for what cadrt does not offer yet, gears cut by hobs and mills carried along splines. The nine are tori that tumble, and bodies carried along a spline |
+| brep-bench (624 cases) | 592 | By the bench's own harness: none is wrong, 19 are refused, 9 run out of time, 2 are missing, and 2 are built without a settled number to hold them against. 8 of those refused ask for what cadrt does not offer yet, gears cut by hobs and mills carried along splines. The nine are tori that tumble, and bodies carried along a spline |
 | brep-conformance 3.0.2 (5136 cases, without NIST's files) | 4957 | cadrt offers what 4969 of the cases call, and passes 99.8% of those. 1 fails, 2 run out of time, 9 are refused, none crash. [The run](results/conformance.txt) |
 
 ## Parts
@@ -21,7 +21,7 @@ State on 2026-12-25. [DESIGN.md](DESIGN.md) says what the parts are for.
 | `measure` | Volume, area, moments, and section areas, each integrated about the region's own middle |
 | `draw` | Meshes of solids, edges and their hidden parts as polylines, and the least distance between two solids. That a mesh is closed is a type invariant, and proved |
 | `swept` | What a body passes through as it slides, turns or screws, one motion after another |
-| `edit` | Faces moved, replaced, drafted, pushed and deleted. Free-form faces cannot be pushed yet |
+| `edit` | Faces moved, replaced, drafted, pushed and deleted, as far as the faces round them reach (a push of 30,000 times the body's size is right, one of 100,000 times is refused). Rounds beside a pushed face stay where they are and are cut back or run on. Free-form faces cannot be pushed yet |
 | `step` | Files written, AP214. Read: AP203, AP214 and AP242, faceted and tessellated faces, every kind of spline and conic, voids, and assemblies with their placements; loose faces are sewn by `engine::stitch` and mended within the file's own uncertainty; a face on a surface that closes with a corner, or has creases, is cut into smooth ones, and one whose outline does not close is refused |
 | `trial` | Tests that need several crates, each against a volume in closed form, on frames that are aslant |
 | `skin` | Solids grown and shrunk, shells, sheets thickened; corners rounded or sharp. An offset that folds over itself is refused |
@@ -36,7 +36,8 @@ the least of three first runs, with the STEP file written: 2.26 times as slow by
 1.86 times in the middle case. cadrt is the faster in 151 of the cases and within twice concrete's time in 313. The first race, on
 2026-12-24 over 589 cases, had it 7.1 times as slow. What is left is mostly swept bodies (19 times), where concrete has a route of
 its own for each kind of tool and motion and cadrt has one for all, and free-form solids (10 times). For this race the adapter was
-built with `whole_program = True`, which is worth 3% and which the build files do not set yet. cadrt uses one thread.
+built with `whole_program = True`, which is worth 3% and which the build files do not set yet. cadrt uses one thread. The race was
+run on commit 0c1ed40; 300 of its cases, timed again on this state, take 1.005 times as long.
 
 ## The language
 
@@ -99,8 +100,8 @@ has been fixed and what is open.
 
 ## Next
 
-1. What has a clear answer and is refused: the first of the known faults.
-2. Speed: sweeps and free-form solids.
+1. Speed: sweeps and free-form solids.
+2. Every operation tried at the edges of what its definition allows, on frames that are aslant, against closed forms.
 3. The blends not offered yet: several radii at a corner, curvature matched, between named faces, corners set back, full rounds.
 4. Contracts: the engine's rule, then the kernel's own obligations in `call::Kernel`'s contracts.
 5. No panics: the bounds of indices proved instead of checked, module by module, from `numeric` up.
@@ -112,16 +113,17 @@ Beside the two suites and each crate's own tests, on this state:
 - 7500 random pairs of boxes a hair apart, every boolean against its exact volume in rational arithmetic: none wrong, 7 refused.
 - 2400 random pairs of round, turned and free-form bodies a hair apart, against what the volumes of their booleans must add up to
   and against the most that their difference can hold: none wrong, 23 refused.
+- 1580 pushes, moves and deletions of faces, 424 of them beside rounded edges, against the same parts built another way: all right.
 - Every bench case after each change, against the answers of the state before: volumes, areas and faces.
 
 ## Known faults
 
-- Refused, with a clear answer: a face pushed further than the body is large; a shell open at a flat face that the walls reach only
-  through rounds; a draft so steep that a round's cone ends below the top; a screw whose profile has an edge on the axis.
-- Two slivers of edges, no longer than the tolerance, are kept in `cnc/ball-end-surface-raster`. In a STEP file such an edge, with one
-  vertex at both ends, reads as a whole circle.
-- Until this state a profile with one corner, turned all the way round, gave a solid without volume, and a face of a STEP file whose
-  surface closes with a corner was read with a wrong volume. Both are right now.
+- **Commit 2e94de1 gives wrong solids without a word** for many edits of faces beside rounded edges, and earlier commits, which were
+  not tried again, probably do too. Neither suite has such a case. Eight families of parts (posts, slots, bent pipes, bosses, holes,
+  capsules, blocks rounded all over) were pushed, moved and deleted in 424 ways whose results can be built another way: 46 came
+  out with a wrong volume, 245 were refused, 133 were right. Raising the floor round a boss with rounded foot and rim by 0.7 gave
+  1049.21, not 1140.37. All 424 are right now, and `trial/src/pushes.rt` tests a part of each family.
+- Five of the suite's fillets build in one frame and are refused when the body is moved and turned, or the other way round.
 - `fillets/analytic-pairs-off-axis` `17cb8f6279510014` fails by a truth that takes a cone without end where the pocket's wall ends at
   its floor. The two other kernels in the suite's reports that build it, kentron and opencascade, agree with cadrt to 1e-5. To be
   raised with the suite.

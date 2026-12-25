@@ -9,8 +9,8 @@ use engine::Candidates;
 use geom::{v3, Affine, Frame, V3};
 use make::cover;
 use meet::{hits, Field, Search};
-use nurbs::basis::{clamped, following, multiplicity};
-use nurbs::H;
+use nurbs::basis::{clamped, multiplicity};
+use nurbs::{H, QUINTIC};
 use shape::{Curve, Surface, TURN};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -35,8 +35,6 @@ pub struct Drawing {
     lows: BTreeMap<usize, usize>,
     own: bool,
 }
-
-pub const DEGREE: usize = 5;
 
 impl Drawing {
     pub fn new(parts: Parts) -> Drawing {
@@ -188,7 +186,7 @@ pub fn rail(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knots: &impl F
             return Ok(Some(Curve::Circle { f: f.at(f.point(0.0, 0.0, ring.z)), r: ring.x }));
         }
     }
-    known(nurbs::fit_values(DEGREE, knots(), ring, near.tol, &|t| near.loose(c, t), &|t| nurbs::lift(at(t), 1.0))).map(|c| Some(Curve::spline(c)))
+    known(nurbs::fit_values(QUINTIC, knots(), ring, near.tol, &|t| near.loose(c, t), &|t| nurbs::lift(at(t), 1.0))).map(|c| Some(Curve::spline(c)))
 }
 
 pub fn arc(o: V3, [x, y]: [V3; 2], sweep: Real) -> Vec<H> {
@@ -245,7 +243,7 @@ impl<'a, 'b> Side<'a, 'b> {
     fn knots(&self, e: usize, faces: &[usize]) -> Vec<Real> {
         let edge = &self.near.parts.edges[e];
         let [a, b] = edge.range;
-        let least = |m: usize, own: usize| (DEGREE + 1 + m).saturating_sub(own).max(1).min(DEGREE);
+        let least = |m: usize, own: usize| (QUINTIC + 1 + m).saturating_sub(own).max(1).min(QUINTIC);
         let mut inner: Vec<(Real, usize)> = Vec::new();
         if let Curve::Spline(c) = &edge.curve {
             inner.extend(c.breaks().into_iter().map(|t| (t, least(multiplicity(&c.knots, t), c.degree))));
@@ -267,9 +265,9 @@ impl<'a, 'b> Side<'a, 'b> {
         }
         inner.retain(|x| x.0 > a && x.0 < b);
         inner.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let mut out = vec![a; DEGREE + 1];
+        let mut out = vec![a; QUINTIC + 1];
         let apart = self.near.tol.merge / self.near.bounds.diagonal() * (b - a);
-        let mut last = (a, DEGREE);
+        let mut last = (a, QUINTIC);
         for (t, n) in inner {
             if t - last.0 > apart && b - t > apart {
                 out.extend(vec![t; n]);
@@ -279,7 +277,7 @@ impl<'a, 'b> Side<'a, 'b> {
                 last.1 = n;
             }
         }
-        out.extend(vec![b; DEGREE + 1]);
+        out.extend(vec![b; QUINTIC + 1]);
         out
     }
 
@@ -328,40 +326,8 @@ impl<'a, 'b> Side<'a, 'b> {
         a.dot(b) < 0.0 && (a + b).norm() * self.far <= self.near.tol.merge
     }
 
-    fn smooth(&self, e: usize) -> bool {
-        let u = &self.near.users[e];
-        let edge = &self.near.parts.edges[e];
-        u.len() == 2
-            && self.near.together(edge.range, &|t| {
-                let p = edge.curve.point(t);
-                [u[0], u[1]].map(|u| self.out(u.0, p) * self.far)
-            })
-    }
-
-    fn offset(&self, f: usize) -> Made<Option<Surface>> {
-        let face = &self.near.parts.faces[f];
-        let by = self.far * self.up * if face.flip { -ONE } else { ONE };
-        if let Some(s) = face.surface.offset(by, self.near.tol.merge) {
-            return Ok(Some(s));
-        }
-        let Surface::Spline(sheet) = &face.surface else { return Ok(None) };
-        let knots = |k: usize| following(&sheet.s.knots[k], sheet.s.degree[k], DEGREE);
-        let at = |u: Real, v: Real| {
-            let q = geom::v2(u, v);
-            nurbs::lift(face.surface.point(q) + face.surface.normal(q) * by, 1.0)
-        };
-        Ok(Some(Surface::spline(match sheet.orbit() {
-            Some(o) => {
-                let (across, x) = (1 - o.way, sheet.range(o.way)[0]);
-                let moved = |t: Real| if o.way == 0 { at(x, t) } else { at(t, x) };
-                o.sheet(&known(nurbs::fit_values(DEGREE, knots(across), sheet.wraps[across], self.near.tol, &|_| ZERO, &moved))?)
-            }
-            None => nurbs::fit_surface([DEGREE, DEGREE], [knots(0), knots(1)], sheet.wraps, self.near.tol.fit, &at),
-        })))
-    }
-
     fn shift(&mut self, f: usize, d: &mut Drawing) -> Made<Option<usize>> {
-        let Some(s) = self.offset(f)? else { return Ok(None) };
+        let Some(s) = self.near.offset(f, self.far * self.up)? else { return Ok(None) };
         let face = &self.near.parts.faces[f];
         let uses: Vec<Use> = face.loops.iter().flatten().copied().collect();
         let mut whole = !d.past.get(f).copied().unwrap_or(false);
@@ -380,19 +346,7 @@ impl<'a, 'b> Side<'a, 'b> {
                 let (p, _, q) = foot(t);
                 s.normal(q).dot(face.surface.normal(face.surface.invert(p, None))) * self.far
             });
-            let runs_on = match self.near.other(u.edge, f) {
-                _ if !self.near.ends(u.edge) => self.near.sharp && self.opens(u.edge),
-                Some(g) if !self.near.sheet => {
-                    let (merge, size) = (self.near.tol.merge, self.near.bounds.diagonal());
-                    !self.near.within(range, [-INFINITY, merge], &|t| {
-                        let p = curve.point(t);
-                        let n = self.near.out(g, p);
-                        let past = self.out(f, p).dot(n) * self.far;
-                        if past.abs() <= merge { ZERO } else { self.near.into(f, u.edge, u.along, t).dot(n) * past.signum() * size + past.abs() }
-                    })
-                }
-                _ => false,
-            };
+            let runs_on = if self.near.ends(u.edge) { self.near.leans(f, u, self.far * self.up) } else { self.near.sharp && self.opens(u.edge) };
             whole = whole && holds && !runs_on;
             if !holds {
                 self.rails.insert([u.edge, f], usize::MAX);
@@ -424,15 +378,15 @@ impl<'a, 'b> Side<'a, 'b> {
     fn join(&mut self, e: usize, d: &mut Drawing) -> Made<()> {
         let users = self.near.users[e].clone();
         let keeps: Vec<(usize, bool)> = users.iter().copied().filter(|u| self.near.kept[u.0]).collect();
-        if self.near.sheet && keeps.len() == 1 {
+        if keeps.len() == 1 && self.near.square(e) {
             return self.wall(e, keeps[0], d);
         }
         if keeps.len() != 2 {
             return Ok(());
         }
         let moved = [self.moved[keeps[0].0], self.moved[keeps[1].0]];
-        if self.smooth(e) {
-            if let ([Some(a), Some(b)], true) = (moved, self.on_one(e, keeps[0].0, keeps[1].0)) {
+        if self.near.smooth(e, self.far) {
+            if let ([Some(a), Some(b)], true) = (moved, self.near.one(keeps[0].0, keeps[1].0, e)) {
                 d.touch.push([a, b]);
             }
             return Ok(());
@@ -441,12 +395,6 @@ impl<'a, 'b> Side<'a, 'b> {
             self.pipe(e, keeps[0], keeps[1], moved, d)?;
         }
         Ok(())
-    }
-
-    fn on_one(&self, e: usize, f: usize, g: usize) -> bool {
-        let (edge, near) = (&self.near.parts.edges[e], self.near);
-        let [a, b] = [f, g].map(|f| &near.parts.faces[f].surface);
-        a.same(b, &|| edge.mid_point(), near.bounds.diagonal(), near.tol.merge).is_some()
     }
 
     fn stays_off(&self, e: usize, m: usize, d: &Drawing) -> bool {
@@ -490,7 +438,7 @@ impl<'a, 'b> Side<'a, 'b> {
                     arc(p, [x, y].map(|d| d * far), sweep(t))
                 };
                 let knots = self.knots(e, &[a.0, b.0]);
-                (Surface::spline(known(nurbs::fit_rows(DEGREE, knots, (2, &arc_knots()), self.ring(e), near.tol, &|t| near.loose(c, t), &row))?), true)
+                (Surface::spline(known(nurbs::fit_rows(QUINTIC, knots, (2, &arc_knots()), self.ring(e), near.tol, &|t| near.loose(c, t), &row))?), true)
             }
         };
         let (Some(r), Some(s), true) = (rails[0], rails[1], clear) else {
@@ -545,7 +493,7 @@ impl<'a, 'b> Side<'a, 'b> {
         let Some(arcs) = self.arcs.remove(&v) else { return };
         let p = self.near.parts.vertices[v];
         let edges = &self.near.meeting[v];
-        if self.near.sheet && edges.iter().any(|&e| self.near.ends(e)) {
+        if edges.iter().any(|&e| self.near.ends(e) && self.near.square(e)) {
             for a in &arcs {
                 self.slice(p, a, d);
             }

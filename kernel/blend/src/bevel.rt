@@ -11,9 +11,9 @@ use brep::{known, Body, Face, Made, Parts, Refusal, Use};
 use geom::{Affine, Frame, V3};
 use meet::{hits, Field, Search};
 use nurbs::basis::clamped;
-use nurbs::{fit_rows, BCurve, BSurface, H};
+use nurbs::{fit_rows, BCurve, BSurface, H, QUINTIC};
 use shape::{revolved, Curve, Surface};
-use skin::{rail, Drawing, Near, DEGREE};
+use skin::{rail, Drawing, Near};
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
@@ -624,7 +624,7 @@ pub(crate) fn carried(near: &Near, c: &Curve, range: [Real; 2], ring: bool, knot
             return Ok(Surface::spline(revolved(&BCurve { degree, knots: over, points: first }, f, 0.0, hi - lo)));
         }
     }
-    known(fit_rows(DEGREE, knots(), (degree, &over), ring, near.tol, &|t| near.loose(c, t), shape)).map(Surface::spline)
+    known(fit_rows(QUINTIC, knots(), (degree, &over), ring, near.tol, &|t| near.loose(c, t), shape)).map(Surface::spline)
 }
 
 fn strung(near: &Near, rails: &[Rail; 2], range: [Real; 2]) -> Made<Surface> {

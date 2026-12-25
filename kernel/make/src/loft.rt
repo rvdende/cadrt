@@ -226,5 +226,5 @@ pub fn loft_through(sections: &[Wire]) -> Made<Body> {
     }
     leg.last = Some(last);
     let caps = [Surface::Plane(sections[0].frame), Surface::Plane(sections[k - 1].frame)];
-    Tube { first, legs: vec![leg], caps, outer: sections[0].outer.clone() }.body()
+    Tube { first, legs: vec![leg], caps, outer: sections[0].outer.clone() }.body(tol.merge)
 }

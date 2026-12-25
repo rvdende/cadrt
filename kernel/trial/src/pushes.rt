@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use blend::{fillet, Crossing};
+use brep::{Body, Look, Made};
+use edit::{delete, move_faces, push};
+use engine::{common, cut, join};
+use geom::{v2, v3, Affine, Frame, V2, V3};
+use make::{along, arc, ball, block, circle, cylinder, extrude, line, polygon, Law, Step, Wire};
+use measure::mass;
+use numeric::{Elementary, HALF, ONE, PI, Real, ZERO};
+use shape::{Surface, TURN};
+use crate::engine::{made, on, tumbled};
+
+fn alike(got: Made<Body>, want: &Body) {
+    let got = made(got);
+    let (m, w) = (mass(&got), mass(want));
+    assert!((m.volume - w.volume).abs() <= w.volume * 1e-8, "volume {} not {}", m.volume, w.volume);
+    assert!((m.area - w.area).abs() <= w.area * 1e-8, "area {} not {}", m.area, w.area);
+    assert_eq!(got.faces().len(), want.faces().len());
+}
+
+fn at(b: &Body, f: &Frame, x: f64, y: f64, z: f64) -> usize {
+    Look::new(b).face_at(f.point(Real::new(x), Real::new(y), Real::new(z))).unwrap().0
+}
+
+fn bent(b: &Body) -> Vec<usize> {
+    (0..b.faces().len()).filter(|&i| !b.faces()[i].surface.is_plane()).collect()
+}
+
+fn rounded(b: &Body, f: &Frame, r: f64, pick: impl Fn(V3) -> bool) -> Body {
+    let edges: Vec<usize> = (0..b.edges().len()).filter(|&e| pick(f.local(b.edges()[e].mid_point()))).collect();
+    if r > 0.0 { made(fillet(b, &edges, Real::new(r), Crossing::RunOn)) } else { b.clone() }
+}
+
+fn beyond(f: &Frame, n: V3, d: f64) -> Body {
+    let (far, z) = (Real::new(200.0), f.vector(n.x, n.y, n.z));
+    let g = Frame::on(f.o + z * Real::new(d), z);
+    made(block(&g.at(g.point(-far * HALF, -far * HALF, 0.0)), [far, far, far]))
+}
+
+fn all(faces: &[usize], d: f64) -> Vec<(usize, Real)> {
+    faces.iter().map(|&i| (i, Real::new(d))).collect()
+}
+
+fn prism(f: &Frame, l: Vec<brep::Path>, h: f64) -> Body {
+    made(extrude(&on(f, l), f.z * Real::new(h)))
+}
+
+#[test]
+fn walls_and_tops_beside_rounds() {
+    let f = tumbled(1);
+    let square = [(0.0, 0.0), (11.0, 0.0), (11.0, 12.0), (0.0, 12.0)];
+    let ell = [(0.0, 0.0), (11.0, 0.0), (11.0, 6.0), (5.0, 6.0), (5.0, 12.0), (0.0, 12.0)];
+    for (outline, foot_of) in [(&square[..], 5.5), (&ell[..], 2.5)] {
+        let l: Vec<V2> = outline.iter().map(|&(x, y)| v2(Real::new(x), Real::new(y))).collect();
+        let sharp = prism(&f, polygon(&l), 7.0);
+        for (up, rim, foot) in [(1.5, 0.0, 0.0), (1.5, 1.0, 0.0), (1.0, 1.5, 0.0), (1.5, 1.0, 0.5), (0.0, 1.0, 1.0)] {
+            let b = rounded(&sharp, &f, up, |p| (p.z - 3.5).abs() < 1e-6);
+            let b = rounded(&b, &f, rim, |p| (p.z - 7.0).abs() < 1e-6);
+            let b = rounded(&b, &f, foot, |p| p.z.abs() < 1e-6);
+            let walls = [(at(&b, &f, 3.0, 3.0, 7.0), V3::Z, 7.0), (at(&b, &f, 5.5, 0.0, 3.5), -V3::Y, 0.0), (at(&b, &f, 0.0, 5.5, 3.5), -V3::X, 0.0), (at(&b, &f, foot_of, 12.0, 3.5), V3::Y, 12.0), (at(&b, &f, 11.0, 3.0, 3.5), V3::X, 11.0)];
+            for (i, n, line) in walls {
+                for d in [-0.3, -2.2] {
+                    alike(push(&b, &[(i, Real::new(d))]), &made(cut(&b, &[&beyond(&f, n, line + d)])));
+                }
+                if n != V3::Z || rim > 0.0 {
+                    assert!(push(&b, &[(i, Real::new(0.3))]).is_err());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_drop_and_a_slot() {
+    for f in [tumbled(2), tumbled(3)] {
+        let a = Real::new(0.4).acos();
+        let (t, tip) = (v2(a.cos() * 2.0, a.sin() * 2.0), v2(5.0, 0.0));
+        let drop = |q: Real| {
+            let e = t + (t - tip).unit() * (q * q - 4.0).max(ZERO).sqrt();
+            let from = e.y.atan2(e.x);
+            prism(&f, vec![arc(v2(0.0, 0.0), q, from, TURN - from * 2.0), line(v2(e.x, -e.y), tip), line(tip, e)], 3.0)
+        };
+        let b = drop(Real::new(2.0));
+        let round = at(&b, &f, -2.0, 0.0, 1.5);
+        for d in [0.4, 2.0, 3.5] {
+            alike(push(&b, &[(round, Real::new(d))]), &drop(Real::new(2.0 + d)));
+        }
+        assert!(push(&b, &[(round, Real::new(-0.4))]).is_err());
+
+        let slot = |left: Real, right: Real| {
+            let from = PI - (right / left).asin();
+            let x = left * from.cos();
+            prism(&f, vec![arc(v2(0.0, 0.0), left, from, TURN - from * 2.0), line(v2(x, -right), v2(6.0, -right)), arc(v2(6.0, 0.0), right, -PI * HALF, PI), line(v2(6.0, right), v2(x, right))], 3.0)
+        };
+        let two = Real::new(2.0);
+        let b = slot(two, two);
+        let sides = [at(&b, &f, 3.0, 2.0, 1.5), at(&b, &f, 3.0, -2.0, 1.5)];
+        let ends = [at(&b, &f, -2.0, 0.0, 1.5), at(&b, &f, 8.0, 0.0, 1.5)];
+        for d in [0.4, 5.0] {
+            alike(push(&b, &all(&ends[..1], d)), &slot(Real::new(2.0 + d), two));
+        }
+        for d in [0.4, -1.7] {
+            alike(push(&b, &all(&[ends, sides].concat(), d)), &slot(Real::new(2.0 + d), Real::new(2.0 + d)));
+        }
+        for d in [-0.4, -1.5] {
+            let tools = [beyond(&f, V3::Y, 2.0 + d), beyond(&f, -V3::Y, 2.0 + d)];
+            alike(push(&b, &all(&sides[..1], d)), &made(cut(&b, &[&tools[0]])));
+            alike(push(&b, &all(&sides, d)), &made(cut(&b, &[&tools[0], &tools[1]])));
+        }
+        assert!(push(&b, &all(&ends[..1], -0.4)).is_err());
+
+        let stepped = |low: f64, high: f64| made(join(&[&made(edit::push(&b, &[(at(&b, &f, 3.0, 0.0, 3.0), Real::new(low - 3.0))])), &made(cylinder(&f, 2.0, Real::new(high)))]));
+        let part = stepped(3.0, 6.0);
+        for d in [-2.9, 1.0] {
+            alike(push(&part, &[(at(&part, &f, 0.1, 0.2, 6.0), Real::new(d))]), &stepped(3.0, 6.0 + d));
+            alike(push(&part, &[(at(&part, &f, 5.0, 0.2, 3.0), Real::new(d))]), &stepped(3.0 + d, 6.0));
+        }
+    }
+}
+
+#[test]
+fn a_bent_pipe() {
+    let f = tumbled(1);
+    let g = Frame { o: f.o, x: f.y, y: f.z, z: f.x };
+    let way: Vec<Step> = [line(v2(0.0, 0.0), v2(10.0, 0.0)), arc(v2(10.0, 4.0), 4.0, -PI * HALF, PI * HALF), line(v2(14.0, 4.0), v2(14.0, 12.0))].iter().map(|p| Step::Along(p.moved(&Affine::onto(&f)))).collect();
+    let pipe = |rounds: &[f64]| made(along(&Wire::on(&g, rounds.iter().map(|&r| circle(v2(0.0, 0.0), Real::new(r))).collect()).unwrap(), &way, &Law::PLAIN));
+    let b = pipe(&[1.5, 1.0]);
+    let of = |x: f64| -> Vec<usize> {
+        let near = |r: Real| (r - Real::new(x)).abs() < 1e-6;
+        bent(&b).into_iter().filter(|&i| match &b.faces()[i].surface { Surface::Cylinder { r, .. } => near(*r), Surface::Torus { minor, .. } => near(*minor), _ => false }).collect()
+    };
+    for d in [2.0, -0.45] {
+        alike(push(&b, &all(&of(1.5), d)), &pipe(&[1.5 + d, 1.0]));
+    }
+    for d in [0.9, -0.45] {
+        alike(push(&b, &all(&of(1.0), d)), &pipe(&[1.5, 1.0 - d]));
+    }
+    alike(push(&b, &all(&of(1.0), 1.0)), &pipe(&[1.5]));
+}
+
+#[test]
+fn bosses_and_holes_with_rounded_rims() {
+    let f = tumbled(2);
+    let plate = |h: f64| made(block(&f.at(f.point(-10.0, -10.0, 0.0)), [Real::new(20.0), Real::new(20.0), Real::new(h)]));
+    for (top, foot, h) in [(1.0, 1.0, 2.0), (0.5, 1.5, 2.0), (1.0, 1.0, 3.0)] {
+        let boss = |g: &Frame| {
+            let b = made(join(&[&plate(2.0), &made(cylinder(g, 4.0, Real::new(2.0 + h)))]));
+            let b = rounded(&b, g, foot, |p| (p.z - 2.0).abs() < 1e-6 && p.x.hypot(p.y) < 5.0);
+            rounded(&b, g, top, |p| (p.z - Real::new(2.0 + h)).abs() < 1e-6)
+        };
+        let b = boss(&f);
+        let (up, floor) = (at(&b, &f, 0.1, 0.2, 2.0 + h), at(&b, &f, 9.0, 9.0, 2.0));
+        for d in [-0.45, -1.2] {
+            alike(push(&b, &all(&[up], d)), &made(cut(&b, &[&beyond(&f, V3::Z, 2.0 + h + d)])));
+        }
+        for d in [0.7, 1.2] {
+            alike(push(&b, &all(&[floor], d)), &made(join(&[&b, &plate(2.0 + d)])));
+        }
+        assert!(push(&b, &all(&[up], 0.3)).is_err());
+        assert!(push(&b, &all(&[floor], -0.3)).is_err());
+        let whole: Vec<usize> = bent(&b).into_iter().chain([up]).collect();
+        alike(delete(&b, &whole), &plate(2.0));
+        let shift = f.x * 3.0 - f.y * 2.0;
+        alike(move_faces(&b, &whole, &Affine::shift(shift)), &boss(&f.at(f.o + shift)));
+    }
+    let bored = |x: f64, y: f64| {
+        let g = f.at(f.point(Real::new(x), Real::new(y), 0.0));
+        let b = made(cut(&plate(5.0), &[&made(cylinder(&g.at(g.point(0.0, 0.0, -1.0)), 2.0, 7.0))]));
+        rounded(&b, &g, 1.0, |p| p.x.hypot(p.y) < 4.0 && (p.z.abs() < 1e-6 || (p.z - 5.0).abs() < 1e-6))
+    };
+    let b = bored(0.0, 0.0);
+    for (x, y) in [(3.0, 1.0), (-6.0, 6.0), (0.001, 0.0)] {
+        alike(move_faces(&b, &bent(&b), &Affine::shift(f.x * Real::new(x) + f.y * Real::new(y))), &bored(x, y));
+    }
+    alike(delete(&b, &bent(&b)), &plate(5.0));
+    let wall = at(&b, &f, 2.0, 0.0, 2.5);
+    for d in [-0.3, -1.5] {
+        let c = made(cylinder(&f.at(f.point(0.0, 0.0, -1.0)), Real::new(2.0 - d), 7.0));
+        alike(push(&b, &all(&[wall], d)), &made(cut(&b, &[&c])));
+    }
+    assert!(push(&b, &all(&[wall], 0.3)).is_err());
+}
+
+#[test]
+fn a_capsule_and_a_box_rounded_all_over() {
+    let f = tumbled(3);
+    let capsule = |q: f64| {
+        let q = Real::new(q);
+        made(join(&[&made(cylinder(&f, q, 6.0)), &made(ball(&f, q)), &made(ball(&f.at(f.point(0.0, 0.0, 6.0)), q))]))
+    };
+    let b = capsule(2.0);
+    let every: Vec<usize> = (0..b.faces().len()).collect();
+    for d in [4.0, -1.9] {
+        alike(push(&b, &all(&every, d)), &capsule(2.0 + d));
+    }
+    let (low, wall) = (at(&b, &f, 0.0, 0.0, -2.0), at(&b, &f, 2.0, 0.0, 3.0));
+    let below = |r: f64, h: f64| made(cylinder(&f.at(f.point(0.0, 0.0, -20.0)), Real::new(r), Real::new(h)));
+    for d in [0.5, 2.0] {
+        let end = made(common(&[&below(2.0, 20.0), &made(ball(&f, Real::new(2.0 + d)))]));
+        alike(push(&b, &all(&[low], d)), &made(join(&[&b, &end])));
+    }
+    assert!(push(&b, &all(&[low], -0.5)).is_err());
+    alike(push(&b, &all(&[wall], -0.5)), &made(common(&[&b, &below(1.5, 40.0)])));
+
+    let b = rounded(&made(block(&f, [8.0, 9.0, 10.0])), &f, 1.0, |_| true);
+    for (n, x) in [(V3::X, 8.0), (V3::Y, 9.0), (V3::Z, 10.0)] {
+        let p = n * Real::new(x) + (v3(ONE, ONE, ONE) - n) * 4.0;
+        let i = Look::new(&b).face_at(f.point(p.x, p.y, p.z)).unwrap().0;
+        for d in [-0.3, -1.0, -1.7] {
+            alike(push(&b, &all(&[i], d)), &made(cut(&b, &[&beyond(&f, n, x + d)])));
+        }
+        assert!(push(&b, &all(&[i], 0.5)).is_err());
+    }
+}

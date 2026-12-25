@@ -4,11 +4,19 @@
 
 pub type Place = Vec<Option<bool>>;
 
+fn within(p: &Place, q: &Place) -> bool {
+    p.iter().zip(q).all(|(p, q)| *p == Some(false) || *q == Some(true))
+}
+
+pub fn clear(seen: &[(Place, bool)]) -> bool {
+    let above = |low: &Place| seen.iter().any(|s| !s.1 && within(low, &s.0));
+    !seen.iter().any(|s| s.1 && above(&s.0))
+}
+
 pub fn solid(seen: &[(Place, bool)], at: &Place) -> Option<bool> {
     if at.is_empty() {
         return Some(false);
     }
-    let within = |p: &Place, q: &Place| p.iter().zip(q).all(|(p, q)| *p == Some(false) || *q == Some(true));
     let mut says = [false, false];
     for (place, solid) in seen {
         if if *solid { within(place, at) } else { within(at, place) } {

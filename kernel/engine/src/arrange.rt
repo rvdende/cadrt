@@ -29,12 +29,13 @@ pub struct Candidates<'a> {
     pub grazes: &'a [[usize; 2]],
     pub onward: &'a [([usize; 2], Vec<Tail>)],
     pub kin: &'a [usize],
+    pub clear_of: &'a [Rc<Region>],
     pub asked: Range<usize>,
 }
 
 impl<'a> Candidates<'a> {
     pub fn new(parts: &'a Parts, regions: Vec<Rc<Region>>, group: &'a [usize]) -> Candidates<'a> {
-        Candidates { parts, regions, group, touch: &[], same: &[], lies: &[], grazes: &[], onward: &[], kin: &[], asked: 0..parts.faces.len() }
+        Candidates { parts, regions, group, touch: &[], same: &[], lies: &[], grazes: &[], onward: &[], kin: &[], clear_of: &[], asked: 0..parts.faces.len() }
     }
 }
 
@@ -441,7 +442,7 @@ impl<'a> Work<'a> {
                 let ends = [one[w[0].1], one[w[1].1]];
                 let none = || {
                     let (part, room) = (l.curve.bounds(w[0].0, w[1].0), room[ends[0]].grow(merge));
-                    w[0].1 != w[1].1 && ends[0] == ends[1] && room.has(part.lo) && room.has(part.hi)
+                    ends[0] == ends[1] && room.has(part.lo) && room.has(part.hi)
                 };
                 if !(w[0].0 < w[1].0) || none() {
                     continue;

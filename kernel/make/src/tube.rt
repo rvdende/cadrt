@@ -26,11 +26,11 @@ pub struct Tube {
 impl Tube {
     pub fn sheet(&self) -> Parts {
         let mut b = Parts::new();
-        self.draw(&mut b);
+        self.draw(&mut b, &mut Vec::new());
         b
     }
 
-    fn draw(&self, b: &mut Parts) -> [Vec<Vec<Vec<Use>>>; 2] {
+    fn draw(&self, b: &mut Parts, slits: &mut Vec<usize>) -> [Vec<Vec<Vec<Use>>>; 2] {
         let closed = self.legs[self.legs.len() - 1].last.is_none();
         let round = closed && self.legs.len() == 1;
         let mut cap: [Vec<Vec<Vec<Use>>>; 2] = [vec![Vec::new(); self.first.len()], vec![Vec::new(); self.first.len()]];
@@ -75,26 +75,31 @@ impl Tube {
                     }
                     let bottom = bottoms[j];
                     let top = match &leg.last {
-                        _ if sides[j].is_none() => bottom,
+                        _ if sides[j].is_none() && rails[j].is_none() => bottom,
                         None => foot[j],
                         Some(last) => b.path(&last[i][j], high[j], high[k]),
                     };
                     tops.push(top);
-                    if let Some((s, flip)) = &sides[j] {
-                        let back = Use { along: !top.along, ..top };
-                        let mut loops = vec![vec![bottom]];
-                        if ring {
-                            loops.push(vec![back]);
-                        } else {
-                            if let Some(e) = rails[k] {
-                                loops[0].push(Use { edge: e, along: true });
-                            }
-                            loops[0].push(back);
-                            if let Some(e) = rails[j] {
-                                loops[0].push(Use { edge: e, along: false });
-                            }
+                    let back = Use { along: !top.along, ..top };
+                    let mut loops = vec![vec![bottom]];
+                    if ring {
+                        loops.push(vec![back]);
+                    } else {
+                        if let Some(e) = rails[k] {
+                            loops[0].push(Use { edge: e, along: true });
                         }
-                        b.face(s.clone(), *flip, loops);
+                        loops[0].push(back);
+                        if let Some(e) = rails[j] {
+                            loops[0].push(Use { edge: e, along: false });
+                        }
+                    }
+                    match &sides[j] {
+                        Some((s, flip)) => b.face(s.clone(), *flip, loops),
+                        None if rails[j].is_some() => {
+                            slits.push(b.faces.len());
+                            b.face(self.caps[0].clone(), false, loops);
+                        }
+                        None => {}
                     }
                 }
                 low = high;
@@ -109,9 +114,9 @@ impl Tube {
         cap
     }
 
-    pub fn body(self) -> Made<Body> {
-        let mut b = Parts::new();
-        let [first, last] = self.draw(&mut b);
+    pub fn body(self, merge: Real) -> Made<Body> {
+        let (mut b, mut slits) = (Parts::new(), Vec::new());
+        let [first, last] = self.draw(&mut b, &mut slits);
         if self.legs[self.legs.len() - 1].last.is_some() {
             let [low, high] = self.caps;
             for (f, l) in first.into_iter().zip(last).filter(|x| !x.0.is_empty()) {
@@ -119,6 +124,7 @@ impl Tube {
                 b.face(high.clone(), false, l);
             }
         }
+        b.zip(&slits, merge);
         Ok(b.body()?)
     }
 }

@@ -2,7 +2,7 @@
 
 #![dialect(Rust)]
 
-use brep::{Body, Made, Path, Refusal};
+use brep::{Body, Made, Path};
 use engine::{common, cut, join};
 use geom::{v2, v3, Affine, Frame, V2, V3};
 use make::{arc, ball, block, circle, cone, cylinder, extrude, line, polygon, pyramid, revolve, torus, Wire};
@@ -30,7 +30,7 @@ pub fn tumbled(k: usize) -> Frame {
 pub fn made(b: Made<Body>) -> Body {
     match b {
         Ok(b) => b,
-        Err(Refusal::Invalid(why) | Refusal::Failed(why) | Refusal::Unsupported(why)) => panic!("refused: {why}"),
+        Err(why) => panic!("refused: {why}"),
     }
 }
 

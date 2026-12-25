@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+#![dialect(Rust)]
+
+use crate::engine::{holds, made, meridian, on, tumbled};
+use blend::{fillet, Crossing};
+use brep::{Body, Look, Parts, Path, Use};
+use geom::{v2, Frame, V2};
+use make::{arc, block, circle, extrude, line, rectangle, revolve, spline};
+use measure::mass;
+use numeric::quad::gauss;
+use numeric::{real, Elementary, HALF, ONE, PI, Real, ZERO};
+use shape::{Curve, TURN};
+use skin::shell;
+
+pub fn sum([a, b]: [Real; 2], f: &impl Fn(Real) -> Real) -> Real {
+    gauss(32).iter().fold(ZERO, |s, &(x, w)| s + f(a + (b - a) * x) * w) * (b - a)
+}
+
+pub fn rounded(a: Real, b: Real, r: Real) -> Vec<Path> {
+    let o = [v2(a - r, r), v2(a - r, b - r), v2(r, b - r), v2(r, r)];
+    let out = [v2(ZERO, -r), v2(r, ZERO), v2(ZERO, r), v2(-r, ZERO)];
+    let side = |k: usize| vec![line(o[(k + 3) % 4] + out[k], o[k] + out[k]), arc(o[k], r, HALF * PI * (real(k) - 1.0), HALF * PI)];
+    (0..4).flat_map(side).collect()
+}
+
+fn egg() -> Vec<Path> {
+    let at = [[4.0, 0.0], [3.0, 3.0], [0.0, 4.5], [-3.0, 3.0], [-4.0, 0.0], [-3.0, -3.5], [0.0, -5.0], [3.0, -3.5]];
+    let points = (0..11).map(|i| nurbs::lift(V2 { x: Real::new(at[i % 8][0]), y: Real::new(at[i % 8][1]) }.flat(), 1.0)).collect();
+    let c = nurbs::BCurve::new(3, (0..15).map(|i| real::<usize>(i) - 3.0).collect(), points).unwrap();
+    spline(&c.between(ZERO, Real::new(8.0)))
+}
+
+fn at_height(b: &Body, f: &Frame, z: Real) -> usize {
+    let on = |i: &usize| {
+        let r = b.region(*i);
+        (f.local(r.surface.point(r.inner())).z - z).abs() < 1e-6
+    };
+    (0..b.faces().len()).find(on).unwrap()
+}
+
+#[test]
+fn open_at_a_flat_that_only_rounds_reach() {
+    let (a, b, high, r) = (Real::new(10.0), Real::new(8.0), Real::new(6.0), Real::new(1.5));
+    let outlines = [rectangle(v2(ZERO, ZERO), v2(a, b)), rounded(a, b, r), rounded(a, b, Real::new(2.0)), circle(v2(1.0, 1.0), 4.0), egg()];
+    for (k, l) in outlines.into_iter().enumerate() {
+        for f in [Frame::WORLD, tumbled(k)] {
+            let prism = made(extrude(&on(&f, l.clone()), f.z * high));
+            let m = mass(&prism);
+            let area = m.volume / high;
+            let long = (m.area - area * 2.0) / high;
+            let within = |s: Real| if k == 0 { (a - s * 2.0) * (b - s * 2.0) } else { area - long * s + PI * s * s };
+            let rim: Vec<usize> = (0..prism.edges().len()).filter(|&e| (f.local(prism.edges()[e].mid_point()).z - high).abs() < 1e-6).collect();
+            let body = made(fillet(&prism, &rim, r, Crossing::RunOn));
+            let top = at_height(&body, &f, high);
+            for t in [0.25, 0.5, 1.25].map(Real::new) {
+                let turn = (ONE - t / r).acos();
+                let round = sum([ZERO, turn], &|x| within(r - r * x.cos()) * r * x.cos());
+                let left = area * (high - r) + round - within(t) * (high - r - t + r * turn.sin());
+                holds(shell(&body, &[top], t, false, true), left);
+            }
+            if k == 0 {
+                let whole = area * (high - r) + sum([ZERO, HALF * PI], &|x| within(r - r * x.cos()) * r * x.cos());
+                holds(shell(&body, &[top], 2.0, false, true), whole - within(Real::new(2.0)) * (high - 2.0));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_dome_open_at_its_flat() {
+    let (a, r) = (Real::new(2.0), Real::new(5.0));
+    for f in [Frame::WORLD, tumbled(1), tumbled(2)] {
+        let outline = vec![line(v2(ZERO, ZERO), v2(a + r, ZERO)), arc(v2(a, ZERO), r, 0.0, HALF * PI), line(v2(a, r), v2(ZERO, r)), line(v2(ZERO, r), v2(ZERO, ZERO))];
+        let body = made(revolve(&on(&meridian(&f), outline), &f, TURN));
+        let whole = PI * a * a * r + PI * 2.0 * (a * PI * r * r / 4.0 + r * r * r / 3.0);
+        holds(Ok(body.clone()), whole);
+        let top = Look::new(&body).face_at(f.point(a * 0.5, 0.0, r)).unwrap().0;
+        for t in [0.5, 1.0, 2.0].map(Real::new) {
+            let s = r - t;
+            let ring = sum([(t / s).asin(), HALF * PI], &|u| {
+                let w = s * u.cos();
+                (a * w + w * w * 0.5) * w
+            });
+            for sharp in [true, false] {
+                holds(shell(&body, &[top], t, false, sharp), whole - PI * a * a * s - PI * 2.0 * ring);
+            }
+        }
+    }
+}
+
+#[test]
+fn half_of_a_flat_face_open() {
+    let [a, b, c] = [10.0, 8.0, 6.0].map(Real::new);
+    for f in [Frame::WORLD, tumbled(3)] {
+        let whole = made(block(&f, [a, b, c]));
+        let mut p = Parts::from(&whole);
+        let top = at_height(&whole, &f, c);
+        let ends = [ZERO, b].map(|y| {
+            let e = whole.edge_at(f.point(a * 0.5, y, c)).unwrap();
+            p.halve(e, HALF * (whole.edges()[e].range[0] + whole.edges()[e].range[1]))
+        });
+        let (curve, range) = Curve::segment(p.vertices[ends[0]], p.vertices[ends[1]]);
+        let cut = p.edge(curve, range, ends);
+        let l = p.faces[top].loops[0].clone();
+        let from = |v: usize| l.iter().position(|u| p.edges[u.edge].ends[1 - u.along as usize] == v).unwrap();
+        let run = |i: usize, j: usize| (0..l.len()).map(|k| l[(i + k) % l.len()]).take((j + l.len() - i) % l.len()).collect::<Vec<Use>>();
+        let [i, j] = ends.map(from);
+        let halves = [[run(i, j), vec![Use { edge: cut, along: false }]].concat(), [run(j, i), vec![Use { edge: cut, along: true }]].concat()];
+        let [one, other] = halves;
+        p.faces[top].loops = vec![one];
+        let (surface, flip) = (p.faces[top].surface.clone(), p.faces[top].flip);
+        p.face(surface, flip, vec![other]);
+        let body = p.body().unwrap();
+        for t in [0.5, 1.0].map(Real::new) {
+            let room = (a - t * 2.0) * (b - t * 2.0) * (c - t * 2.0) + (a * 0.5 - t) * (b - t * 2.0) * t;
+            holds(shell(&body, &[top], t, false, true), a * b * c - room);
+        }
+    }
+}

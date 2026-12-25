@@ -561,6 +561,25 @@ impl Surface {
         out
     }
 
+    pub fn iso(&self, way: usize, x: Real, range: [Real; 2]) -> (Curve, [Real; 2]) {
+        let at = |t: Real| self.point(if way == 0 { v2(t, x) } else { v2(x, t) });
+        let spun = |f: &Frame| {
+            let (out, on) = spoke(f, x);
+            Frame { o: f.o, x: out, y: on, z: f.z }
+        };
+        match self {
+            Surface::Cylinder { f, .. } | Surface::Cone { f, .. } | Surface::Sphere { f, .. } | Surface::Torus { f, .. } if way == 0 => {
+                let p = at(ZERO);
+                let o = f.o + f.z * (p - f.o).dot(f.z);
+                (Curve::Circle { f: f.at(o), r: p.dist(o) }, range)
+            }
+            Surface::Sphere { f, r } => (meridian(&spun(f), ZERO, *r), range),
+            Surface::Torus { f, major, minor } => (meridian(&spun(f), *major, *minor), range),
+            Surface::Spline(s) => (Curve::spline(s.s.iso(way, x)), range),
+            _ => Curve::segment(at(range[0]), at(range[1])),
+        }
+    }
+
     pub fn spine(&self) -> Option<(Curve, Real)> {
         match self {
             Surface::Cylinder { f, r } => Some((Curve::Line { o: f.o, d: f.z }, *r)),

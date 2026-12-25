@@ -17,6 +17,7 @@ rattle_library(
         "//kernel/meet",
         "//kernel/engine",
         "//kernel/make",
+        "//kernel/edit",
         "@rattle//library/std",
     ],
 )

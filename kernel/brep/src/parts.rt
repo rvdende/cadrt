@@ -60,6 +60,56 @@ impl Parts {
         v
     }
 
+    fn ends(&self, u: Use) -> [usize; 2] {
+        let [a, b] = self.edges[u.edge].ends;
+        if u.along { [a, b] } else { [b, a] }
+    }
+
+    pub fn zip(&mut self, slits: &[usize], merge: Real) {
+        let mut todo: Vec<usize> = slits.iter().flat_map(|&f| self.faces[f].loops.concat()).map(|u| u.edge).collect();
+        let cuts: Vec<V3> = todo.iter().flat_map(|&e| self.edges[e].ends).map(|v| self.vertices[v]).collect();
+        while let Some(e) = todo.pop() {
+            let Edge { curve, range: [lo, hi], .. } = &self.edges[e];
+            let inside = |&x: &V3| {
+                let t = curve.nearest(x, *lo, *hi);
+                let p = curve.point(t);
+                let clear = [*lo, *hi].iter().all(|&end| p.dist(curve.point(end)) > merge);
+                if clear && p.dist(x) <= merge { Some(t) } else { None }
+            };
+            if let Some(t) = cuts.iter().find_map(inside) {
+                self.halve(e, t);
+                todo.extend([e, self.edges.len() - 1]);
+            }
+        }
+        for &f in slits {
+            let mut open: Vec<Use> = Vec::new();
+            for u in self.faces[f].loops.concat() {
+                let back = |v: &Use| self.vertices[self.ends(*v)[0]].dist(self.vertices[self.ends(u)[1]]) <= merge;
+                match open.last().copied().filter(back) {
+                    Some(v) => {
+                        open.pop();
+                        self.unite(v, u);
+                    }
+                    None => open.push(u),
+                }
+            }
+        }
+        let all = std::mem::take(&mut self.faces);
+        self.faces = all.into_iter().enumerate().filter(|(f, _)| !slits.contains(f)).map(|x| x.1).collect();
+    }
+
+    fn unite(&mut self, v: Use, back: Use) {
+        let ([a, b], [c, d]) = (self.ends(v), self.ends(back));
+        for e in &mut self.edges {
+            e.ends = e.ends.map(|x| if x == c { b } else if x == d { a } else { x });
+        }
+        for u in self.faces.iter_mut().flat_map(|f| f.loops.iter_mut()).flatten() {
+            if u.edge == back.edge {
+                *u = Use { edge: v.edge, along: (u.along == back.along) != v.along };
+            }
+        }
+    }
+
     pub fn add(&mut self, p: &Parts) {
         let (nv, ne) = (self.vertices.len(), self.edges.len());
         self.vertices.extend(p.vertices.iter().copied());

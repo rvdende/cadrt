@@ -12,7 +12,7 @@ mod screw;
 mod sweep;
 mod tube;
 
-pub use cover::{cover, room};
+pub use cover::{cover, cover_part, room, Window};
 pub use drive::{Drive, Stride};
 pub use loft::loft_through;
 pub use path::{along, Law, Step, Way};

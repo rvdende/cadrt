@@ -22,36 +22,49 @@ pub struct Kept {
     pub loops: Vec<Vec<Run>>,
 }
 
-pub(crate) fn fair(a: &Arrangement, face: usize, r: &Region, merge: Real) -> Made<(V2, V3, bool)> {
-    let mut best: Option<(usize, V2, V3)> = None;
+pub(crate) fn fair(a: &Arrangement, face: usize, r: &Region, clear_of: &[Rc<Region>], merge: Real) -> Made<(V2, V3, bool)> {
+    let crossed = |q: V2, p: V3| {
+        let slant = |o: &Region| o.surface.normal(o.surface.invert(p, None)).cross(r.surface.normal(q)).norm();
+        clear_of.iter().filter(|o| o.bounds().grow(merge).has(p) && slant(o) * r.bounds().diagonal() > merge && o.touches(p, merge)).count()
+    };
+    let mut best: Option<((usize, usize), V2, V3)> = None;
     let places = std::iter::successors(Some(0), |k| Some(k + 1)).map_while(|k| if k == 0 { Some(r.inner()) } else { r.inners().get(k - 1).copied() });
     for q in places {
         let p = r.surface.point(q);
         let touching = (0..a.faces.len())
             .filter(|&i| i != face && a.boxes[i].has(p) && a.faces[i].region.touches(p, merge))
             .count();
+        let on = (touching, crossed(q, p));
         match best {
-            Some(b) if b.0 == touching => break,
-            Some(b) if b.0 < touching => {}
-            _ => best = Some((touching, q, p)),
+            Some(b) if b.0 == on => break,
+            Some(b) if b.0 < on => {}
+            _ => best = Some((on, q, p)),
         }
-        if touching == 0 {
+        if on == (0, 0) {
             break;
         }
     }
-    best.map(|b| (b.1, b.2, b.0 == 0)).ok_or_else(|| Refusal::Failed("a region with no inside".to_string()))
+    best.map(|b| (b.1, b.2, b.0 .0 == 0)).ok_or_else(|| Refusal::Failed("a region with no inside".to_string()))
 }
 
-pub fn regions(c: &Candidates, tol: Tol) -> Made<Vec<(usize, V3, V3)>> {
+#[derive(Drop)]
+pub struct Cell {
+    pub face: usize,
+    pub at: V3,
+    pub normal: V3,
+    pub region: Rc<Region>,
+}
+
+pub fn regions(c: &Candidates, tol: Tol) -> Made<Vec<Cell>> {
     let a = arranged(c, tol)?;
     let own = |f: &Found| {
-        let normal = |&i: &usize| {
-            let s = &a.faces[i].region.surface;
-            (i, f.at, s.normal(s.invert(f.at, None)))
+        let cell = |&face: &usize| {
+            let s = &a.faces[face].region.surface;
+            Cell { face, at: f.at, normal: s.normal(s.invert(f.at, None)), region: f.region.clone() }
         };
-        f.on.iter().map(normal).collect::<Vec<(usize, V3, V3)>>()
+        f.on.iter().map(cell).collect::<Vec<Cell>>()
     };
-    Ok(found(&a, c.asked.clone(), tol)?.iter().flat_map(own).collect())
+    Ok(found(&a, c.asked.clone(), c.clear_of, tol)?.iter().flat_map(own).collect())
 }
 
 #[derive(Drop)]
@@ -64,12 +77,12 @@ struct Found {
     sure: bool,
 }
 
-fn found(a: &Arrangement, faces: impl Iterator<Item = usize> + Drop, tol: Tol) -> Made<Vec<Found>> {
+fn found(a: &Arrangement, faces: impl Iterator<Item = usize> + Drop, clear_of: &[Rc<Region>], tol: Tol) -> Made<Vec<Found>> {
     let mut out: Vec<Found> = Vec::new();
     let mut seen: BTreeMap<Vec<usize>, Vec<usize>> = BTreeMap::new();
     for i in faces {
         for (loops, region) in split(&a.faces[i], &a.pieces, &a.points, tol.merge)? {
-            let (q, at, sure) = fair(a, i, &region, tol.merge)?;
+            let (q, at, sure) = fair(a, i, &region, clear_of, tol.merge)?;
             let mut key: Vec<usize> = loops.iter().flatten().map(|r| r.piece).collect();
             key.sort_unstable();
             let same = seen.entry(key).or_default();
@@ -108,7 +121,7 @@ pub fn build(c: &Candidates, tol: Tol, oracle: &Oracle) -> Made<Body> {
     };
     let mut asked: Vec<Asked> = Vec::new();
     let mut turns: Vec<Option<i32>> = Vec::new();
-    for f in found(&a, c.asked.clone().filter(|&i| !a.faces[i].alone), tol)? {
+    for f in found(&a, c.asked.clone().filter(|&i| !a.faces[i].alone), c.clear_of, tol)? {
         turns.push(Some(turn(&f)?));
         asked.push(Asked { face: f.on[0], flip: f.region.flip, loops: f.loops, sure: f.sure });
     }
@@ -117,8 +130,15 @@ pub fn build(c: &Candidates, tol: Tol, oracle: &Oracle) -> Made<Body> {
         asked.push(Asked { face: i, flip: a.faces[i].region.flip, loops: a.faces[i].loops.clone(), sure: true });
     }
     let users = users(&asked, a.pieces.len());
-    let ask = |i: usize| -> Made<i32> { turn(&found(&a, std::iter::once(i), tol)?[0]) };
+    let ask = |i: usize| -> Made<i32> { turn(&found(&a, std::iter::once(i), c.clear_of, tol)?[0]) };
     let turns = close(&asked, &users, spread(&asked, &users, turns, &ask)?);
+    let extent = |i: usize| asked[i].loops.iter().flatten().fold(Bounds::EMPTY, |b, r| b.join(&a.pieces[r.piece].bounds()));
+    let open = |x: &(usize, &Vec<(usize, i32)>)| x.1.iter().map(|&(i, by)| turns[i] * by).sum::<i32>() != 0;
+    let gap = |x: (usize, &Vec<(usize, i32)>)| (a.pieces[x.0].mid(), x.1.iter().fold(Bounds::EMPTY, |b, u| b.join(&extent(u.0))));
+    let gaps: Vec<(V3, Bounds)> = users.iter().enumerate().filter(open).map(gap).collect();
+    if !gaps.is_empty() {
+        return Err(Refusal::Open(gaps));
+    }
     let keep = |(x, turn): (Asked, i32)| {
         let loops = if turn > 0 { x.loops } else { x.loops.iter().map(|l| l.iter().rev().map(|r| r.back()).collect()).collect() };
         Kept { face: x.face, flip: if turn > 0 { x.flip } else { !x.flip }, loops }

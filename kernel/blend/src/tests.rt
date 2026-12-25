@@ -4,14 +4,14 @@
 
 use numeric::{Elementary, PI, Real};
 use crate::{fillet, Crossing};
-use brep::{Body, Made, Refusal};
+use brep::{Body, Made};
 use geom::{v3, Frame};
 use measure::mass;
 
 fn near(b: Made<Body>, volume: Real, faces: usize) {
     let b = match b {
         Ok(b) => b,
-        Err(Refusal::Unsupported(why) | Refusal::Invalid(why) | Refusal::Failed(why)) => panic!("refused: {why}"),
+        Err(why) => panic!("refused: {why}"),
     };
     let v = mass(&b).volume;
     assert!((v - volume).abs() <= Real::new(1e-9) * volume, "{v} {volume} with {} faces", b.faces().len());

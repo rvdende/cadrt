@@ -15,7 +15,7 @@ mod spans;
 mod surface;
 
 pub use curve::{BCurve, Jet};
-pub use fit::{fit, fit_all, fit_rows, fit_surface, fit_values, hermite, interpolate, interpolate_surface, quintic_places, skin, skin_fit, through, Section};
+pub use fit::{fit, fit_all, fit_rows, fit_surface, fit_values, hermite, interpolate, interpolate_surface, quintic_places, skin, skin_fit, through, Section, QUINTIC};
 pub use spans::Spans;
 pub use surface::{BSurface, Patch};
 

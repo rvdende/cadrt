@@ -2,84 +2,102 @@
 
 #![dialect(Rust)]
 
-use numeric::{HALF, INFINITY, Real, ZERO};
-use geom::{Bounds, Frame, V3};
+use numeric::{HALF, INFINITY, Real, Tol, ZERO};
+use brep::Edge;
+use geom::{v2, Bounds, Frame, V3};
 use meet::{Pair, Search};
 use shape::{Curve, Surface};
 
-#[derive(Clone, Drop)]
+#[derive(Drop)]
 pub struct Fence {
-    pub curve: Curve,
-    pub range: [Real; 2],
+    curve: Curve,
+    range: [Real; 2],
     on: Surface,
+    normal: Option<V3>,
+    left: bool,
 }
 
 impl Fence {
-    pub fn left(&self, p: V3) -> bool {
+    pub fn new(e: &Edge, on: &Surface, left: bool) -> Fence {
+        let normal = if e.curve.is_line() { Some(on.normal(on.invert(e.mid_point(), None))) } else { None };
+        Fence { curve: e.curve.clone(), range: e.range, on: on.clone(), normal, left }
+    }
+
+    pub fn middle(&self) -> V3 {
+        self.curve.point(HALF * (self.range[0] + self.range[1]))
+    }
+
+    pub fn far(&self, p: V3) -> Real {
+        self.curve.point(self.curve.nearest(p, self.range[0], self.range[1])).dist(p)
+    }
+
+    pub fn bars(&self, p: V3, toward: V3, merge: Real) -> bool {
         let t = match &self.curve {
             Curve::Spline(_) => self.curve.nearest(p, self.range[0], self.range[1]),
             c => c.nearest_whole(p),
         };
         let x = self.curve.point(t);
-        let n = self.on.normal(self.on.invert(x, None));
-        n.cross(self.curve.tangent(t)).dot(p - x) > 0.0
+        let n = self.normal.unwrap_or_else(|| self.on.normal(self.on.invert(x, None)));
+        ahead(p - x, n.cross(self.curve.tangent(t)), toward, merge) != self.left
     }
 }
 
-pub fn smooth(a: &Surface, b: &Surface, curve: &Curve, range: [Real; 2], within: Bounds, s: &Search) -> Option<Fence> {
-    let mid = curve.point(HALF * (range[0] + range[1]));
+pub fn ahead(by: V3, way: V3, toward: V3, merge: Real) -> bool {
+    let far = by.dot(way);
+    (if far.abs() > merge { far } else { toward.dot(way) }) > 0.0
+}
+
+pub fn touching(a: &Surface, b: &Surface, range: [Real; 2], at: &impl Fn(Real) -> V3, within: Bounds, s: &Search) -> bool {
     let pair = Pair::new(a, b, within, s);
-    let parts = |t: Real| if pair.touching(curve.point(t)).is_some() { ZERO } else { INFINITY };
-    let one = a.same(b, &|| mid, within.diagonal(), s.tol.merge).is_some();
-    if one || numeric::cheb::within(range, [ZERO, ZERO], s.tol.fit, &parts) {
-        Some(whole(curve.clone(), range, a, mid, &within))
-    } else {
-        None
-    }
+    let parts = |t: Real| if pair.touching(at(t)).is_some() { ZERO } else { INFINITY };
+    numeric::cheb::within(range, [ZERO, ZERO], s.tol.fit, &parts)
 }
 
-pub fn moved(old: &Fence, range: [Real; 2], a: [&Surface; 2], b: [&Surface; 2], within: Bounds, s: &Search) -> Option<Fence> {
-    let pair = Pair::new(a[1], b[1], within, s);
-    let at = |t: Real| {
-        let p = old.curve.point(t);
-        let carried = [a, b].map(|[from, to]| to.point(from.invert(p, None)));
-        [p, carried[0], carried[1]].into_iter().find_map(|p| pair.contact_from(p)).map(|c| c.x).or_else(|| pair.onto(p))
-    };
-    let [lo, hi] = range;
-    let first = at(lo)?;
-    let curve = if old.curve.is_line() {
-        Curve::Line { o: first, d: (at(hi)? - first).unit() }
-    } else {
-        let third = (hi - lo) / 3.0;
-        let (u, v) = (at(lo + third)? - first, at(hi - third)? - first);
-        let n = u.cross(v);
-        let o = first + (v * u.norm2() - u * v.norm2()).cross(n) * (-HALF / n.norm2());
-        Curve::Circle { f: Frame::toward(o, n, first - o), r: first.dist(o) }
-    };
-    let off = |t: Real| at(t).map_or(INFINITY, |x| curve.point(curve.nearest_whole(x)).dist(x));
-    if !numeric::cheb::within(range, [-INFINITY, s.tol.merge], s.tol.fit, &off) {
+pub fn iso(s: &Surface, range: [Real; 2], at: &impl Fn(Real) -> V3, tol: Tol) -> Option<(usize, Real)> {
+    if matches!(s, Surface::Plane(_) | Surface::Spline(_)) {
         return None;
     }
-    let curve = if curve.tangent(curve.nearest_whole(first)).dot(old.curve.tangent(lo)) < 0.0 { back(curve) } else { curve };
-    Some(whole(curve, old.range, a[1], first, &within))
-}
-
-fn back(c: Curve) -> Curve {
-    match c {
-        Curve::Line { o, d } => Curve::Line { o, d: -d },
-        Curve::Circle { f, r } => Curve::Circle { f: f.flipped(), r },
-        c => c,
-    }
-}
-
-fn whole(curve: Curve, range: [Real; 2], on: &Surface, at: V3, within: &Bounds) -> Fence {
-    let range = match curve.period() {
-        Some(p) => [ZERO, p],
-        None if curve.is_line() => {
-            let (t, d) = (curve.nearest_whole(at), within.diagonal());
-            [t - d, t + d]
-        }
-        None => range,
+    let mid = s.invert(at(HALF * (range[0] + range[1])), None);
+    let on = |way: usize| {
+        let off = |t: Real| {
+            let p = at(t);
+            let q = s.invert(p, Some(mid));
+            s.point(if way == 0 { v2(mid.x, q.y) } else { v2(q.x, mid.y) }).dist(p)
+        };
+        numeric::cheb::within(range, [-INFINITY, tol.merge], tol.fit, &off)
     };
-    Fence { curve, range, on: on.clone() }
+    let way = (0..2).find(|&way| on(way))?;
+    Some((way, if way == 0 { mid.x } else { mid.y }))
+}
+
+pub fn traced(line: bool, [lo, hi]: [Real; 2], at: &impl Fn(Real) -> V3, tol: Tol) -> Option<Curve> {
+    let first = at(lo);
+    let curve = if line {
+        Curve::Line { o: first, d: (at(hi) - first).unit() }
+    } else {
+        let third = (hi - lo) / 3.0;
+        let (u, v) = (at(lo + third) - first, at(hi - third) - first);
+        let n = u.cross(v);
+        let o = first + (v * u.norm2() - u * v.norm2()).cross(n) * (HALF / n.norm2());
+        Curve::Circle { f: Frame::toward(o, n, first - o), r: first.dist(o) }
+    };
+    let off = |t: Real| {
+        let x = at(t);
+        curve.point(curve.nearest_whole(x)).dist(x)
+    };
+    if numeric::cheb::within([lo, hi], [-INFINITY, tol.merge], tol.fit, &off) { Some(curve) } else { None }
+}
+
+pub fn whole(curve: &Curve, range: [Real; 2], on: &Surface, at: V3, within: &Bounds, merge: Real) -> [Real; 2] {
+    if !curve.is_line() {
+        return curve.period().map_or(range, |p| [ZERO, p]);
+    }
+    let (t, size) = (curve.nearest_whole(at), within.diagonal());
+    if let Surface::Cone { f, .. } = on {
+        let tip = curve.nearest_whole(f.o);
+        if curve.point(tip).dist(f.o) <= merge {
+            return if curve.tangent(tip).dot(f.z) < 0.0 { [t - size, tip] } else { [tip, t + size] };
+        }
+    }
+    [t - size, t + size]
 }
